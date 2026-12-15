@@ -1,0 +1,138 @@
+#pragma once
+
+#include "AudioEngine.h"
+#include "PluginManager.h"
+#include "Timecode.h"
+#include "ControlRouter.h"
+#include "Automation.h"
+#include "AudioPlayer.h"
+#include "Multitrack.h"
+
+namespace bal
+{
+    struct Snapshot
+    {
+        int id = nextObjectId();
+        juce::String name;
+        juce::ValueTree data;            // RACKS > RACK > SLOT (réglages + états des plugins)
+        bool recallPluginStates = true;  // sinon : seulement bypass/mute/solo/gains/mix
+        juce::String notes;
+    };
+
+    /** Modèle central : moteurs audio, racks, snapshots, contrôle, timecode, automation. */
+    class Session : public juce::ChangeBroadcaster,
+                    private juce::Timer
+    {
+    public:
+        enum class ChangeSource { ui, controller, automation, snapshot };
+
+        explicit Session (PluginManager& pm);
+        ~Session() override;
+
+        PluginManager& pluginManager;
+        TimecodeManager timecode;
+        std::unique_ptr<ControlRouter> control;
+        std::unique_ptr<AutomationPlayer> automation;
+        std::unique_ptr<AudioPlayer> player;
+        std::unique_ptr<MultitrackRecorder> multitrack;
+        std::shared_ptr<int> aliveToken = std::make_shared<int> (0);
+
+        //======================================================================
+        // Moteurs audio
+        AudioEngine* addEngine (const juce::String& name, const juce::XmlElement* deviceState = nullptr, int id = 0);
+        void removeEngine (int engineId);
+        AudioEngine* findEngine (int engineId) const;
+        /** Comme findEngine mais sans repli sur le premier moteur. */
+        AudioEngine* findEngineExact (int engineId) const;
+
+        /** Choisit le moteur qui fournit les entrées d'un rack (synchronisation automatique par pont d'horloge). */
+        void setRackInputEngine (int rackId, int inputEngineId);
+        /** Reconstruit les ponts d'horloge entre moteurs (appelé automatiquement si la config change). */
+        void rebuildBridges();
+        /** Un moteur dont l'entrée et la sortie sont deux périphériques différents (horloges non synchronisées) ? */
+        bool engineHasSplitDevices (int engineId) const;
+        /** Sépare un tel moteur en deux moteurs (entrée / sortie) reliés par un pont d'horloge. */
+        bool splitEngineDevices (int engineId, juce::String& message);
+        std::vector<AudioEngine*> getEngines() const;
+
+        // Racks (ordre d'affichage global)
+        std::shared_ptr<Rack> addRack (int engineId, const juce::String& name, int channels);
+        void addExistingRack (std::shared_ptr<Rack> rack);
+        void removeRack (int rackId);
+        void moveRack (int rackId, int newIndex);
+        std::vector<std::shared_ptr<Rack>> getAllRacksOrdered() const;
+        std::shared_ptr<Rack> findRack (int rackId) const;
+        std::shared_ptr<Rack> getRackAtPosition (int index) const;
+        std::shared_ptr<PluginSlot> findSlot (int slotId, std::shared_ptr<Rack>* rackOut = nullptr) const;
+
+        /** Insère un plugin dans un rack (bloquant le temps du chargement). */
+        std::shared_ptr<PluginSlot> insertPlugin (int rackId, int index, const juce::PluginDescription& desc,
+                                                  bool sandbox, juce::String& error);
+        void removePlugin (int rackId, int slotId);
+        /** Change le mode sandbox / canaux d'un slot (rechargement avec conservation d'état). */
+        bool reloadSlot (int rackId, int slotId, bool sandbox, PluginSlot::ChannelMode mode, juce::String& error);
+
+        //======================================================================
+        // Cibles de contrôle (thread-safe)
+        void setTargetValue (const ControlTarget& t, float normalised, ChangeSource source);
+        float getTargetValue (const ControlTarget& t) const;
+        juce::String describeTarget (const ControlTarget& t) const;
+        bool wasTouchedRecently (const ControlTarget& t) const;
+
+        //======================================================================
+        // Snapshots
+        std::vector<Snapshot> snapshots;
+        int currentSnapshot = -1;
+        Snapshot captureSnapshot (const juce::String& name, bool includePluginStates = true);
+        void storeSnapshot (const juce::String& name);
+        void updateSnapshot (int index);
+        void recallSnapshot (int index);
+        void recallSnapshotById (int snapshotId);
+        void deleteSnapshot (int index);
+        int findSnapshotByName (const juce::String& name) const;
+        int indexOfSnapshotId (int id) const;
+
+        //======================================================================
+        // Fichiers
+        juce::ValueTree toValueTree() const;
+        bool saveToFile (const juce::File& f);
+        bool loadFromFile (const juce::File& f, juce::StringArray& errors);
+        bool loadFromValueTree (const juce::ValueTree& v, juce::StringArray& errors);
+        void newSession();
+        juce::File currentFile;
+        std::atomic<bool> dirty { false };
+        void markDirty() { dirty.store (true); }
+        static juce::File getAutosaveFile();
+
+        /** Messages d'état affichés dans l'UI (crash plugin, etc.). */
+        juce::StringArray consumeNotifications();
+
+        /** Alertes des moteurs audio (vide si tout va bien). */
+        struct EngineAlert { int engineId; juce::String engineName; AudioEngine::Health state; juce::String message; bool canSplit = false; };
+        std::vector<EngineAlert> getEngineAlerts() const;
+        void notify (const juce::String& message);
+
+        /** Mode LIVE : verrouille les éditeurs de plugins (fenêtres locales et sandbox). */
+        void setEditorsLocked (bool locked);
+
+    private:
+        void timerCallback() override;
+        void applySnapshotData (const Snapshot& s);
+        void wireTimecode();
+
+        std::vector<std::unique_ptr<AudioEngine>> engines;
+        mutable juce::CriticalSection racksLock;
+        std::vector<std::shared_ptr<Rack>> racks;
+
+        mutable juce::CriticalSection touchLock;
+        std::map<juce::String, double> touchTimes;
+
+        juce::CriticalSection notifLock;
+        juce::StringArray notifications;
+        std::map<int, int> lastCrashCounts;
+        int autosaveCounter = 0, healthCounter = 0;
+        juce::String bridgeSignature;
+        juce::String computeBridgeSignature() const;
+        std::map<int, AudioEngine::Health> lastEngineHealth;
+    };
+}

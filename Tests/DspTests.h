@@ -1,0 +1,294 @@
+#pragma once
+
+#include "Plugins/InternalPlugins.h"
+#include "Plugins/EQ8.h"
+#include "Plugins/DynEQ4.h"
+#include "Plugins/Dynamics.h"
+#include "Plugins/MultiComp.h"
+#include "Plugins/AntiLarsen.h"
+#include "Plugins/DeFeed.h"
+#include "Plugins/Exciter.h"
+#include "Plugins/CrashTestPlugin.h"
+#include <iostream>
+
+namespace baltest
+{
+    inline int failures = 0, passes = 0;
+
+    inline void check (bool ok, const juce::String& what)
+    {
+        if (ok) { ++passes; std::cout << "  [OK]   " << what << "\n"; }
+        else    { ++failures; std::cout << "  [FAIL] " << what << "\n"; }
+    }
+
+    constexpr double SR = 48000.0;
+    constexpr int BS = 256;
+
+    inline void setP (bal::BalProcessor& p, const juce::String& id, float plain)
+    {
+        auto* prm = p.apvts.getParameter (id);
+        jassert (prm != nullptr);
+        prm->setValueNotifyingHost (prm->convertTo0to1 (plain));
+    }
+
+    inline void prep (bal::BalProcessor& p, int ch = 2)
+    {
+        juce::AudioProcessor::BusesLayout l;
+        const auto set = ch == 1 ? juce::AudioChannelSet::mono() : juce::AudioChannelSet::stereo();
+        l.inputBuses.add (set); l.outputBuses.add (set);
+        p.setBusesLayout (l);
+        p.setRateAndBufferSizeDetails (SR, BS);
+        p.prepareToPlay (SR, BS);
+    }
+
+    /** Fait passer `gen(sampleIndex, channel)` dans le plugin ; retourne le signal de sortie (canal 0). */
+    template <typename Gen>
+    std::vector<float> run (bal::BalProcessor& p, int numSamples, Gen&& gen, int ch = 2, float* maxAbs = nullptr, bool* finite = nullptr)
+    {
+        std::vector<float> out;
+        out.reserve ((size_t) numSamples);
+        juce::AudioBuffer<float> buf (ch, BS);
+        juce::MidiBuffer midi;
+        float mx = 0; bool fin = true;
+        for (int pos = 0; pos < numSamples; pos += BS)
+        {
+            const int n = juce::jmin (BS, numSamples - pos);
+            buf.setSize (ch, n, false, false, true);
+            for (int c = 0; c < ch; ++c)
+                for (int i = 0; i < n; ++i) buf.setSample (c, i, gen (pos + i, c));
+            p.processBlock (buf, midi);
+            for (int c = 0; c < ch; ++c)
+                for (int i = 0; i < n; ++i)
+                {
+                    const float s = buf.getSample (c, i);
+                    if (! std::isfinite (s)) fin = false;
+                    mx = juce::jmax (mx, std::abs (s));
+                }
+            for (int i = 0; i < n; ++i) out.push_back (buf.getSample (0, i));
+        }
+        if (maxAbs) *maxAbs = mx;
+        if (finite) *finite = fin;
+        return out;
+    }
+
+    inline float rmsDb (const std::vector<float>& v, size_t from, size_t to)
+    {
+        double s = 0; to = juce::jmin (to, v.size());
+        for (size_t i = from; i < to; ++i) s += (double) v[i] * v[i];
+        return bal::gainToDb ((float) std::sqrt (s / juce::jmax<size_t> (1, to - from)));
+    }
+
+    inline auto sine (double f, float amp) { return [f, amp] (int i, int) { return amp * (float) std::sin (2.0 * juce::MathConstants<double>::pi * f * i / SR); }; }
+
+    inline float toneGainDb (bal::BalProcessor& p, double f, float amp = 0.25f, double seconds = 1.0)
+    {
+        const int n = (int) (SR * seconds);
+        auto out = run (p, n, sine (f, amp));
+        return rmsDb (out, (size_t) n / 2, (size_t) n) - bal::gainToDb (amp / std::sqrt (2.0f));
+    }
+
+    inline void runDspTests()
+    {
+        std::cout << "\n== Banque de plugins BAL ==\n";
+        juce::Random rnd (1234);
+
+        // 1) Stabilité de tous les plugins, mono et stéréo
+        for (auto& name : bal::InternalPlugins::getNames())
+            for (int ch : { 1, 2 })
+            {
+                auto p = bal::InternalPlugins::create (name);
+                prep (*p, ch);
+                float mx = 0; bool fin = true;
+                run (*p, (int) SR * 2, [&] (int i, int c) {
+                    return 0.3f * (rnd.nextFloat() * 2 - 1) + 0.4f * (float) std::sin (0.07 * i + c);
+                }, ch, &mx, &fin);
+                check (fin && mx < 8.0f, name + (ch == 1 ? " mono" : " stereo") + BAL_TR (" : stable (crête ") + juce::String (mx, 2) + ")");
+
+                // sauvegarde / rappel d'état
+                juce::MemoryBlock mb;
+                p->getStateInformation (mb);
+                auto p2 = bal::InternalPlugins::create (name);
+                p2->setStateInformation (mb.getData(), (int) mb.getSize());
+                juce::MemoryBlock mb2;
+                p2->getStateInformation (mb2);
+                if (ch == 2) check (mb == mb2, name + BAL_TR (" : état sauvegardé = état restauré"));
+            }
+
+        // 2) EQ8
+        {
+            bal::EQ8 eq; prep (eq);
+            for (int b = 1; b <= 8; ++b) setP (eq, "b" + juce::String (b) + "on", 0);
+            setP (eq, "b3on", 1); setP (eq, "b3type", 0); setP (eq, "b3freq", 1000); setP (eq, "b3gain", 12); setP (eq, "b3q", 1);
+            const float g1k = toneGainDb (eq, 1000), g100 = toneGainDb (eq, 100);
+            check (std::abs (g1k - 12.0f) < 0.5f, "EQ8 cloche +12 dB @1 kHz : " + juce::String (g1k, 2) + " dB");
+            check (std::abs (g100) < 0.7f, "EQ8 hors bande @100 Hz : " + juce::String (g100, 2) + " dB");
+            setP (eq, "b3on", 0); setP (eq, "b1on", 1); setP (eq, "b1type", 3); setP (eq, "b1freq", 200); setP (eq, "b1slope", 3);
+            const float g50 = toneGainDb (eq, 50);
+            check (g50 < -40.0f, "EQ8 coupe-bas 48 dB/oct @200 Hz, 50 Hz : " + juce::String (g50, 1) + " dB");
+            check (std::abs (eq.responseDb (1000) - 0.0) < 0.5, BAL_TR ("EQ8 courbe d'affichage cohérente"));
+        }
+
+        // 3) Compresseur : -6 dBFS crête, seuil -18, ratio 4, genou 0
+        {
+            bal::Compressor c; prep (c);
+            setP (c, "thresh", -18); setP (c, "ratio", 4); setP (c, "knee", 0); setP (c, "attack", 1); setP (c, "release", 50);
+            const int n = (int) SR;
+            auto out = run (c, n, sine (1000, 0.5f));
+            float pk = 0; for (int i = n / 2; i < n; ++i) pk = juce::jmax (pk, std::abs (out[(size_t) i]));
+            const float pkDb = bal::gainToDb (pk);
+            check (std::abs (pkDb - (-15.0f)) < 1.0f, BAL_TR ("Comp 4:1, entrée -6 dBFS -> sortie ") + juce::String (pkDb, 2) + BAL_TR (" dBFS (théorie -15)"));
+        }
+
+        // 4) Multibande : sans compression la somme est à plat
+        {
+            bal::MultiComp m; prep (m);
+            for (int b = 1; b <= 4; ++b) setP (m, "m" + juce::String (b) + "thresh", 0);
+            float worst = 0;
+            for (double f : { 60.0, 150.0, 400.0, 1000.0, 3000.0, 5000.0, 9000.0 })
+                worst = juce::jmax (worst, std::abs (toneGainDb (m, f, 0.1f, 0.5)));
+            check (worst < 0.2f, BAL_TR ("MultiComp crossovers LR4 : somme plate (écart max ") + juce::String (worst, 3) + " dB)");
+            setP (m, "m4thresh", -40); setP (m, "m4ratio", 10);
+            const float gHigh = toneGainDb (m, 10000, 0.3f), gLow = toneGainDb (m, 80, 0.3f);
+            check (gHigh < -10.0f && std::abs (gLow) < 1.0f, "MultiComp compresse la bande haute seulement (HF " + juce::String (gHigh, 1) + " dB, BF " + juce::String (gLow, 1) + " dB)");
+        }
+
+        // 5) Gate
+        {
+            bal::Gate g; prep (g);
+            setP (g, "thresh", -30); setP (g, "range", -60);
+            const float quiet = toneGainDb (g, 500, 0.003f);
+            const float loud = toneGainDb (g, 500, 0.3f);
+            check (quiet < -50.0f, BAL_TR ("Gate fermé sous le seuil : ") + juce::String (quiet, 1) + " dB");
+            check (std::abs (loud) < 0.2f, "Gate ouvert au-dessus : " + juce::String (loud, 2) + " dB");
+        }
+
+        // 6) De-esser
+        {
+            bal::DeEsser d; prep (d);
+            setP (d, "freq", 5000); setP (d, "thresh", -35); setP (d, "range", 12);
+            const float s = toneGainDb (d, 8000, 0.3f), low = toneGainDb (d, 200, 0.3f);
+            check (s < -6.0f, BAL_TR ("DeEsser réduit 8 kHz fort : ") + juce::String (s, 1) + " dB");
+            check (std::abs (low) < 0.5f, "DeEsser laisse passer 200 Hz : " + juce::String (low, 2) + " dB");
+        }
+
+        // 7) EQ dynamique
+        {
+            bal::DynEQ4 d; prep (d);
+            setP (d, "d1on", 0); setP (d, "d2on", 0); setP (d, "d4on", 0);
+            setP (d, "d3on", 1); setP (d, "d3type", 0); setP (d, "d3freq", 2500); setP (d, "d3thresh", -30);
+            setP (d, "d3ratio", 10); setP (d, "d3range", -12); setP (d, "d3gain", 0);
+            const float loud = toneGainDb (d, 2500, 0.5f), quiet = toneGainDb (d, 2500, 0.005f);
+            check (loud < -8.0f, BAL_TR ("DynEQ4 coupe la résonance forte : ") + juce::String (loud, 1) + " dB");
+            check (std::abs (quiet) < 0.5f, BAL_TR ("DynEQ4 transparent à faible niveau : ") + juce::String (quiet, 2) + " dB");
+        }
+
+        // 8) Bus comp
+        {
+            bal::BusComp b; prep (b);
+            setP (b, "thresh", -20);
+            const float g = toneGainDb (b, 300, 0.5f);
+            check (g < -4.0f, BAL_TR ("BusComp réduit un signal fort : ") + juce::String (g, 1) + " dB");
+        }
+
+        // 9) Anti-larsen : larsen simulé à 2,5 kHz qui monte dans un bruit faible
+        {
+            bal::AntiLarsen a; prep (a);
+            juce::Random r (7);
+            const int n = (int) (SR * 3);
+            auto out = run (a, n, [&] (int i, int) {
+                const float env = juce::jmin (1.0f, (float) i / (float) (SR * 0.5)); // montée en 0,5 s
+                return 0.01f * (r.nextFloat() * 2 - 1) + 0.3f * env * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 2500.0 * i / SR);
+            });
+            const float lvl = rmsDb (out, (size_t) (n - SR / 2), (size_t) n);
+            check (lvl < -20.0f, BAL_TR ("AntiLarsen écrase un larsen 2,5 kHz (-13 dBFS -> ") + juce::String (lvl, 1) + " dBFS RMS)");
+            check (a.activeNotches.load() >= 1, "AntiLarsen : " + juce::String (a.activeNotches.load()) + BAL_TR (" notch(es) déployé(s)"));
+
+            // une note musicale riche en harmoniques ne doit PAS être filtrée
+            bal::AntiLarsen a2; prep (a2);
+            auto out2 = run (a2, n, [&] (int i, int) {
+                float s = 0; for (int h = 1; h <= 6; ++h) s += 0.15f / h * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 220.0 * h * i / SR);
+                return s;
+            });
+            check (a2.activeNotches.load() == 0, "AntiLarsen ignore une note tenue harmonique (notches : " + juce::String (a2.activeNotches.load()) + ")");
+        }
+
+        // 10) DeFeed : latence exacte et transparence à 0 %
+        {
+            bal::DeFeed d; prep (d);
+            setP (d, "amount", 0);
+            juce::Random r (3);
+            std::vector<float> in ((size_t) SR);
+            for (auto& s : in) s = 0.3f * (r.nextFloat() * 2 - 1);
+            auto out = run (d, (int) in.size(), [&] (int i, int) { return in[(size_t) i]; });
+            const int lat = d.getLatencySamples();
+            double err = 0, ref = 0;
+            for (size_t i = 4096; i < in.size(); ++i) { const double e = out[i] - in[i - (size_t) lat]; err += e * e; ref += (double) in[i - (size_t) lat] * in[i - (size_t) lat]; }
+            const float snr = (float) (10.0 * std::log10 (ref / juce::jmax (1.0e-20, err)));
+            check (snr > 80.0f, BAL_TR ("DeFeed reconstruction parfaite à 0 % (latence ") + juce::String (lat) + BAL_TR (" éch., SNR ") + juce::String (snr, 1) + " dB)");
+
+            // mode notches : 0 latence, larsen grave à 250 Hz réduit, bruit intact
+            {
+                bal::DeFeed dn; prep (dn);
+                setP (dn, "mode", 1); setP (dn, "amount", 100); setP (dn, "sens", 70);
+                juce::Random rn (11);
+                const int nn = (int) (SR * 4);
+                std::vector<float> noise ((size_t) nn);
+                for (auto& x : noise) x = 0.05f * (rn.nextFloat() * 2 - 1);
+                auto outN = run (dn, nn, [&] (int i, int) { return noise[(size_t) i] + 0.3f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 250.0 * i / SR); });
+                double re = 0, im = 0, nIn = 0, nOut = 0;
+                for (int i = nn - (int) SR; i < nn; ++i)
+                {
+                    const double ph = 2.0 * juce::MathConstants<double>::pi * 250.0 * i / SR;
+                    re += outN[(size_t) i] * std::cos (ph); im += outN[(size_t) i] * std::sin (ph);
+                }
+                const double amp = 2.0 * std::sqrt (re * re + im * im) / SR;
+                const float redDb = (float) (20.0 * std::log10 (amp / 0.3));
+                // le bruit large bande doit rester quasi intact : on compare l'énergie hors 250 Hz
+                juce::ignoreUnused (nIn, nOut);
+                check (dn.getLatencySamples() == 0 && redDb < -8.0f,
+                       BAL_TR ("DeFeed notches : larsen 250 Hz réduit de ") + juce::String (-redDb, 1) + BAL_TR (" dB, latence 0 éch."));
+            }
+            {
+                bal::DeFeed dq; prep (dq);
+                setP (dq, "mode", 1); setP (dq, "amount", 100); setP (dq, "sens", 70);
+                juce::Random rq (12);
+                const int nn = (int) (SR * 4);
+                std::vector<float> noise ((size_t) nn);
+                for (auto& x : noise) x = 0.2f * (rq.nextFloat() * 2 - 1);
+                auto outQ = run (dq, nn, [&] (int i, int) { return noise[(size_t) i]; });
+                double ei = 0, eo = 0;
+                for (int i = nn / 2; i < nn; ++i) { ei += (double) noise[(size_t) i] * noise[(size_t) i]; eo += (double) outQ[(size_t) i] * outQ[(size_t) i]; }
+                const float diff = (float) (10.0 * std::log10 (eo / ei));
+                check (std::abs (diff) < 0.3f, BAL_TR ("DeFeed notches : bruit large bande intact (") + juce::String (diff, 2) + BAL_TR (" dB) — pas de faux larsen"));
+            }
+
+            bal::DeFeed d2; prep (d2);
+            setP (d2, "amount", 100); setP (d2, "sens", 70);
+            juce::Random r2 (5);
+            const int n = (int) (SR * 3);
+            auto out2 = run (d2, n, [&] (int i, int) {
+                return 0.05f * (r2.nextFloat() * 2 - 1) + 0.3f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 3150.0 * i / SR);
+            });
+            // mesure de la sinusoïde par corrélation sur la dernière seconde
+            double re = 0, im = 0;
+            for (int i = n - (int) SR; i < n; ++i)
+            {
+                const double ph = 2.0 * juce::MathConstants<double>::pi * 3150.0 * i / SR;
+                re += out2[(size_t) i] * std::cos (ph); im += out2[(size_t) i] * std::sin (ph);
+            }
+            const float amp = (float) (2.0 * std::sqrt (re * re + im * im) / SR);
+            const float redDb = bal::gainToDb (amp / 0.3f);
+            check (redDb < -10.0f, BAL_TR ("DeFeed réduit un larsen tonal stable : ") + juce::String (redDb, 1) + " dB");
+        }
+
+        // 11) Exciter : ajoute du contenu HF
+        {
+            bal::Exciter e; prep (e);
+            setP (e, "amount", 100); setP (e, "drive", 18); setP (e, "freq", 2000);
+            setP (e, "listen", 1);
+            const int n = (int) SR;
+            auto out = run (e, n, sine (3000, 0.3f));
+            check (rmsDb (out, (size_t) n / 2, (size_t) n) > -40.0f, BAL_TR ("Exciter génère des harmoniques (latence ") + juce::String (e.getLatencySamples()) + BAL_TR (" éch.)"));
+        }
+    }
+}

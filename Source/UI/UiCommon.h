@@ -1,0 +1,281 @@
+#pragma once
+
+#include "../Core/Session.h"
+
+namespace bal::ui
+{
+    /** Palette « Point Vidéo » : ardoise, touches de console, ambre et rouge antenne. */
+    namespace col
+    {
+        inline juce::Colour bg       { 0xff12161d };   // --rack
+        inline juce::Colour panel    { 0xff1a2029 };   // --panel
+        inline juce::Colour row      { 0xff161b23 };   // --row
+        inline juce::Colour panel2   { 0xff222a35 };   // --key (touche)
+        inline juce::Colour keyHi    { 0xff2a3441 };   // --key-hi
+        inline juce::Colour field    { 0xff10141a };   // --field
+        inline juce::Colour line     { 0xff29313d };   // --line
+        inline juce::Colour text     { 0xffe9edf3 };
+        inline juce::Colour dim      { 0xff8e98a7 };
+        inline juce::Colour faint    { 0xff5d6676 };
+        inline juce::Colour accent   { 0xfff2b53a };   // --amber
+        inline juce::Colour amberInk { 0xff241a05 };
+        inline juce::Colour green    { 0xff2fbf6c };   // --go
+        inline juce::Colour yellow   { 0xfff2b53a };
+        inline juce::Colour orange   { 0xfff08a3a };
+        inline juce::Colour red      { 0xffe2433f };   // --pgm
+        inline juce::Colour blue     { 0xff5aa9e6 };
+        inline juce::Colour learn    { 0xffb36bff };
+        // néon du logo (rack d'effets)
+        inline juce::Colour neonCyan   { 0xff3fd8f2 };
+        inline juce::Colour neonBlue   { 0xff6a8cff };
+        inline juce::Colour neonViolet { 0xffb45cff };
+        inline juce::Colour rackFace   { 0xff171b22 };
+    }
+
+    /** Mode « daylight » (affichage clair, lisible en plein jour / régie éclairée) ou sombre. */
+    inline bool daylightMode = false;
+    inline float textScale = 1.0f;
+    inline void applyTheme (bool daylight)
+    {
+        daylightMode = daylight;
+        using C = juce::Colour;
+        if (daylight)
+        {
+            col::bg = C (0xffe9edf2); col::panel = C (0xfff8f9fb); col::row = C (0xfff1f4f7); col::panel2 = C (0xffdfe5ec);
+            col::keyHi = C (0xffd1d9e3); col::field = C (0xffffffff); col::line = C (0xffc3ccd8); col::text = C (0xff151b23);
+            col::dim = C (0xff566170); col::faint = C (0xff8792a1); col::accent = C (0xffe0a018); col::amberInk = C (0xff241a05);
+            col::green = C (0xff1f9d55); col::yellow = C (0xffd99a12); col::orange = C (0xffdb6f1c); col::red = C (0xffd5302c);
+            col::blue = C (0xff2f7fc4); col::learn = C (0xff8a45e0);
+            col::neonCyan = C (0xff0aa3c4); col::neonBlue = C (0xff4766e8); col::neonViolet = C (0xff8b3fe0); col::rackFace = C (0xfffcfdfe);
+        }
+        else
+        {
+            col::bg = C (0xff12161d); col::panel = C (0xff1a2029); col::row = C (0xff161b23); col::panel2 = C (0xff222a35);
+            col::keyHi = C (0xff2a3441); col::field = C (0xff10141a); col::line = C (0xff29313d); col::text = C (0xffe9edf3);
+            col::dim = C (0xff8e98a7); col::faint = C (0xff5d6676); col::accent = C (0xfff2b53a); col::amberInk = C (0xff241a05);
+            col::green = C (0xff2fbf6c); col::yellow = C (0xfff2b53a); col::orange = C (0xfff08a3a); col::red = C (0xffe2433f);
+            col::blue = C (0xff5aa9e6); col::learn = C (0xffb36bff);
+            col::neonCyan = C (0xff3fd8f2); col::neonBlue = C (0xff6a8cff); col::neonViolet = C (0xffb45cff); col::rackFace = C (0xff171b22);
+        }
+    }
+    /** Reconstruit l'interface (après changement de thème / taille de texte). Fourni par la fenêtre principale. */
+    inline std::function<void()> rebuildUi;
+
+    /** Le point écran p est-il sur ce composant (visible) ? */
+    inline bool screenHit (const juce::Component& c, juce::Point<int> p) { return c.isShowing() && c.getScreenBounds().contains (p); }
+
+    /** Dégradé néon cyan -> violet du logo. */
+    inline juce::ColourGradient neonGradient (juce::Rectangle<float> r, float alpha = 1.0f)
+    {
+        juce::ColourGradient g (col::neonCyan.withMultipliedAlpha (alpha), r.getX(), r.getY(),
+                                col::neonViolet.withMultipliedAlpha (alpha), r.getRight(), r.getBottom(), false);
+        g.addColour (0.5, col::neonBlue.withMultipliedAlpha (alpha));
+        return g;
+    }
+
+    /** Unité de rack façon logo : face sombre, contour néon lumineux, vis aux coins. */
+    void drawRackUnit (juce::Graphics& g, juce::Rectangle<float> r, bool active, bool highlight = false);
+    /** Pulsation (motif du logo) en filigrane. */
+    void drawNeonPulse (juce::Graphics& g, juce::Rectangle<float> r, float alpha);
+
+    /** Polices Barlow intégrées (OFL). */
+    juce::Font uiFont (float size, bool bold = false);
+    juce::Font titleFont (float size);       // Barlow Condensed 700
+    juce::Font monoFont (float size);
+
+    /** Largeur d'un texte (compatible JUCE 7 et 8). */
+    inline float textWidth (const juce::Font& f, const juce::String& t)
+    {
+       #if JUCE_MAJOR_VERSION >= 8
+        return juce::GlyphArrangement::getStringWidth (f, t);
+       #else
+        return f.getStringWidthFloat (t);
+       #endif
+    }
+
+    /** Style d'un bouton : primaire (ambre), GO (vert), danger (rouge). */
+    inline void setButtonStyle (juce::Button& b, const char* style) { b.getProperties().set ("style", style); }
+
+    /** Icônes vectorielles (les polices ne contiennent pas ces symboles). */
+    enum class Icon { none, play, stop, toStart, menu, up, down, prev, next, window, attach, chevron, plus, loop, follow, cont,
+                      close, editors, wires, speakerOff, parallel, keyboard, assign, grid, sun };
+    void drawIcon (juce::Graphics& g, Icon icon, juce::Rectangle<float> r, juce::Colour c);
+
+    /** Logo BAL : touche de console avec le point rouge (comme le « PV » de Point Vidéo). */
+    void drawLogo (juce::Graphics& g, juce::Rectangle<float> r);
+
+    /** Bouton avec icône et libellé (ex. transport : ▶ LECTURE). */
+    class IconButton : public juce::Button
+    {
+    public:
+        IconButton (Icon i, const juce::String& label = {}, const juce::String& tooltip = {})
+            : juce::Button (label), icon (i) { setTooltip (tooltip.isNotEmpty() ? tooltip : label); }
+        Icon icon;
+        juce::Colour iconColour {};   // transparent = couleur du texte du thème
+        void paintButton (juce::Graphics& g, bool over, bool down) override;
+    };
+
+    /** Sélecteur segmenté (comme Liste / Pads dans Point Vidéo). */
+    class Segmented : public juce::Component
+    {
+    public:
+        explicit Segmented (juce::StringArray items) : labels (std::move (items)) {}
+        std::function<void (int)> onChange;
+        int getSelected() const { return selected; }
+        void setSelected (int i, bool notify = false) { selected = i; repaint(); if (notify && onChange) onChange (i); }
+        void paint (juce::Graphics&) override;
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            const int i = juce::jlimit (0, labels.size() - 1, e.x * labels.size() / juce::jmax (1, getWidth()));
+            if (i != selected) setSelected (i, true);
+        }
+    private:
+        juce::StringArray labels;
+        int selected = 0;
+    };
+
+    /** Petit libellé de section (majuscules, gris), comme les labels de Point Vidéo. */
+    inline void styleCaption (juce::Label& l, const juce::String& text, juce::Justification j = juce::Justification::centredLeft)
+    {
+        l.setText (text, juce::dontSendNotification);
+        l.setFont (uiFont (11.0f, true));
+        l.setColour (juce::Label::textColourId, col::dim);
+        l.setJustificationType (j);
+        l.setInterceptsMouseClicks (false, false);
+    }
+
+    /** Menu contextuel commun à toutes les commandes pilotables : learn, suppression du mapping, automation. */
+    void showTargetMenu (Session& session, const ControlTarget& target, juce::Component* anchor);
+    bool isTargetMapped (Session& session, const ControlTarget& target);
+
+    /** Bouton pilotable (clic droit = learn). */
+    class TargetButton : public juce::TextButton
+    {
+    public:
+        TargetButton (Session& s, const juce::String& text) : juce::TextButton (text), session (s) {}
+        ControlTarget target;
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu() && target.isValid()) { showTargetMenu (session, target, this); return; }
+            juce::TextButton::mouseDown (e);
+        }
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu()) return;
+            juce::TextButton::mouseUp (e);
+        }
+        void paintOverChildren (juce::Graphics& g) override
+        {
+            if (target.isValid() && isTargetMapped (session, target))
+            {
+                g.setColour (col::learn);
+                g.fillEllipse ((float) getWidth() - 7.0f, 2.0f, 5.0f, 5.0f);
+            }
+        }
+    private:
+        Session& session;
+    };
+
+    /** Potard pilotable (clic droit = learn). */
+    /** Gros bouton MUTE de rack : impossible à rater (rouge plein + halo quand le rack est coupé). */
+    class BigMuteButton : public TargetButton
+    {
+    public:
+        explicit BigMuteButton (Session& s) : TargetButton (s, "MUTE") { setClickingTogglesState (true); }
+        void paintButton (juce::Graphics& g, bool over, bool down) override
+        {
+            auto r = getLocalBounds().toFloat().reduced (3.0f);
+            const bool on = getToggleState();
+            if (on)
+            {
+                for (int i = 3; i >= 1; --i)
+                {
+                    g.setColour (juce::Colour (0xffe2433f).withAlpha (0.12f / (float) i));
+                    g.fillRoundedRectangle (r.expanded (2.5f * (float) i), 10.0f);
+                }
+                g.setGradientFill (juce::ColourGradient (juce::Colour (0xffff5a52), 0, r.getY(), juce::Colour (0xffb8231f), 0, r.getBottom(), false));
+            }
+            else
+                g.setGradientFill (juce::ColourGradient (juce::Colour (0xff2a3441).brighter (over ? 0.1f : 0.0f), 0, r.getY(), juce::Colour (0xff1d242e), 0, r.getBottom(), false));
+            g.fillRoundedRectangle (r.translated (0, down ? 1.0f : 0.0f), 8.0f);
+            g.setColour (on ? juce::Colour (0xffff8a84) : juce::Colour (0xffe2433f).withAlpha (over ? 0.9f : 0.6f));
+            g.drawRoundedRectangle (r, 8.0f, on ? 2.0f : 1.5f);
+            auto ic = r.removeFromLeft (r.getHeight() * 0.62f).reduced (r.getHeight() * 0.12f);
+            drawIcon (g, Icon::speakerOff, ic.translated (6.0f, 0.0f), on ? juce::Colours::white : juce::Colour (0xffe2433f));
+            g.setColour (on ? juce::Colours::white : juce::Colour (0xffe9edf3));
+            g.setFont (juce::FontOptions (r.getHeight() * 0.36f, juce::Font::bold));
+            g.drawFittedText (on ? BAL_TR ("MUTÉ") : juce::String ("MUTE"), r.toNearestInt(), juce::Justification::centred, 1);
+        }
+    };
+
+    class TargetSlider : public juce::Slider
+    {
+    public:
+        explicit TargetSlider (Session& s) : session (s)
+        {
+            setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+            setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 14);
+            setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+        }
+        ControlTarget target;
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu() && target.isValid()) { showTargetMenu (session, target, this); return; }
+            juce::Slider::mouseDown (e);
+        }
+        void paintOverChildren (juce::Graphics& g) override
+        {
+            if (target.isValid() && isTargetMapped (session, target))
+            {
+                g.setColour (col::learn);
+                g.fillEllipse ((float) getWidth() - 7.0f, 2.0f, 5.0f, 5.0f);
+            }
+        }
+    private:
+        Session& session;
+    };
+
+    /** VU-mètre vertical à crête, valeur lue via un callback. */
+    class Meter : public juce::Component
+    {
+    public:
+        std::function<float()> source;
+        void update()
+        {
+            const float v = source ? source() : 0.0f;
+            level = juce::jmax (v, level * 0.82f);
+            if (v > peakHold) { peakHold = v; holdTicks = 30; }
+            else if (--holdTicks < 0) peakHold *= 0.95f;
+            repaint();
+        }
+        bool neon = false;
+        void paint (juce::Graphics& g) override
+        {
+            auto r = getLocalBounds().toFloat();
+            g.setColour (juce::Colours::black.withAlpha (0.6f));
+            g.fillRoundedRectangle (r, 2.0f);
+            auto toY = [&] (float lin) { return r.getBottom() - juce::jlimit (0.0f, 1.0f, (gainToDb (lin) + 60.0f) / 66.0f) * r.getHeight(); };
+            const float y = toY (level);
+            juce::ColourGradient grad (col::red, r.getX(), r.getY(), neon ? col::neonCyan : col::green, r.getX(), r.getBottom(), false);
+            grad.addColour (0.08, neon ? col::neonViolet : col::accent);
+            grad.addColour (0.3, neon ? col::neonBlue : col::green);
+            g.setGradientFill (grad);
+            g.fillRect (r.withTop (y));
+            g.setColour (gainToDb (peakHold) > -0.5f ? col::red : col::text.withAlpha (0.8f));
+            g.fillRect (r.getX(), toY (peakHold), r.getWidth(), 1.5f);
+        }
+    private:
+        float level = 0, peakHold = 0;
+        int holdTicks = 0;
+    };
+
+    /** Bouton bascule : voyant (LED) de la couleur donnée quand il est actif. */
+    inline void styleToggle (juce::TextButton& b, juce::Colour on)
+    {
+        b.setClickingTogglesState (true);
+        b.setColour (juce::TextButton::buttonOnColourId, on);
+        b.setColour (juce::TextButton::buttonColourId, col::panel2);
+        b.setColour (juce::TextButton::textColourOnId, col::text);
+        b.setColour (juce::TextButton::textColourOffId, col::text);
+    }
+}

@@ -1,0 +1,68 @@
+#pragma once
+
+#include "UiCommon.h"
+
+namespace bal::ui
+{
+    /** Onglet « Multipiste » : enregistrement des entrées en WAV nommés et relecture pour la balance virtuelle. */
+    class MultitrackPanel : public juce::Component,
+                            private juce::Timer,
+                            private juce::ChangeListener
+    {
+    public:
+        explicit MultitrackPanel (Session& s);
+        ~MultitrackPanel() override;
+
+        void paint (juce::Graphics&) override;
+        void paintOverChildren (juce::Graphics&) override;
+        void resized() override;
+
+        void record();
+        void playOrStop();
+        void stop();
+
+        class TrackRow;
+        class TakeTimeline;
+        /** Mode LIVE : transport, choix de prise, timeline (déplacement, boucle, marqueurs) et M / S restent disponibles. */
+        bool isLiveAllowedAt (juce::Point<int> p) const;
+
+    private:
+        void timerCallback() override;
+        void changeListenerCallback (juce::ChangeBroadcaster*) override;
+        void rebuildRows();
+        void refreshTakes();
+        void refreshEngines();
+        void updateTransport();
+        void chooseFolder();
+
+        Session& session;
+        MultitrackRecorder& mt;
+
+        IconButton recBtn { Icon::none, "REC", BAL_TR ("Enregistrer toutes les pistes armées (un WAV par piste)") },
+                   playBtn { Icon::play, "LECTURE", BAL_TR ("Relire la prise sélectionnée") },
+                   stopBtn { Icon::stop, "STOP" },
+                   folderBtn { Icon::attach, "Dossier", BAL_TR ("Choisir le dossier des prises") },
+                   revealBtn { Icon::window, "Ouvrir", BAL_TR ("Ouvrir le dossier de la prise dans l'explorateur") };
+        juce::Label counter, takeInfo, cEngine, cTracks, cFormat, cTake, cTakes, diskLabel, listCaption, hdrName, hdrIn, hdrOut, hdrLevel;
+        juce::ComboBox engineBox, tracksBox, formatBox, takesBox;
+        juce::TextEditor takeName;
+        std::unique_ptr<TakeTimeline> timeline;
+        IconButton loopBtn { Icon::loop, "Boucle", BAL_TR ("Boucler la portion sélectionnée sur la timeline (glisser pour la choisir)") },
+                   markerBtn { Icon::plus, "Marqueur", BAL_TR ("Ajouter un marqueur à la position actuelle (touche M)") },
+                   prevMarkerBtn { Icon::prev, {}, BAL_TR ("Marqueur précédent") },
+                   nextMarkerBtn { Icon::next, {}, BAL_TR ("Marqueur suivant") },
+                   toStartBtn { Icon::toStart, {}, BAL_TR ("Retour au début") };
+        void gotoMarker (int dir);
+        bool keyPressed (const juce::KeyPress&) override;
+        juce::TextButton armAll { BAL_TR ("Tout armer") }, armNone { BAL_TR ("Tout désarmer") },
+                         inputsSeq { BAL_TR ("Entrées 1 → N") }, namesFromTake { BAL_TR ("Noms de la prise") };
+        juce::Viewport viewport;
+        juce::Component rowsHolder;
+        juce::OwnedArray<TrackRow> rows;
+        std::unique_ptr<juce::FileChooser> chooser;
+        juce::Array<juce::File> takes;
+        juce::Rectangle<int> transportArea;
+        bool blink = false;
+        int blinkCount = 0;
+    };
+}

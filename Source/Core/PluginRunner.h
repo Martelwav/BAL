@@ -1,0 +1,136 @@
+#pragma once
+
+#include "../BalCommon.h"
+
+namespace bal
+{
+    enum class RunnerStatus { ok, loading, crashed, restarting, failed };
+
+    /** Interface commune à un plugin exécuté dans le process principal ou dans une sandbox. */
+    class PluginRunner
+    {
+    public:
+        virtual ~PluginRunner() = default;
+
+        virtual juce::String getName() const = 0;
+        virtual bool isSandboxed() const = 0;
+        virtual int getNumInputs() const = 0;
+        virtual int getNumOutputs() const = 0;
+        virtual int getLatencySamples() const = 0;
+
+        /** Thread message. */
+        virtual void prepare (double sampleRate, int maxBlockSize) = 0;
+
+        /** Thread audio. `data` contient max(in, out) canaux traités en place.
+            Retourne false si le plugin n'a pas pu traiter (crash, dépassement de délai) :
+            l'appelant laisse alors passer le signal sec (strap automatique). */
+        virtual bool process (float* const* data, int numChannels, int numSamples, juce::MidiBuffer& midi) = 0;
+
+        // Paramètres (valeurs normalisées 0..1). setParameterValue est appelable depuis n'importe quel thread.
+        virtual int getNumParameters() const = 0;
+        virtual juce::String getParameterName (int index) const = 0;
+        virtual float getParameterValue (int index) const = 0;
+        virtual juce::String getParameterText (int index) const = 0;
+        virtual void setParameterValue (int index, float normalised) = 0;
+        /** Dernier paramètre touché dans l'interface du plugin (pour le MIDI learn). */
+        virtual int getLastTouchedParameter (uint32_t& changeCounter) const = 0;
+
+        /** Thread message. */
+        virtual juce::MemoryBlock getState() = 0;
+        virtual void setState (const juce::MemoryBlock& state) = 0;
+
+        virtual void showEditor (bool shouldShow) = 0;
+        virtual bool isEditorShowing() const = 0;
+        /** Mode LIVE : verrouille l'éditeur (les plugins en sandbox ont leur fenêtre dans un autre process). */
+        virtual void setEditorLocked (bool) {}
+        /** Processeur local (pour intégrer son éditeur dans la vue rack) ; nullptr en sandbox. */
+        virtual juce::AudioProcessor* getLocalProcessor()  { return nullptr; }
+
+        virtual RunnerStatus getStatus() const = 0;
+        virtual int getCrashCount() const { return 0; }
+        virtual int getTimeoutCount() const { return 0; }
+        virtual juce::String getStatusText() const { return {}; }
+    };
+
+    //==========================================================================
+    /** Fenêtre flottante contenant l'éditeur d'un plugin. */
+    class PluginWindow : public juce::DocumentWindow
+    {
+    public:
+        PluginWindow (const juce::String& title, juce::AudioProcessor& p, std::function<void()> onClose);
+        ~PluginWindow() override;
+        void closeButtonPressed() override;
+        /** Passe la fenêtre devant BAL (et devant les autres applications). */
+        void bringToFront();
+        /** Option globale : les fenêtres de plugins restent au-dessus de BAL. */
+        static inline std::atomic<bool> keepOnTop { false };
+        /** Mode LIVE : l'éditeur reste visible mais ne réagit plus (voile + message). */
+        static inline std::atomic<bool> editLocked { false };
+
+    private:
+        class LockOverlay;
+        std::unique_ptr<LockOverlay> lockOverlay;
+        std::function<void()> closeCallback;
+        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginWindow)
+    };
+
+    /** Configure les bus du processeur pour `requestedChannels` canaux si possible,
+        sinon garde la configuration par défaut. Appelé avant prepareToPlay. */
+    void negotiateLayout (juce::AudioProcessor& p, int requestedChannels);
+
+    /** Instancie un plugin (interne BAL ou tiers) — utilisé par l'hôte et par la sandbox. */
+    std::unique_ptr<juce::AudioProcessor> instantiatePlugin (juce::AudioPluginFormatManager& fm,
+                                                             const juce::PluginDescription& desc,
+                                                             double sampleRate, int blockSize,
+                                                             juce::String& error);
+
+    //==========================================================================
+    /** Plugin exécuté directement dans le process BAL (latence minimale, pas de protection crash). */
+    class InProcessRunner : public PluginRunner,
+                            private juce::AudioProcessorListener
+    {
+    public:
+        InProcessRunner (std::unique_ptr<juce::AudioProcessor> processor, int requestedChannels);
+        ~InProcessRunner() override;
+
+        juce::String getName() const override              { return proc->getName(); }
+        bool isSandboxed() const override                  { return false; }
+        int getNumInputs() const override                  { return proc->getTotalNumInputChannels(); }
+        int getNumOutputs() const override                 { return proc->getTotalNumOutputChannels(); }
+        int getLatencySamples() const override             { return proc->getLatencySamples(); }
+
+        void prepare (double sampleRate, int maxBlockSize) override;
+        bool process (float* const* data, int numChannels, int numSamples, juce::MidiBuffer& midi) override;
+
+        int getNumParameters() const override;
+        juce::String getParameterName (int index) const override;
+        float getParameterValue (int index) const override;
+        juce::String getParameterText (int index) const override;
+        void setParameterValue (int index, float normalised) override;
+        int getLastTouchedParameter (uint32_t& counter) const override;
+
+        juce::MemoryBlock getState() override;
+        void setState (const juce::MemoryBlock& state) override;
+
+        void showEditor (bool shouldShow) override;
+        bool isEditorShowing() const override               { return window != nullptr; }
+        RunnerStatus getStatus() const override             { return RunnerStatus::ok; }
+
+        juce::AudioProcessor& getProcessor()                { return *proc; }
+        juce::AudioProcessor* getLocalProcessor() override  { return proc.get(); }
+
+    private:
+        void audioProcessorParameterChanged (juce::AudioProcessor*, int index, float) override;
+        void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails&) override {}
+        void audioProcessorParameterChangeGestureBegin (juce::AudioProcessor*, int index) override;
+
+        std::unique_ptr<juce::AudioProcessor> proc;
+        std::unique_ptr<PluginWindow> window;
+        juce::AudioBuffer<float> scratch;
+        std::atomic<int> lastTouched { -1 };
+        std::atomic<uint32_t> touchCounter { 0 };
+        bool prepared = false;
+        std::shared_ptr<int> aliveToken = std::make_shared<int> (0);
+        static thread_local bool settingFromHost;
+    };
+}

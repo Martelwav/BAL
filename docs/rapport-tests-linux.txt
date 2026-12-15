@@ -1,0 +1,138 @@
+BAL — tests (1.1.0)
+
+== Banque de plugins BAL ==
+  [OK]   BAL EQ8 mono : stable (crête 0.70)
+  [OK]   BAL EQ8 stereo : stable (crête 0.70)
+  [OK]   BAL EQ8 : état sauvegardé = état restauré
+  [OK]   BAL DynEQ4 mono : stable (crête 0.69)
+  [OK]   BAL DynEQ4 stereo : stable (crête 0.68)
+  [OK]   BAL DynEQ4 : état sauvegardé = état restauré
+  [OK]   BAL Comp mono : stable (crête 0.65)
+  [OK]   BAL Comp stereo : stable (crête 0.60)
+  [OK]   BAL Comp : état sauvegardé = état restauré
+  [OK]   BAL MultiComp mono : stable (crête 0.72)
+  [OK]   BAL MultiComp stereo : stable (crête 0.70)
+  [OK]   BAL MultiComp : état sauvegardé = état restauré
+  [OK]   BAL DeEsser mono : stable (crête 0.72)
+  [OK]   BAL DeEsser stereo : stable (crête 0.71)
+  [OK]   BAL DeEsser : état sauvegardé = état restauré
+  [OK]   BAL Gate mono : stable (crête 0.70)
+  [OK]   BAL Gate stereo : stable (crête 0.70)
+  [OK]   BAL Gate : état sauvegardé = état restauré
+  [OK]   BAL AntiLarsen mono : stable (crête 0.70)
+  [OK]   BAL AntiLarsen stereo : stable (crête 0.70)
+  [OK]   BAL AntiLarsen : état sauvegardé = état restauré
+  [OK]   BAL DeFeed mono : stable (crête 0.69)
+  [OK]   BAL DeFeed stereo : stable (crête 0.69)
+  [OK]   BAL DeFeed : état sauvegardé = état restauré
+  [OK]   BAL Exciter mono : stable (crête 1.10)
+  [OK]   BAL Exciter stereo : stable (crête 1.24)
+  [OK]   BAL Exciter : état sauvegardé = état restauré
+  [OK]   BAL BusComp mono : stable (crête 0.66)
+  [OK]   BAL BusComp stereo : stable (crête 0.64)
+  [OK]   BAL BusComp : état sauvegardé = état restauré
+  [OK]   BAL CrashTest mono : stable (crête 1.40)
+  [OK]   BAL CrashTest stereo : stable (crête 1.40)
+  [OK]   BAL CrashTest : état sauvegardé = état restauré
+  [OK]   EQ8 cloche +12 dB @1 kHz : 12.00 dB
+  [OK]   EQ8 hors bande @100 Hz : 0.16 dB
+  [OK]   EQ8 coupe-bas 48 dB/oct @200 Hz, 50 Hz : -96.3 dB
+  [OK]   EQ8 courbe d'affichage cohérente
+  [OK]   Comp 4:1, entrée -6 dBFS -> sortie -14.60 dBFS (théorie -15)
+  [OK]   MultiComp crossovers LR4 : somme plate (écart max 0.000 dB)
+  [OK]   MultiComp compresse la bande haute seulement (HF -20.8 dB, BF 0.0 dB)
+  [OK]   Gate fermé sous le seuil : -60.0 dB
+  [OK]   Gate ouvert au-dessus : -0.00 dB
+  [OK]   DeEsser réduit 8 kHz fort : -11.4 dB
+  [OK]   DeEsser laisse passer 200 Hz : 0.00 dB
+  [OK]   DynEQ4 coupe la résonance forte : -12.0 dB
+  [OK]   DynEQ4 transparent à faible niveau : -0.01 dB
+  [OK]   BusComp réduit un signal fort : -12.7 dB
+  [OK]   AntiLarsen écrase un larsen 2,5 kHz (-13 dBFS -> -31.3 dBFS RMS)
+  [OK]   AntiLarsen : 1 notch(es) déployé(s)
+  [OK]   AntiLarsen ignore une note tenue harmonique (notches : 0)
+  [OK]   DeFeed reconstruction parfaite à 0 % (latence 256 éch., SNR 138.9 dB)
+  [OK]   DeFeed réduit un larsen tonal stable : -19.6 dB
+  [OK]   Exciter génère des harmoniques (latence 3 éch.)
+
+== Timecode ==
+  [OK]   LTC 24 i/s : 71 trames décodées, dernière 11:00:00:22 @24.00 (passage 10:59:59 -> 11:00:00)
+  [OK]   LTC 25 i/s : 74 trames décodées, dernière 11:00:00:23 @25.00 (passage 10:59:59 -> 11:00:00)
+  [OK]   LTC 30 i/s : 89 trames décodées, dernière 11:00:00:28 @30.00 (passage 10:59:59 -> 11:00:00)
+  [OK]   LTC à -20 dBFS avec bruit : 49 trames décodées
+  [OK]   MTC quarter-frame 01:02:03:06 -> 3723.320 s (attendu 3723.320)
+  [OK]   MTC full-frame = locate à 00:10:00:00
+  [OK]   Chase LTC sur l'entrée 2 : 00:01:01:01 (61.05 s, attendu ~61.07)
+
+== Racks, slots, routing ==
+  [OK]   Rack vide : transparent
+  [OK]   Insertion BAL EQ8 dans le rack
+  [OK]   EQ +6 dB dans la chaîne
+  [OK]   Gain de sortie du slot -6 dB
+  [OK]   Gain d'entrée du slot +3 dB
+  [OK]   Bypass du slot
+  [OK]   Mix 50 % : 3.51 dB
+  [OK]   Mute du slot
+  [OK]   Deux slots en série : +12 dB
+  [OK]   Solo (isolement) d'un slot : les autres sont bypassés
+  [OK]   Routing personnalisé : L traité (+6.0 dB), R sec après le slot (+0.0 dB)
+  [OK]   Dual mono : 2 instances mono dans un rack stéréo
+  [OK]   Dual mono : paramètres liés
+  [OK]   Rack mono + plugin : gestion mono automatique
+
+== Snapshots ==
+  [OK]   Rappel snapshot 1 : bypass + état du plugin
+  [OK]   Rappel snapshot 2
+
+== OSC / MIDI ==
+  [OK]   OSC /bal/rack/1/slot/1/bypass 1
+  [OK]   OSC gain de sortie en dB
+  [OK]   OSC rappel de snapshot par nom
+  [OK]   OSC snapshot suivant
+  [OK]   MIDI learn : CC21 canal 3 appris
+  [OK]   CC21 = 127 -> B3 Gain = +24 dB
+  [OK]   CC21 = 0 -> B3 Gain = -24 dB
+  [OK]   Note learn en mode bascule : bypass ON
+  [OK]   Note learn en mode bascule : bypass OFF
+  [OK]   Program Change 1 -> snapshot 1
+  [OK]   OSC learn : /console/fader/3 -> Mix
+
+== Automation et cues ==
+  [OK]   Automation interpolée à 14,9 s : -9.80 dB
+  [OK]   Cue à 15 s : snapshot 'Refrain' déclenché
+  [OK]   Automation après la fin : dernière valeur
+
+== Sauvegarde / chargement de session ==
+  [OK]   Session sauvegardée (0 Ko)
+  [OK]   Session rechargée : racks, slots, états, snapshots, mappings (Moteur A : no channels)
+
+== Lecteur audio (cue list + pads) ==
+  [OK]   Cue chargé (6,00 s, 44,1 kHz)
+  [OK]   GO : cue 1 lancé, cue 2 en standby
+  [OK]   Lecture continue sur 5 s (flux disque après 3 s en RAM) : 0 trou(s)
+  [OK]   Rééchantillonnage 44,1 -> 48 kHz : 1000.0 Hz (attendu 1000)
+  [OK]   Cue mono routé sur la sortie 3
+  [OK]   Stop tout avec fondu : silence
+  [OK]   Pad en mode bascule : appui = lecture, nouvel appui = stop
+  [OK]   Pad 1 appris sur la note 36 (pad de contrôleur MIDI)
+  [OK]   Auto-continue : les cues 1 et 2 partent ensemble
+  [OK]   Auto-follow : le cue suivant démarre à la fin du précédent
+  [OK]   OSC /bal/cue/go
+  [OK]   OSC /bal/cue/stop
+  [OK]   Points d'entrée / sortie : lecture de 6,00 s à 7,00 s (6.00 s -> 7.00 s)
+  [OK]   Cue list et pads sauvegardés / rechargés
+  [OK]   Mesure de charge par chaîne disponible
+
+== Sandbox (process séparé) ==
+  [OK]   Plugin chargé en sandbox
+  [OK]   Audio via mémoire partagée : 50/50 blocs, gain 6.00 dB
+  [OK]   Liste des paramètres reçue (3)
+  [OK]   Paramètre piloté depuis l'hôte : 12.00 dB
+  [OK]   État récupéré depuis la sandbox (157 octets)
+  [OK]   Crash du plugin : aucune coupure, 6 blocs passés en sec (strap), 54 blocs traités après relance, 0 bloc corrompu
+  [OK]   Relance automatique en 0.34 s, état restauré (gain 12.00 dB)
+  [OK]   Plugin bloqué : jamais d'attente > durée d'un bloc (pire 2.68 ms pour un bloc de 5.33 ms), signal sec
+  [OK]   Blocage détecté, process tué et relancé (Sandbox OK (relancé 2x))
+  [OK]   Arrêt propre de la sandbox
+
+117 réussis, 0 échoués

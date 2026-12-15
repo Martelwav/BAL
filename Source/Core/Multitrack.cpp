@@ -1,0 +1,571 @@
+#include "Multitrack.h"
+#include "Session.h"
+
+namespace bal
+{
+    namespace
+    {
+        const float zeros[8192] = {};
+
+        juce::String sanitise (juce::String s)
+        {
+            s = s.trim();
+            for (auto c : juce::String ("\\/:*?\"<>|"))
+                s = s.replaceCharacter (c, '_');
+            return s.isEmpty() ? juce::String ("Piste") : s;
+        }
+
+        int trackNumberFromFile (const juce::File& f)
+        {
+            const auto n = f.getFileNameWithoutExtension().upToFirstOccurrenceOf (" ", false, false).trim();
+            return n.containsOnly ("0123456789") && n.isNotEmpty() ? n.getIntValue() : -1;
+        }
+    }
+
+    MultitrackRecorder::MultitrackRecorder (Session& s) : session (s)
+    {
+        formats.registerBasicFormats();
+        folder = defaultFolder();
+        for (int i = 0; i < maxTracks; ++i)
+        {
+            tracks[(size_t) i].name = defaultTrackName (i);
+            tracks[(size_t) i].input = i;
+            tracks[(size_t) i].output = i;
+        }
+        diskThread.startThread (juce::Thread::Priority::high);
+        startTimerHz (10);
+    }
+
+    MultitrackRecorder::~MultitrackRecorder()
+    {
+        stopTimer();
+        alive.reset();
+        jobs.removeAllJobs (true, 4000);
+        stop();
+        diskThread.stopThread (3000);
+    }
+
+    juce::File MultitrackRecorder::defaultFolder()
+    {
+        return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("BAL").getChildFile ("Multipistes");
+    }
+
+    void MultitrackRecorder::setNumTracks (int n)
+    {
+        numTracks = juce::jlimit (1, maxTracks, n);
+        sendChangeMessage();
+    }
+
+    //==========================================================================
+    void MultitrackRecorder::waitForCallback()
+    {
+        const auto end = juce::Time::getMillisecondCounter() + 500;
+        while (inCallback.load() != 0 && juce::Time::getMillisecondCounter() < end)
+            std::this_thread::yield();
+    }
+
+    bool MultitrackRecorder::startRecording (juce::String& error)
+    {
+        stop();
+        auto* engine = session.findEngine (engineId);
+        auto* dev = engine != nullptr ? engine->getDeviceManager().getCurrentAudioDevice() : nullptr;
+        if (dev == nullptr) { error = BAL_TR ("Aucune carte son ouverte sur ce moteur (Réglages > Audio)."); return false; }
+        return startRecordingWith (dev->getCurrentSampleRate(), engine->getNumInputChannels(), error);
+    }
+
+    bool MultitrackRecorder::startRecordingWith (double sr, int numIn, juce::String& error)
+    {
+        stop();
+        auto r = std::make_unique<Recording>();
+        r->sampleRate = sr;
+        const auto stamp = juce::Time::getCurrentTime().formatted ("%Y-%m-%d %Hh%M");
+        currentTake = folder.getChildFile (sanitise (stamp + (takeName.trim().isNotEmpty() ? " " + takeName.trim() : juce::String())));
+        if (currentTake.exists()) currentTake = currentTake.getNonexistentSibling();
+        if (! currentTake.createDirectory()) { error = BAL_TR ("Impossible de créer le dossier ") + currentTake.getFullPathName(); return false; }
+
+        juce::WavAudioFormat wav;
+        juce::String info;
+        info << "BAL — La Boite A Live — prise multipiste\r\n" << stamp << "  ·  " << sr << " Hz  ·  " << bitDepth << " bits\r\n\r\n";
+        int armed = 0;
+        for (int i = 0; i < numTracks; ++i)
+        {
+            auto& t = tracks[(size_t) i];
+            if (! t.armed) continue;
+            ++armed;
+            const auto nm = t.name.trim().isNotEmpty() ? t.name.trim() : defaultTrackName (i);
+            auto f = currentTake.getChildFile (juce::String (i + 1).paddedLeft ('0', 2) + " - " + sanitise (nm) + ".wav");
+            auto os = std::make_unique<juce::FileOutputStream> (f);
+            if (! os->openedOk()) { error = BAL_TR ("Écriture impossible : ") + f.getFullPathName(); recOwned.reset(); return false; }
+
+            juce::StringPairArray meta;
+            meta.set (juce::WavAudioFormat::riffInfoTitle, nm);                         // INFO / INAM : nom de piste
+            meta.set (juce::WavAudioFormat::bwavDescription, "BAL piste " + juce::String (i + 1) + " : " + nm);
+            meta.set (juce::WavAudioFormat::bwavOriginator, "BAL La Boite A Live");
+            meta.set (juce::WavAudioFormat::bwavOriginationDate, juce::Time::getCurrentTime().formatted ("%Y-%m-%d"));
+            meta.set (juce::WavAudioFormat::bwavOriginationTime, juce::Time::getCurrentTime().formatted ("%H:%M:%S"));
+            meta.set (juce::WavAudioFormat::riffInfoSoftware, "BAL " BAL_VERSION_STRING);
+
+           JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE ("-Wdeprecated-declarations")
+           JUCE_BEGIN_IGNORE_WARNINGS_MSVC (4996)
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (os.get(), sr, 1, bitDepth, meta, 0));
+           JUCE_END_IGNORE_WARNINGS_MSVC
+           JUCE_END_IGNORE_WARNINGS_GCC_LIKE
+            if (w == nullptr) { error = BAL_TR ("Format WAV refusé (") + juce::String (bitDepth) + " bits)"; return false; }
+            os.release();   // appartient maintenant au writer
+            r->writers.push_back (std::make_unique<juce::AudioFormatWriter::ThreadedWriter> (w.release(), diskThread, (int) (sr * 8)));
+            r->inputs.push_back (t.input < numIn ? t.input : -1);
+            info << juce::String (i + 1).paddedLeft ('0', 2) << "  " << nm << "  <-  entrée " << (t.input + 1) << "\r\n";
+        }
+        if (armed == 0) { error = BAL_TR ("Aucune piste armée (bouton REC des pistes)."); currentTake.deleteRecursively(); return false; }
+        currentTake.getChildFile ("BAL - prise.txt").replaceWithText (info);
+
+        rate.store (sr);
+        position.store (0);
+        droppedBlocks.store (0);
+        overview.clear();
+        markers.clear();
+        loopOn.store (false);
+        peakFifo.reset();
+        binPeak = 0.0f; binSamples = 0;
+        recOwned = std::move (r);
+        rec.store (recOwned.get());
+        state.store (State::recording);
+        sendChangeMessage();
+        return true;
+    }
+
+    bool MultitrackRecorder::startPlayback (const juce::File& take, juce::String& error)
+    {
+        stop();
+        auto files = takeFiles (take);
+        if (files.isEmpty()) { error = BAL_TR ("Aucun fichier WAV dans ") + take.getFullPathName(); return false; }
+        auto* engine = session.findEngine (engineId);
+        const double engineRate = engine != nullptr ? engine->getSampleRate() : 48000.0;
+
+        auto p = std::make_unique<Playback>();
+        for (auto& f : files)
+        {
+            const int num = trackNumberFromFile (f);
+            const int idx = num > 0 ? num - 1 : p->readers.size() == 0 ? 0 : (int) p->trackIndex.back() + 1;
+            if (idx >= maxTracks) continue;
+            std::unique_ptr<juce::AudioFormatReader> raw (formats.createReaderFor (f));
+            if (raw == nullptr) continue;
+            p->sampleRate = raw->sampleRate;
+            p->length = juce::jmax (p->length, raw->lengthInSamples);
+            auto* buffered = new juce::BufferingAudioReader (raw.release(), diskThread, (int) (p->sampleRate * 6));
+            buffered->setReadTimeout (400);
+            float* d[1] = { p->scratch.getWritePointer (0) };
+            buffered->read (d, 1, 0, 2048);          // amorce le tampon
+            buffered->setReadTimeout (0);            // ensuite : jamais d'attente sur le thread audio
+            p->readers.emplace_back (buffered);
+            p->trackIndex.push_back (idx);
+            tracks[(size_t) idx].name = readTrackName (f);
+            numTracks = juce::jmax (numTracks, idx + 1);
+        }
+        if (p->readers.empty()) { error = BAL_TR ("Fichiers illisibles dans ") + take.getFullPathName(); return false; }
+        if (std::abs (p->sampleRate - engineRate) > 1.0)
+            lastError = BAL_TR ("Attention : prise à ") + juce::String (p->sampleRate) + BAL_TR (" Hz, moteur à ") + juce::String (engineRate) + " Hz.";
+        else lastError = {};
+
+        currentTake = take;
+        rate.store (p->sampleRate);
+        position.store (0);
+        pendingLocate.store (-1);
+        p->loopHeads.resize (p->readers.size());
+        playOwned = std::move (p);
+        loadMarkers (take);
+        buildOverviewAsync (take);
+        if (loopOn.load()) loadLoopHeads();
+        play.store (playOwned.get());
+        state.store (State::playing);
+        sendChangeMessage();
+        return true;
+    }
+
+    void MultitrackRecorder::stop()
+    {
+        const auto was = state.exchange (State::stopped);
+        rec.store (nullptr);
+        play.store (nullptr);
+        waitForCallback();
+        if (recOwned != nullptr)
+        {
+            recOwned.reset();          // les ThreadedWriter vident leur tampon et ferment les fichiers
+            lastRecorded = currentTake;
+            timerCallback();           // vide les dernières crêtes de l'aperçu
+            if (! overview.empty())
+                currentTake.getChildFile ("BAL - apercu.bin").replaceWithData (overview.data(), overview.size() * sizeof (float));
+            saveMarkers();
+        }
+        playOwned.reset();
+        for (auto& t : tracks) t.level.store (0.0f);
+        if (was != State::stopped) sendChangeMessage();
+    }
+
+    double MultitrackRecorder::getPositionSeconds() const   { return (double) position.load() / juce::jmax (1.0, rate.load()); }
+    double MultitrackRecorder::getTakeLengthSeconds() const
+    {
+        if (auto* p = playOwned.get()) return (double) p->length / juce::jmax (1.0, p->sampleRate);
+        return getPositionSeconds();
+    }
+    void MultitrackRecorder::locate (double s)                { pendingLocate.store ((juce::int64) (juce::jmax (0.0, s) * rate.load())); }
+
+    juce::int64 MultitrackRecorder::getFreeDiskBytes() const
+    {
+        return (folder.exists() ? folder : folder.getParentDirectory().exists() ? folder.getParentDirectory()
+                                                                                 : juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)).getBytesFreeOnVolume();
+    }
+
+    //==========================================================================
+    juce::Array<juce::File> MultitrackRecorder::listTakes() const
+    {
+        juce::Array<juce::File> out;
+        for (auto& d : folder.findChildFiles (juce::File::findDirectories, false))
+            if (! takeFiles (d).isEmpty()) out.add (d);
+        std::sort (out.begin(), out.end(), [] (const juce::File& a, const juce::File& b)
+                   { return a.getCreationTime() > b.getCreationTime(); });
+        return out;
+    }
+
+    juce::Array<juce::File> MultitrackRecorder::takeFiles (const juce::File& take)
+    {
+        auto files = take.findChildFiles (juce::File::findFiles, false, "*.wav;*.WAV");
+        std::sort (files.begin(), files.end(), [] (const juce::File& a, const juce::File& b)
+        {
+            const int na = trackNumberFromFile (a), nb = trackNumberFromFile (b);
+            if (na != nb) return na < nb;
+            return a.getFileName() < b.getFileName();
+        });
+        return files;
+    }
+
+    juce::String MultitrackRecorder::readTrackName (const juce::File& wav)
+    {
+        juce::WavAudioFormat fmt;
+        if (auto* in = wav.createInputStream().release())
+            if (std::unique_ptr<juce::AudioFormatReader> r (fmt.createReaderFor (in, true)); r != nullptr)
+            {
+                const auto t = r->metadataValues[juce::WavAudioFormat::riffInfoTitle];
+                if (t.isNotEmpty()) return t;
+            }
+        auto n = wav.getFileNameWithoutExtension();
+        return n.contains (" - ") ? n.fromFirstOccurrenceOf (" - ", false, false) : n;
+    }
+
+    void MultitrackRecorder::loadNamesFromTake (const juce::File& take)
+    {
+        for (auto& f : takeFiles (take))
+        {
+            const int num = trackNumberFromFile (f);
+            if (num >= 1 && num <= maxTracks)
+            {
+                tracks[(size_t) num - 1].name = readTrackName (f);
+                numTracks = juce::jmax (numTracks, num);
+            }
+        }
+        sendChangeMessage();
+    }
+
+    //==========================================================================
+    bool MultitrackRecorder::processInputs (int eid, const float* const* in, int numIn,
+                                            float* const*, int,
+                                            float* const* out, int numOut, int n)
+    {
+        if (eid != engineId || state.load (std::memory_order_relaxed) == State::stopped) return false;
+        inCallback.fetch_add (1);
+
+        if (auto* r = rec.load (std::memory_order_acquire))
+        {
+            float blockPeak = 0.0f;
+            for (size_t k = 0; k < r->writers.size(); ++k)
+            {
+                const int ch = r->inputs[k];
+                const float* src = ch >= 0 && ch < numIn && in[ch] != nullptr ? in[ch] : zeros;
+                if (n > 8192 && src == zeros) continue;
+                const float* p[1] = { src };
+                if (! r->writers[k]->write (p, n)) droppedBlocks.fetch_add (1, std::memory_order_relaxed);
+                if (src != zeros)
+                    blockPeak = juce::jmax (blockPeak, juce::FloatVectorOperations::findMaximum (src, n), -juce::FloatVectorOperations::findMinimum (src, n));
+            }
+            // vumètres des pistes (entrées réelles)
+            for (int i = 0; i < numTracks; ++i)
+            {
+                auto& t = tracks[(size_t) i];
+                const int ch = t.input;
+                if (ch >= 0 && ch < numIn && in[ch] != nullptr)
+                {
+                    const float pk = juce::FloatVectorOperations::findMaximum (in[ch], n);
+                    const float mn = juce::FloatVectorOperations::findMinimum (in[ch], n);
+                    t.level.store (juce::jmax (t.level.load (std::memory_order_relaxed), juce::jmax (pk, -mn)), std::memory_order_relaxed);
+                }
+            }
+            // aperçu global (20 valeurs / s) construit en direct
+            binPeak = juce::jmax (binPeak, blockPeak);
+            binSamples += n;
+            const auto binLen = (juce::int64) (r->sampleRate / overviewRate);
+            while (binSamples >= binLen)
+            {
+                binSamples -= binLen;
+                const auto w = peakFifo.write (1);
+                if (w.blockSize1 > 0) peakData[(size_t) w.startIndex1] = binPeak;
+                binPeak = 0.0f;
+            }
+            position.fetch_add (n, std::memory_order_relaxed);
+        }
+        else if (auto* p = play.load (std::memory_order_acquire))
+        {
+            const auto loc = pendingLocate.exchange (-1);
+            if (loc >= 0) position.store (loc);
+            juce::int64 pos = position.load (std::memory_order_relaxed);
+            bool anySolo = false;
+            for (int i = 0; i < numTracks; ++i) anySolo |= tracks[(size_t) i].solo;
+            const int len = juce::jmin (n, p->scratch.getNumSamples());
+            const bool looping = loopOn.load (std::memory_order_relaxed);
+            const auto ls = loopStartSmp.load (std::memory_order_relaxed), le = loopEndSmp.load (std::memory_order_relaxed);
+            const bool loopValid = looping && le > ls + 64;
+            if (loopValid && pos >= le) pos = ls;
+            const auto hs = p->loopHeadStart.load (std::memory_order_acquire);
+            const int hl = p->loopHeadLength.load (std::memory_order_acquire);
+
+            for (size_t k = 0; k < p->readers.size(); ++k)
+            {
+                auto& t = tracks[(size_t) p->trackIndex[k]];
+                float* d = p->scratch.getWritePointer (0);
+                // lecture par segments (retour en début de boucle à l'échantillon près)
+                juce::int64 rp = pos;
+                int done = 0;
+                while (done < len)
+                {
+                    if (loopValid && rp >= le) rp = ls;
+                    int seg = len - done;
+                    if (loopValid) seg = (int) juce::jmin ((juce::int64) seg, le - rp);
+                    float* dst[1] = { d + done };
+                    if (hl > 0 && hs >= 0 && hs == ls && rp >= hs && rp < hs + hl && k < p->loopHeads.size()
+                        && p->loopHeads[k].getNumSamples() >= hl)
+                    {
+                        const int fromHead = (int) juce::jmin ((juce::int64) seg, hs + hl - rp);
+                        juce::FloatVectorOperations::copy (dst[0], p->loopHeads[k].getReadPointer (0, (int) (rp - hs)), fromHead);
+                        seg = fromHead;
+                        // le flux disque se positionne pendant ce temps juste après la tête
+                        float tmp[64]; float* tp[1] = { tmp };
+                        p->readers[k]->read (tp, 1, hs + hl, 64);
+                    }
+                    else if (rp < p->length) p->readers[k]->read (dst, 1, rp, seg);
+                    else juce::FloatVectorOperations::clear (dst[0], seg);
+                    rp += seg; done += seg;
+                }
+                if (t.mute || (anySolo && ! t.solo)) juce::FloatVectorOperations::clear (d, len);
+                const float pk = juce::jmax (juce::FloatVectorOperations::findMaximum (d, len), -juce::FloatVectorOperations::findMinimum (d, len));
+                t.level.store (juce::jmax (t.level.load (std::memory_order_relaxed), pk), std::memory_order_relaxed);
+                const int o = t.output;
+                if (o >= 0 && o < numOut && out[o] != nullptr)
+                    juce::FloatVectorOperations::add (out[o], d, len);
+            }
+            pos += n;
+            if (loopValid && pos >= le) pos = ls + (pos - le);
+            position.store (pos, std::memory_order_relaxed);
+        }
+
+        inCallback.fetch_sub (1);
+        return false;   // les entrées des racks ne sont jamais remplacées
+    }
+
+    //==========================================================================
+    void MultitrackRecorder::addMarker (double t, const juce::String& name)
+    {
+        Marker m;
+        m.time = juce::jmax (0.0, t);
+        m.name = name.isNotEmpty() ? name : BAL_TR ("Marqueur ") + juce::String ((int) markers.size() + 1);
+        markers.push_back (m);
+        std::sort (markers.begin(), markers.end(), [] (auto& a, auto& b) { return a.time < b.time; });
+        if (state.load() != State::recording) saveMarkers();
+        sendChangeMessage();
+    }
+
+    void MultitrackRecorder::saveMarkers()
+    {
+        if (! currentTake.isDirectory()) return;
+        juce::XmlElement x ("BALTAKE");
+        for (auto& m : markers)
+        {
+            auto* e = x.createNewChildElement ("MARKER");
+            e->setAttribute ("t", m.time);
+            e->setAttribute ("name", m.name);
+        }
+        auto* l = x.createNewChildElement ("LOOP");
+        l->setAttribute ("start", loopStartS);
+        l->setAttribute ("end", loopEndS);
+        l->setAttribute ("on", loopOn.load());
+        x.writeTo (currentTake.getChildFile ("BAL - marqueurs.xml"));
+    }
+
+    void MultitrackRecorder::loadMarkers (const juce::File& take)
+    {
+        markers.clear();
+        if (auto x = juce::parseXML (take.getChildFile ("BAL - marqueurs.xml")))
+        {
+            for (auto* e : x->getChildWithTagNameIterator ("MARKER"))
+                markers.push_back ({ e->getDoubleAttribute ("t"), e->getStringAttribute ("name") });
+            if (auto* l = x->getChildByName ("LOOP"))
+                setLoop (l->getDoubleAttribute ("start"), l->getDoubleAttribute ("end"), l->getBoolAttribute ("on"));
+        }
+        sendChangeMessage();
+    }
+
+    void MultitrackRecorder::setLoop (double a, double b, bool enabled)
+    {
+        if (b < a) std::swap (a, b);
+        loopStartS = juce::jmax (0.0, a);
+        loopEndS = juce::jmax (loopStartS, b);
+        const double sr = rate.load();
+        loopStartSmp.store ((juce::int64) (loopStartS * sr));
+        loopEndSmp.store ((juce::int64) (loopEndS * sr));
+        loopOn.store (enabled && loopEndS - loopStartS > 0.05);
+        if (loopOn.load()) loadLoopHeads();
+        sendChangeMessage();
+    }
+
+    void MultitrackRecorder::loadLoopHeads()
+    {
+        auto* p = playOwned.get();
+        if (p == nullptr || currentTake == juce::File()) return;
+        const auto start = loopStartSmp.load();
+        const int len = (int) juce::jmin ((juce::int64) (p->sampleRate * 3.0), loopEndSmp.load() - start);
+        if (len <= 0) return;
+        p->loopHeadStart.store (-1);   // tête invalide pendant le chargement
+        const auto files = takeFiles (currentTake);
+        std::weak_ptr<int> w (alive);
+        auto* playback = p;
+        jobs.addJob ([this, w, playback, files, start, len]
+        {
+            juce::AudioFormatManager fm; fm.registerBasicFormats();
+            std::vector<juce::AudioBuffer<float>> heads (playback->readers.size());
+            for (size_t k = 0; k < playback->readers.size(); ++k)
+            {
+                heads[k].setSize (1, len);
+                heads[k].clear();
+                for (auto& f : files)
+                {
+                    const auto num = f.getFileNameWithoutExtension().upToFirstOccurrenceOf (" ", false, false).getIntValue();
+                    if (num - 1 != playback->trackIndex[k]) continue;
+                    if (std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (f)); rd != nullptr)
+                        rd->read (&heads[k], 0, len, start, true, false);
+                }
+            }
+            juce::MessageManager::callAsync ([this, w, playback, heads = std::move (heads), start, len]() mutable
+            {
+                if (w.expired() || playOwned.get() != playback) return;
+                waitForCallback();
+                playback->loopHeadStart.store (-1);
+                // échange hors du thread audio : la tête est invalide tant que l'échange n'est pas fini
+                for (size_t k = 0; k < heads.size() && k < playback->loopHeads.size(); ++k) std::swap (playback->loopHeads[k], heads[k]);
+                playback->loopHeadLength.store (len);
+                playback->loopHeadStart.store (start);
+            });
+        });
+    }
+
+    void MultitrackRecorder::buildOverviewAsync (const juce::File& take)
+    {
+        overview.clear();
+        const auto saved = take.getChildFile ("BAL - apercu.bin");
+        if (saved.existsAsFile())
+        {
+            juce::MemoryBlock mb;
+            saved.loadFileAsData (mb);
+            overview.resize (mb.getSize() / sizeof (float));
+            std::memcpy (overview.data(), mb.getData(), overview.size() * sizeof (float));
+            sendChangeMessage();
+            return;
+        }
+        // prise sans aperçu : estimation en tâche de fond (8 premières pistes, échantillonnage clairsemé)
+        overviewJobRunning.store (true);
+        std::weak_ptr<int> w (alive);
+        jobs.addJob ([this, w, take]
+        {
+            juce::AudioFormatManager fm; fm.registerBasicFormats();
+            std::vector<float> ov;
+            auto files = takeFiles (take);
+            for (int fi = 0; fi < juce::jmin (8, files.size()); ++fi)
+            {
+                std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (files[fi]));
+                if (rd == nullptr) continue;
+                const auto bin = (juce::int64) (rd->sampleRate / overviewRate);
+                const auto bins = (size_t) (rd->lengthInSamples / juce::jmax ((juce::int64) 1, bin));
+                if (ov.size() < bins) ov.resize (bins, 0.0f);
+                juce::AudioBuffer<float> b (1, 256);
+                for (size_t i = 0; i < bins; ++i)
+                {
+                    if (w.expired()) return;
+                    rd->read (&b, 0, 256, (juce::int64) i * bin, true, false);
+                    ov[i] = juce::jmax (ov[i], b.getMagnitude (0, 0, 256));
+                }
+            }
+            juce::MessageManager::callAsync ([this, w, ov = std::move (ov), take]() mutable
+            {
+                if (w.expired()) return;
+                overviewJobRunning.store (false);
+                if (currentTake != take) return;
+                overview = std::move (ov);
+                if (! overview.empty()) take.getChildFile ("BAL - apercu.bin").replaceWithData (overview.data(), overview.size() * sizeof (float));
+                sendChangeMessage();
+            });
+        });
+    }
+
+    void MultitrackRecorder::timerCallback()
+    {
+        // crêtes de l'aperçu produites par le thread audio pendant l'enregistrement
+        const auto rd = peakFifo.read (peakFifo.getNumReady());
+        for (int i = 0; i < rd.blockSize1; ++i) overview.push_back (peakData[(size_t) (rd.startIndex1 + i)]);
+        for (int i = 0; i < rd.blockSize2; ++i) overview.push_back (peakData[(size_t) (rd.startIndex2 + i)]);
+        if (state.load() == State::playing && playOwned != nullptr && position.load() >= playOwned->length + (juce::int64) (rate.load() * 0.2))
+            stop();
+    }
+
+    //==========================================================================
+    juce::ValueTree MultitrackRecorder::toValueTree() const
+    {
+        juce::ValueTree v ("MULTITRACK");
+        v.setProperty ("engine", engineId, nullptr);
+        v.setProperty ("tracks", numTracks, nullptr);
+        v.setProperty ("bits", bitDepth, nullptr);
+        v.setProperty ("folder", folder.getFullPathName(), nullptr);
+        v.setProperty ("take", takeName, nullptr);
+        for (int i = 0; i < numTracks; ++i)
+        {
+            auto& t = tracks[(size_t) i];
+            juce::ValueTree tv ("TRACK");
+            tv.setProperty ("i", i, nullptr);
+            tv.setProperty ("name", t.name, nullptr);
+            tv.setProperty ("in", t.input, nullptr);
+            tv.setProperty ("out", t.output, nullptr);
+            tv.setProperty ("arm", t.armed, nullptr);
+            v.appendChild (tv, nullptr);
+        }
+        return v;
+    }
+
+    void MultitrackRecorder::fromValueTree (const juce::ValueTree& v)
+    {
+        stop();
+        if (! v.isValid()) return;
+        engineId = v.getProperty ("engine", 0);
+        numTracks = juce::jlimit (1, maxTracks, (int) v.getProperty ("tracks", 32));
+        bitDepth = (int) v.getProperty ("bits", 24) == 32 ? 32 : 24;
+        const auto f = v["folder"].toString();
+        folder = f.isNotEmpty() ? juce::File (f) : defaultFolder();
+        takeName = v["take"].toString();
+        for (auto tv : v)
+        {
+            const int i = tv.getProperty ("i", -1);
+            if (! juce::isPositiveAndBelow (i, maxTracks)) continue;
+            auto& t = tracks[(size_t) i];
+            t.name = tv["name"].toString();
+            t.input = tv.getProperty ("in", i);
+            t.output = tv.getProperty ("out", i);
+            t.armed = tv.getProperty ("arm", true);
+        }
+        sendChangeMessage();
+    }
+}

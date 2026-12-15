@@ -1,0 +1,137 @@
+BAL — La Boîte A Live 1.5.0
+made by French AV
+
+Hôte de plugins pour le spectacle vivant, gratuit et open source (AGPLv3).
+Logiciel fourni tel quel : testez-le avant votre premier show.
+
+
+INSTALLATION
+------------
+Windows : lancez « Installer BAL 1.5.0.exe ». Aucun droit administrateur n'est nécessaire.
+  Le logiciel n'est pas signé : si Windows affiche « Windows a protégé votre ordinateur »,
+  cliquez sur « Informations complémentaires » puis « Exécuter quand même ».
+Mac : ouvrez l'archive, glissez « La Boite A Live » dans Applications.
+  Au premier lancement : Réglages Système > Confidentialité et sécurité > « Ouvrir quand même ».
+  Autorisez l'accès au micro (entrées audio).
+
+Une session de démonstration (racks, snapshots, cue list, pads et sons) est fournie :
+Windows : Documents\BAL\Exemples\Demo_Concert.bal      Mac : dans l'image disque / l'archive.
+
+
+MULTIPISTE — BALANCE VIRTUELLE (nouveau en 1.5)
+-----------------------------------------------
+Onglet « Multipiste » (en haut, ou Ctrl/Cmd+3).
+1. Choisissez le moteur audio (la carte son du groupe), le nombre de pistes (1 à 64) et le format
+   (WAV 24 bits ou 32 bits flottant).
+2. Donnez un nom à chaque piste (Grosse caisse, Basse DI, Voix lead…) et son entrée. Le nom est inscrit
+   dans chaque fichier WAV (« 01 - Grosse caisse.wav », champ titre INFO/INAM et description BWF) :
+   il réapparaît dans n'importe quel logiciel (Reaper, Pro Tools, Audition…).
+3. Armez les pistes (bouton REC de chaque piste), nommez la prise si vous voulez, puis REC.
+   Une prise = un dossier daté dans Documents/BAL/Multipistes (bouton « Dossier » pour changer).
+   L'écriture disque se fait sur un thread à part avec 8 s de tampon : l'audio n'attend jamais le disque.
+4. Balance virtuelle : choisissez la prise dans « Prise à relire », puis LECTURE.
+   « Vers les racks » : chaque piste remplace l'entrée choisie (colonne de droite) à l'entrée des racks,
+   exactement comme si le groupe jouait : réglez vos plugins, snapshots et automations sans musiciens.
+   Les entrées non relues restent en direct (talkback, micro d'ordre…).
+   « Vers les sorties de la carte » : les pistes repartent vers les sorties (retour vers la console).
+   Mute / Solo par piste, barre de position pour se déplacer dans la prise.
+Raccourcis : Ctrl/Cmd+Alt+R enregistrer / arrêter, Ctrl/Cmd+Alt+P lecture / stop.
+
+
+NOUVEAUTÉS 1.4
+--------------
+- Stabilité audio revue en profondeur : le moteur ne saute plus jamais un bloc (plus aucun verrou
+  entre l'interface et l'audio), blocs de taille variable gérés, lecteur sans verrou entre moteurs.
+- Plusieurs cartes son à la fois, synchronisées : un rack peut prendre ses entrées sur un moteur et
+  sortir sur un autre (en-tête du rack > « Entrées de »). BAL corrige en continu l'écart d'horloge
+  entre les deux périphériques (rééchantillonnage adaptatif) : plus de clics ni de décrochages.
+  Si un moteur a son entrée et sa sortie sur deux périphériques différents, le bandeau d'alerte
+  propose « Synchroniser » : BAL le sépare en deux moteurs reliés par ce pont.
+- Plugins en direct (in-process) par défaut : latence et CPU minimum. La sandbox s'active plugin
+  par plugin : clic droit sur le plugin > Sandbox (ou Réglages > Plugins pour le défaut).
+- Rack : aucun rack au démarrage ; un nouveau rack est créé MUTÉ (anti-larsen) ; gros bouton MUTE.
+  Croix sur chaque plugin pour le retirer (avec confirmation). Bouton « Éditeurs » : ouvre toutes
+  les fenêtres de la chaîne. Tirez le bord droit d'un plugin pour intégrer son éditeur dans le rack.
+  Bouton « Câblage » : vue des fils entrées > chaîne > sorties (glisser pour brancher).
+- Traitement parallèle : clic droit sur un plugin > Traitement parallèle > Branche A, B, C ou D.
+  Bouton « Compens. » : compensation de latence (désactivée par défaut) pour les branches et le dry/wet.
+- Plugins BAL : nouvelles interfaces ; analyseur de spectre (RTA, bouton dans l'écran) sur EQ8 et
+  DynEQ4, sans latence ajoutée ; DeFeed de 100 Hz à 16 kHz, avec filtres coupe-bande sans latence
+  sur les graves / médiums (mode Hybride, ou Notches = latence 0 sur toute la bande).
+- Lecteur : EQ 3 bandes + passe-haut et compresseur par cue (bouton « EQ · Comp » de l'inspecteur) ;
+  bouton « Assigner » : déclencher un cue / pad par une touche du clavier, le MIDI ou l'OSC.
+- Timeline : outil Sélection (ou Maj + glisser), grille magnétique, Copier / Couper / Coller /
+  Effacer (Ctrl/Cmd + C / X / V, Suppr, Ctrl/Cmd + D pour dupliquer).
+- Réglages > Affichage : taille de l'interface, taille du texte, mode Daylight (clair).
+  Réglages > Raccourcis : tous les raccourcis clavier modifiables.
+
+
+AJOUTER UN PLUGIN
+-----------------
+1. Onglet « Racks d'effets » (en haut, ou Ctrl/Cmd+1) : sélectionnez un rack dans la liste de gauche
+   (ou créez-en un avec « Ajouter un rack »).
+2. Cliquez sur le bouton « Ajouter un plugin » (dégradé bleu / violet) dans l'en-tête du rack,
+   ou sur la case « + Ajouter un plugin » au bout de la chaîne.
+3. Choisissez dans la liste : « Banque BAL » (les 10 plugins inclus) ou vos plugins par fabricant.
+   Pour voir vos VST3 / AU : Menu > Plugins : scanner / gérer > « Scanner » (une seule fois).
+4. Le plugin s'ajoute en fin de chaîne. Glissez son titre pour changer l'ordre ; menu ▾ pour
+   l'insérer avant un autre, le remplacer ou le supprimer. « Éditeur » ouvre son interface.
+
+
+DÉMARRAGE RAPIDE
+----------------
+1. Menu > Réglages audio : choisissez le driver (ASIO, WASAPI, CoreAudio…) et la carte son.
+   Vous pouvez ajouter plusieurs moteurs, chacun sur sa carte son.
+2. Onglet « Racks d'effets » : « + Rack », puis routez entrées et sorties dans l'en-tête du rack.
+3. « + Ajouter un plugin » en bout de chaîne. Menu > Plugins pour scanner vos VST3 (et AU sur Mac).
+   Banque BAL incluse : EQ8, DynEQ4, Comp, MultiComp, DeEsser, Gate, AntiLarsen, DeFeed, Exciter, BusComp.
+4. Sur chaque plugin : BYP / MUTE / SOLO, gains IN / OUT, MIX, EDIT ; menu ▾ pour la sandbox,
+   le mode mono / stéréo, le routing et les paramètres.
+5. Snapshots (à droite) : « Stocker », puis PRÉC. / SUIV. ou Program Change MIDI.
+6. Onglet « Lecteur audio » (Ctrl/Cmd+2) : « Ajouter des sons » ou glissez vos fichiers dans la liste.
+   GO (barre d'espace) lance le cue en standby. Chaque cue a sa sortie, son volume, ses fondus,
+   sa boucle et son enchaînement. 16 pads : clic pour jouer ; clic droit > « Réglages du pad ».
+   Dans l'inspecteur, la forme d'onde montre les repères E (entrée) et S (sortie) : glissez-les pour
+   ne jouer qu'une partie du son (double-clic ou « Tout le fichier » pour revenir au fichier entier).
+   « Fenêtre séparée » ouvre le lecteur dans sa propre fenêtre (2e écran) ; fermez-la pour le rattacher.
+7. Clic droit sur n'importe quel bouton ou potard > MIDI / OSC Learn, puis bougez votre contrôleur.
+
+
+SÉCURITÉ EN LIVE
+----------------
+- Sandbox (à activer par plugin, clic droit) : si un plugin isolé plante, son slot laisse passer
+  le son direct (aucune coupure), puis il est relancé et son état restauré automatiquement.
+  Conseillée pour les plugins tiers peu fiables ; elle coûte un peu de CPU et de latence.
+- Onglet « Performances » : latence et charge CPU de chaque chaîne, de chaque moteur et au total.
+  La latence et le CPU apparaissent aussi dans la liste des racks et sur chaque plugin.
+- Surveillance des moteurs audio : un bandeau ROUGE clignotant apparaît sous la barre du haut si une
+  carte son est déconnectée ou ne répond plus (BAL tente de la rouvrir toutes les 2 s), un bandeau
+  ORANGE si le moteur est instable (décrochages audio dans les 10 dernières secondes ou CPU > 90 %).
+  Le bouton « Réglages audio » du bandeau ouvre directement le choix de la carte son.
+- La dernière session est rouverte au démarrage ; une copie de secours est écrite chaque minute.
+
+
+RACCOURCIS
+----------
+Tous modifiables dans Réglages > Raccourcis. Par défaut :
+Ctrl/Cmd+S enregistrer · Ctrl/Cmd+O ouvrir · Ctrl/Cmd+T stocker un snapshot
+Ctrl/Cmd+M mute du rack affiché · Ctrl/Cmd+E tous les éditeurs · Ctrl/Cmd+W vue câblage
+Ctrl/Cmd+Maj+L mode clair / sombre · Ctrl/Cmd+Maj+R ajouter un rack
+Ctrl/Cmd+1 racks d'effets · Ctrl/Cmd+2 lecteur audio
+→ / Page↓ snapshot suivant · ← / Page↑ snapshot précédent
+Onglet Lecteur (onglet ou fenêtre séparée) : Espace = GO · Échap = stop tout (fondu 1 s)
+Ailleurs : Espace = lecture / stop de l'horloge interne · Échap = annuler un learn
+
+
+OSC (port 9000)
+---------------
+/bal/snapshot/recall <n | "nom">   /bal/snapshot/next   /bal/snapshot/prev
+/bal/rack/<r>/mute <0|1>   /bal/rack/<r>/ingain <dB>   /bal/rack/<r>/outgain <dB>
+/bal/rack/<r>/slot/<s>/bypass|mute|solo <0|1>   /bal/rack/<r>/slot/<s>/mix <0..1>
+/bal/rack/<r>/slot/<s>/ingain|outgain <dB>   /bal/rack/<r>/slot/<s>/param/<p> <0..1>
+/bal/cue/go   /bal/cue/stop   /bal/cue/<n>/go   /bal/pad/<n>
+/bal/transport/play   /bal/transport/stop   /bal/transport/locate "hh:mm:ss:ff"
+
+
+Code source, compilation et documentation complète : README.md dans l'archive du code source.
+made by French AV

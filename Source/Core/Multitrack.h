@@ -1,0 +1,165 @@
+#pragma once
+
+#include "Rcu.h"
+
+namespace bal
+{
+    class Session;
+
+    /** Point d'accroche dans le callback d'un moteur audio, juste après la réception des entrées :
+        enregistrement des entrées brutes, ou remplacement des entrées par une relecture (balance virtuelle). */
+    struct InputStage
+    {
+        virtual ~InputStage() = default;
+        /** Retourne true si `virtualIn` (numIn canaux) doit remplacer les entrées du périphérique pour ce bloc. */
+        virtual bool processInputs (int engineId, const float* const* in, int numIn,
+                                    float* const* virtualIn, int numVirtual,
+                                    float* const* out, int numOut, int numSamples) = 0;
+    };
+
+    /** Enregistreur / lecteur multipiste pour la balance virtuelle (« virtual sound check »).
+
+        - Enregistrement : chaque piste armée écrit un WAV mono (24 bits ou 32 bits flottants) nommé
+          « 01 - Grosse caisse.wav », avec le nom de la piste inscrit dans le fichier (INFO/INAM + BWF).
+          L'écriture disque se fait sur un thread séparé (tampon de plusieurs secondes) : le thread audio
+          ne touche jamais le disque.
+        - Lecture : les fichiers d'une prise sont relus en flux et renvoyés vers les SORTIES de la carte son
+          (retour vers la console : balance virtuelle). Boucle sur une portion, marqueurs, aperçu global. */
+    class MultitrackRecorder : public InputStage,
+                               public juce::ChangeBroadcaster,
+                               private juce::Timer
+    {
+    public:
+        static constexpr int maxTracks = 64;
+        enum class State { stopped, recording, playing };
+        struct Marker { double time = 0.0; juce::String name; };
+
+        struct Track
+        {
+            juce::String name;
+            int input = 0;              // canal d'entrée du périphérique (enregistrement)
+            int output = 0;             // canal de destination en lecture (entrée virtuelle ou sortie)
+            bool armed = true, mute = false, solo = false;
+            std::atomic<float> level { 0.0f };
+            Track() = default;
+            Track (const Track& o) : name (o.name), input (o.input), output (o.output), armed (o.armed), mute (o.mute), solo (o.solo) {}
+            Track& operator= (const Track& o) { name = o.name; input = o.input; output = o.output; armed = o.armed; mute = o.mute; solo = o.solo; return *this; }
+        };
+
+        explicit MultitrackRecorder (Session& s);
+        ~MultitrackRecorder() override;
+
+        //======================================================================
+        // Configuration (thread message)
+        int engineId = 0;
+        int bitDepth = 24;                         // 24 ou 32 (flottant)
+        juce::File folder;                         // dossier racine des prises
+        juce::String takeName;
+        std::array<Track, maxTracks> tracks;
+
+        int getNumTracks() const                   { return numTracks; }
+        void setNumTracks (int n);
+        juce::String defaultTrackName (int i) const { return "Piste " + juce::String (i + 1); }
+
+        //======================================================================
+        // Transport
+        bool startRecording (juce::String& error);
+        /** Démarre l'enregistrement pour une fréquence / un nombre d'entrées donnés (utilisé aussi par les tests). */
+        bool startRecordingWith (double sampleRate, int numInputs, juce::String& error);
+        bool startPlayback (const juce::File& takeFolder, juce::String& error);
+        void stop();
+        State getState() const                     { return state.load(); }
+        double getPositionSeconds() const;
+        double getTakeLengthSeconds() const;
+        void locate (double seconds);
+        juce::File getCurrentTake() const          { return currentTake; }
+        juce::File getLastRecordedTake() const     { return lastRecorded; }
+
+        /** Prises existantes (sous-dossiers contenant des WAV), les plus récentes d'abord. */
+        juce::Array<juce::File> listTakes() const;
+        /** Pistes d'une prise (fichiers WAV triés par numéro) et leurs noms. */
+        static juce::Array<juce::File> takeFiles (const juce::File& take);
+        /** Recharge les noms de piste depuis une prise (nom inscrit dans le WAV, sinon nom du fichier). */
+        void loadNamesFromTake (const juce::File& take);
+        static juce::String readTrackName (const juce::File& wav);
+
+        //======================================================================
+        // Marqueurs, boucle, aperçu (thread message)
+        std::vector<Marker> markers;
+        void addMarker (double t, const juce::String& name = {});
+        void saveMarkers();                       // dans le dossier de la prise courante
+        void loadMarkers (const juce::File& take);
+        void setLoop (double startSeconds, double endSeconds, bool enabled);
+        double getLoopStart() const               { return loopStartS; }
+        double getLoopEnd() const                 { return loopEndS; }
+        bool isLoopEnabled() const                { return loopOn.load(); }
+        /** Crête globale de la prise, 20 valeurs par seconde (pendant l'enregistrement : construit en direct). */
+        const std::vector<float>& getOverview() const { return overview; }
+        static constexpr double overviewRate = 20.0;
+        bool isOverviewBuilding() const           { return overviewJobRunning.load(); }
+
+        juce::String lastError;
+        std::atomic<int> droppedBlocks { 0 };
+        juce::int64 getFreeDiskBytes() const;
+
+        juce::ValueTree toValueTree() const;
+        void fromValueTree (const juce::ValueTree& v);
+        static juce::File defaultFolder();
+
+        // InputStage (thread audio)
+        bool processInputs (int engineId, const float* const* in, int numIn,
+                            float* const* virtualIn, int numVirtual,
+                            float* const* out, int numOut, int numSamples) override;
+
+    private:
+        void timerCallback() override;
+        void buildOverviewAsync (const juce::File& take);
+        void loadLoopHeads();
+
+        struct Recording
+        {
+            std::vector<std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter>> writers;
+            std::vector<int> inputs;
+            double sampleRate = 48000.0;
+        };
+        struct Playback
+        {
+            std::vector<std::unique_ptr<juce::AudioFormatReader>> readers;   // BufferingAudioReader
+            std::vector<int> trackIndex;                                      // piste correspondante
+            juce::int64 length = 0;
+            double sampleRate = 48000.0;
+            juce::AudioBuffer<float> scratch { 1, 8192 };
+            // début de boucle gardé en RAM : le retour en début de boucle est instantané
+            std::vector<juce::AudioBuffer<float>> loopHeads;
+            std::atomic<juce::int64> loopHeadStart { -1 };
+            std::atomic<int> loopHeadLength { 0 };
+        };
+
+        Session& session;
+        int numTracks = 32;
+        std::atomic<State> state { State::stopped };
+        std::atomic<Recording*> rec { nullptr };
+        std::atomic<Playback*> play { nullptr };
+        std::atomic<int> inCallback { 0 };
+        std::atomic<juce::int64> position { 0 }, pendingLocate { -1 };
+        std::atomic<double> rate { 48000.0 };
+        std::unique_ptr<Recording> recOwned;
+        std::unique_ptr<Playback> playOwned;
+        juce::TimeSliceThread diskThread { "BAL multipiste" };
+        juce::AudioFormatManager formats;
+        juce::File currentTake, lastRecorded;
+        void waitForCallback();
+
+        std::atomic<bool> loopOn { false };
+        std::atomic<juce::int64> loopStartSmp { 0 }, loopEndSmp { 0 };
+        double loopStartS = 0.0, loopEndS = 0.0;
+        std::vector<float> overview;
+        juce::AbstractFifo peakFifo { 4096 };
+        std::array<float, 4096> peakData {};
+        float binPeak = 0.0f;
+        juce::int64 binSamples = 0;
+        std::atomic<bool> overviewJobRunning { false };
+        juce::ThreadPool jobs { 1 };
+        std::shared_ptr<int> alive = std::make_shared<int> (0);
+    };
+}

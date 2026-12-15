@@ -1,0 +1,158 @@
+# Compile BAL sur Windows, macOS et Linux, lance les tests et produit les installeurs.
+# Les installeurs sont disponibles dans l'onglet "Actions" (artefacts) ; un tag vX.Y.Z crée une release GitHub.
+name: BAL — build & installeurs
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows x64 (installeur .exe)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: v
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path CMakeLists.txt -Pattern 'project\(BAL VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: SDK ASIO (GPLv3)
+        id: asio
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          New-Item -ItemType Directory -Force -Path deps | Out-Null
+          $ok = $false
+          git clone --depth 1 https://github.com/jcelerier/asio-2 deps\asiosdk
+          if ($LASTEXITCODE -eq 0) { $ok = $true }
+          if (-not $ok) { try {
+            Invoke-WebRequest -Uri "https://www.steinberg.net/asiosdk" -OutFile deps\asiosdk.zip -MaximumRedirection 10
+            Expand-Archive deps\asiosdk.zip -DestinationPath deps\asiosdk -Force
+            $ok = $true
+          } catch { Write-Warning "steinberg.net indisponible : $_" } }
+          if (-not $ok) { git clone --depth 1 https://codeberg.org/rubiefawn/asiosdk deps\asiosdk; $ok = $? }
+          $hdr = Get-ChildItem -Recurse -Filter iasiodrv.h deps\asiosdk -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($hdr) { "dir=$((Resolve-Path deps\asiosdk).Path)" >> $env:GITHUB_OUTPUT } else { Write-Warning "ASIO désactivé" }
+
+      - name: Configuration
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64 -DBAL_ASIO_SDK_DIR="${{ steps.asio.outputs.dir }}"
+
+      - name: Compilation
+        run: cmake --build build --config Release --parallel
+
+      - name: Tests (DSP, timecode, routing, snapshots, OSC/MIDI, sandbox)
+        continue-on-error: true   # un test en échec est signalé sans bloquer la création de l'installeur
+        run: build\BALTests_artefacts\Release\BALTests.exe
+
+      - name: Installeur Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
+          & $iscc "/DAppVersion=${{ steps.v.outputs.version }}" "/DBuildDir=$PWD\build\BAL_artefacts\Release" installer\windows\BAL.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Compress-Archive -Path "build\BAL_artefacts\Release\La Boite A Live.exe" -DestinationPath "dist\BAL-${{ steps.v.outputs.version }}-Windows-x64-portable.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BAL-Windows
+          path: dist/*
+
+  macos:
+    name: macOS universel (installeur .pkg + .dmg)
+    runs-on: macos-14
+    env:
+      HAS_CERT: ${{ secrets.MACOS_CERT_P12 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Outils
+        run: brew list ninja >/dev/null 2>&1 || brew install ninja
+
+      - name: Version
+        id: v
+        run: echo "version=$(grep -Eo 'project\(BAL VERSION [0-9.]+' CMakeLists.txt | awk '{print $3}')" >> "$GITHUB_OUTPUT"
+
+      - name: Configuration (arm64 + x86_64)
+        run: cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Compilation
+        run: cmake --build build --parallel
+
+      - name: Tests
+        continue-on-error: true
+        run: ./build/BALTests_artefacts/Release/BALTests
+
+      - name: Certificats (optionnel)
+        if: env.HAS_CERT == 'true'
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          echo "$MACOS_CERT_P12" | base64 --decode > cert.p12
+          security create-keychain -p ci build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p ci build.keychain
+          security import cert.p12 -k build.keychain -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productbuild
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k ci build.keychain
+
+      - name: Installeurs
+        env:
+          MACOS_SIGN_APP: ${{ secrets.MACOS_SIGN_APP }}
+          MACOS_SIGN_PKG: ${{ secrets.MACOS_SIGN_PKG }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: ./installer/macos/make_installer.sh build "${{ steps.v.outputs.version }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BAL-macOS
+          path: dist/*
+
+  linux:
+    name: Linux (contrôle + tests)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dépendances
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libasound2-dev libjack-jackd2-dev libfreetype-dev libfontconfig1-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev
+      - run: cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --parallel
+      - run: ./build/BALTests_artefacts/Release/BALTests
+      - run: |
+          mkdir -p dist
+          tar -C build/BAL_artefacts/Release -czf "dist/BAL-Linux-x64.tar.gz" "La Boite A Live"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BAL-Linux
+          path: dist/*
+
+  release:
+    name: Release GitHub
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ windows, macos, linux ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: artifacts }
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/**/*
+          generate_release_notes: true

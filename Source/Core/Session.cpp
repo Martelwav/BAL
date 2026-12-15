@@ -1,0 +1,854 @@
+#include "Session.h"
+
+namespace bal
+{
+    namespace
+    {
+        juce::String targetKey (const ControlTarget& t)
+        {
+            return juce::String ((int) t.type) + ":" + juce::String (t.rackId) + ":" + juce::String (t.slotId) + ":" + juce::String (t.param);
+        }
+    }
+
+    Session::Session (PluginManager& pm) : pluginManager (pm)
+    {
+        control = std::make_unique<ControlRouter> (*this);
+        automation = std::make_unique<AutomationPlayer> (*this);
+        player = std::make_unique<AudioPlayer> (*this);
+        multitrack = std::make_unique<MultitrackRecorder> (*this);
+        startTimerHz (10);
+    }
+
+    Session::~Session()
+    {
+        stopTimer();
+        for (auto& e : engines) { e->inputTap.store (nullptr); e->outputSource.store (nullptr); e->inputStage.store (nullptr); }
+        multitrack.reset();
+        player.reset();
+        automation.reset();
+        control.reset();
+        {
+            const juce::ScopedLock sl (racksLock);
+            racks.clear();
+        }
+        engines.clear();
+    }
+
+    //==========================================================================
+    AudioEngine* Session::addEngine (const juce::String& name, const juce::XmlElement* deviceState, int id)
+    {
+        auto e = std::make_unique<AudioEngine> (id);
+        e->name = name;
+        e->initialise (deviceState);
+        e->inputTap.store (&timecode);
+        e->outputSource.store (player.get());
+        e->inputStage.store (multitrack.get());
+        if (engines.empty() && multitrack) multitrack->engineId = e->getId();
+        engines.push_back (std::move (e));
+        markDirty();
+        sendChangeMessage();
+        return engines.back().get();
+    }
+
+    void Session::removeEngine (int engineId)
+    {
+        if (engines.size() <= 1) return; // il faut au moins un moteur
+        for (auto& r : getAllRacksOrdered())
+            if (r->engineId == engineId) removeRack (r->getId());
+        for (auto& r : getAllRacksOrdered())
+            if (r->inputEngineId.load() == engineId) r->inputEngineId.store (0);
+        for (auto& e : engines) { e->outBridges.modify ([] (auto& l) { l.clear(); }); e->inBridges.modify ([] (auto& l) { l.clear(); }); }
+        engines.erase (std::remove_if (engines.begin(), engines.end(), [&] (auto& e) { return e->getId() == engineId; }), engines.end());
+        rebuildBridges();
+        markDirty();
+        sendChangeMessage();
+    }
+
+    AudioEngine* Session::findEngine (int engineId) const
+    {
+        for (auto& e : engines) if (e->getId() == engineId) return e.get();
+        return engines.empty() ? nullptr : engines.front().get();
+    }
+
+    AudioEngine* Session::findEngineExact (int engineId) const
+    {
+        for (auto& e : engines) if (e->getId() == engineId) return e.get();
+        return nullptr;
+    }
+
+    void Session::setRackInputEngine (int rackId, int inputEngineId)
+    {
+        if (auto r = findRack (rackId))
+        {
+            r->inputEngineId.store (inputEngineId == r->engineId ? 0 : inputEngineId);
+            rebuildBridges();
+            markDirty();
+            sendChangeMessage();
+        }
+    }
+
+    juce::String Session::computeBridgeSignature() const
+    {
+        juce::String sig;
+        for (auto& e : engines)
+            sig << e->getId() << ":" << e->getSampleRate() << ":" << e->getDeviceBlockSize() << ":" << e->getNumInputChannels() << ";";
+        for (auto& r : getAllRacksOrdered())
+            if (r->inputEngineId.load() != 0) sig << "r" << r->engineId << "<" << r->inputEngineId.load() << ";";
+        return sig;
+    }
+
+    void Session::rebuildBridges()
+    {
+        bridgeSignature = computeBridgeSignature();
+        std::vector<std::pair<int, int>> pairs;   // (source, destination)
+        for (auto& r : getAllRacksOrdered())
+        {
+            const int src = r->inputEngineId.load();
+            r->bridgeLatency.store (0);
+            if (src == 0 || src == r->engineId || findEngineExact (src) == nullptr || findEngineExact (r->engineId) == nullptr) continue;
+            const std::pair<int, int> p { src, r->engineId };
+            if (std::find (pairs.begin(), pairs.end(), p) == pairs.end()) pairs.push_back (p);
+        }
+        std::map<int, std::vector<std::shared_ptr<ClockBridge>>> outs, ins;
+        std::map<std::pair<int, int>, int> latencies;
+        for (auto& [src, dst] : pairs)
+        {
+            auto* es = findEngineExact (src);
+            auto* ed = findEngineExact (dst);
+            auto b = std::make_shared<ClockBridge> (src, dst, juce::jmax (1, es->getNumInputChannels()),
+                                                    es->getSampleRate(), ed->getSampleRate(),
+                                                    juce::jmax (16, es->getDeviceBlockSize()), juce::jmax (16, ed->getDeviceBlockSize()));
+            latencies[{ src, dst }] = b->getLatencySamples();
+            outs[src].push_back (b);
+            ins[dst].push_back (b);
+        }
+        for (auto& e : engines)
+        {
+            auto o = outs[e->getId()], i = ins[e->getId()];
+            e->outBridges.modify ([&] (auto& l) { l = o; });
+            e->inBridges.modify ([&] (auto& l) { l = i; });
+        }
+        for (auto& r : getAllRacksOrdered())
+        {
+            auto it = latencies.find ({ r->inputEngineId.load(), r->engineId });
+            if (it != latencies.end()) r->bridgeLatency.store (it->second);
+        }
+    }
+
+    bool Session::engineHasSplitDevices (int engineId) const
+    {
+        if (auto* e = findEngineExact (engineId))
+        {
+            auto setup = e->getDeviceManager().getAudioDeviceSetup();
+            return setup.inputDeviceName.isNotEmpty() && setup.outputDeviceName.isNotEmpty()
+                   && setup.inputDeviceName != setup.outputDeviceName
+                   && ! setup.inputChannels.isZero() && ! setup.outputChannels.isZero();
+        }
+        return false;
+    }
+
+    bool Session::splitEngineDevices (int engineId, juce::String& message)
+    {
+        auto* e = findEngineExact (engineId);
+        if (e == nullptr || ! engineHasSplitDevices (engineId)) return false;
+        auto& dm = e->getDeviceManager();
+        const auto type = dm.getCurrentAudioDeviceType();
+        const auto setup = dm.getAudioDeviceSetup();
+
+        // nouveau moteur : entrée seule
+        auto* in = addEngine (e->name + BAL_TR (" · entrée"));
+        in->getDeviceManager().setCurrentAudioDeviceType (type, true);
+        auto inSetup = setup;
+        inSetup.outputDeviceName = {};
+        inSetup.outputChannels.clear();
+        inSetup.useDefaultOutputChannels = false;
+        auto err1 = in->getDeviceManager().setAudioDeviceSetup (inSetup, true);
+
+        // moteur d'origine : sortie seule
+        auto outSetup = setup;
+        outSetup.inputDeviceName = {};
+        outSetup.inputChannels.clear();
+        outSetup.useDefaultInputChannels = false;
+        auto err2 = dm.setAudioDeviceSetup (outSetup, true);
+
+        for (auto& r : getAllRacksOrdered())
+            if (r->engineId == engineId && r->inputEngineId.load() == 0) r->inputEngineId.store (in->getId());
+        rebuildBridges();
+        markDirty();
+        sendChangeMessage();
+        message = err1.isNotEmpty() || err2.isNotEmpty() ? (err1 + " " + err2).trim()
+                                                         : BAL_TR ("Entrée et sortie séparées en deux moteurs, synchronisés par pont d'horloge.");
+        return err1.isEmpty() && err2.isEmpty();
+    }
+
+    std::vector<AudioEngine*> Session::getEngines() const
+    {
+        std::vector<AudioEngine*> v;
+        for (auto& e : engines) v.push_back (e.get());
+        return v;
+    }
+
+    //==========================================================================
+    std::shared_ptr<Rack> Session::addRack (int engineId, const juce::String& name, int channels)
+    {
+        auto* engine = findEngine (engineId);
+        if (engine == nullptr) return nullptr;
+        auto r = std::make_shared<Rack>();
+        r->name = name;
+        r->setNumChannels (channels, pluginManager);
+        // entrées / sorties par défaut : canaux consécutifs libres
+        int used = 0;
+        for (auto& other : getAllRacksOrdered())
+            if (other->engineId == engine->getId()) used += other->getNumChannels();
+        const int nIn = juce::jmax (1, engine->getNumInputChannels()), nOut = juce::jmax (1, engine->getNumOutputChannels());
+        for (int c = 0; c < maxRackChannels; ++c)
+        {
+            r->inputMap[(size_t) c].store (c < channels ? (used + c) % nIn : -1);
+            r->outputMap[(size_t) c].store (c < channels ? (used + c) % nOut : -1);
+        }
+        // un nouveau rack démarre MUTÉ : on ne risque pas de larsen en le créant en plein spectacle
+        r->mute.store (true);
+        r->prepare (engine->getSampleRate(), engine->getBlockSize());
+        engine->addRack (r);
+        {
+            const juce::ScopedLock sl (racksLock);
+            racks.push_back (r);
+        }
+        markDirty();
+        sendChangeMessage();
+        return r;
+    }
+
+    void Session::addExistingRack (std::shared_ptr<Rack> r)
+    {
+        if (auto* engine = findEngine (r->engineId))
+        {
+            engine->addRack (r);
+            const juce::ScopedLock sl (racksLock);
+            racks.push_back (r);
+        }
+    }
+
+    void Session::removeRack (int rackId)
+    {
+        std::shared_ptr<Rack> r = findRack (rackId);
+        if (r == nullptr) return;
+        for (auto& s : r->getSlots())
+        {
+            control->removeMappingsForSlot (s->getId());
+            automation->removeTargetsForSlot (s->getId());
+        }
+        for (auto& e : engines) e->removeRack (rackId);
+        {
+            const juce::ScopedLock sl (racksLock);
+            racks.erase (std::remove (racks.begin(), racks.end(), r), racks.end());
+        }
+        markDirty();
+        sendChangeMessage();
+    }
+
+    void Session::moveRack (int rackId, int newIndex)
+    {
+        const juce::ScopedLock sl (racksLock);
+        auto it = std::find_if (racks.begin(), racks.end(), [&] (auto& r) { return r->getId() == rackId; });
+        if (it == racks.end()) return;
+        auto r = *it;
+        racks.erase (it);
+        newIndex = juce::jlimit (0, (int) racks.size(), newIndex);
+        racks.insert (racks.begin() + newIndex, r);
+        markDirty();
+    }
+
+    std::vector<std::shared_ptr<Rack>> Session::getAllRacksOrdered() const
+    {
+        const juce::ScopedLock sl (racksLock);
+        return racks;
+    }
+
+    std::shared_ptr<Rack> Session::findRack (int rackId) const
+    {
+        const juce::ScopedLock sl (racksLock);
+        for (auto& r : racks) if (r->getId() == rackId) return r;
+        return nullptr;
+    }
+
+    std::shared_ptr<Rack> Session::getRackAtPosition (int index) const
+    {
+        const juce::ScopedLock sl (racksLock);
+        return juce::isPositiveAndBelow (index, (int) racks.size()) ? racks[(size_t) index] : nullptr;
+    }
+
+    std::shared_ptr<PluginSlot> Session::findSlot (int slotId, std::shared_ptr<Rack>* rackOut) const
+    {
+        for (auto& r : getAllRacksOrdered())
+            if (auto s = r->findSlotById (slotId))
+            {
+                if (rackOut) *rackOut = r;
+                return s;
+            }
+        return nullptr;
+    }
+
+    std::shared_ptr<PluginSlot> Session::insertPlugin (int rackId, int index, const juce::PluginDescription& desc,
+                                                       bool sandbox, juce::String& error)
+    {
+        auto r = findRack (rackId);
+        if (r == nullptr) { error = "Rack introuvable"; return nullptr; }
+        auto slot = std::make_shared<PluginSlot>();
+        if (! slot->load (pluginManager, desc, sandbox, r->getNumChannels(), r->getSampleRate(), r->getBlockSize(), error))
+            return nullptr;
+        r->insertSlot (index, slot);
+        markDirty();
+        sendChangeMessage();
+        return slot;
+    }
+
+    void Session::removePlugin (int rackId, int slotId)
+    {
+        auto r = findRack (rackId);
+        if (r == nullptr) return;
+        control->removeMappingsForSlot (slotId);
+        automation->removeTargetsForSlot (slotId);
+        auto removed = r->removeSlot (r->indexOfSlot (slotId));
+        if (removed) removed->showEditor (false);
+        removed.reset();
+        markDirty();
+        sendChangeMessage();
+    }
+
+    bool Session::reloadSlot (int rackId, int slotId, bool sandbox, PluginSlot::ChannelMode mode, juce::String& error)
+    {
+        auto r = findRack (rackId);
+        if (r == nullptr) return false;
+        const int idx = r->indexOfSlot (slotId);
+        auto old = r->getSlot (idx);
+        if (old == nullptr || ! old->isLoaded()) return false;
+
+        // On construit le nouveau slot à côté puis on remplace atomiquement (pas de coupure)
+        auto v = old->toValueTree (true);
+        v.setProperty ("sandbox", sandbox, nullptr);
+        v.setProperty ("channelMode", (int) mode, nullptr);
+        v.setProperty ("routingMode", 0, nullptr);
+        const bool wasShowing = old->isEditorShowing();
+        old->showEditor (false);
+
+        juce::String err;
+        auto fresh = PluginSlot::fromValueTree (v, pluginManager, r->getNumChannels(), r->getSampleRate(), r->getBlockSize(), err);
+        if (! fresh->isLoaded()) { error = err; if (wasShowing) old->showEditor (true); return false; }
+        r->replaceSlot (idx, fresh);
+        if (wasShowing) fresh->showEditor (true);
+        markDirty();
+        sendChangeMessage();
+        return true;
+    }
+
+    //==========================================================================
+    void Session::setTargetValue (const ControlTarget& t, float v, ChangeSource source)
+    {
+        using T = ControlTarget::Type;
+        v = juce::jlimit (0.0f, 1.0f, v);
+        const bool on = v >= 0.5f;
+
+        switch (t.type)
+        {
+            case T::slotParam: case T::slotBypass: case T::slotMute: case T::slotSolo:
+            case T::slotInGain: case T::slotOutGain: case T::slotMix:
+            {
+                auto s = findSlot (t.slotId);
+                if (s == nullptr) return;
+                if (t.type == T::slotParam)        s->setParameterValue (t.param, v);
+                else if (t.type == T::slotBypass)  s->bypass.store (on);
+                else if (t.type == T::slotMute)    s->mute.store (on);
+                else if (t.type == T::slotSolo)    s->solo.store (on);
+                else if (t.type == T::slotInGain)  s->inGainDb.store (ControlTarget::normToGainDb (v));
+                else if (t.type == T::slotOutGain) s->outGainDb.store (ControlTarget::normToGainDb (v));
+                else if (t.type == T::slotMix)     s->mix.store (v);
+                break;
+            }
+            case T::rackMute: case T::rackInGain: case T::rackOutGain:
+            {
+                auto r = findRack (t.rackId);
+                if (r == nullptr) return;
+                if (t.type == T::rackMute) r->mute.store (on);
+                else if (t.type == T::rackInGain) r->inGainDb.store (ControlTarget::normToGainDb (v));
+                else r->outGainDb.store (ControlTarget::normToGainDb (v));
+                break;
+            }
+            case T::snapshotRecall: case T::snapshotNext: case T::snapshotPrev:
+            {
+                auto doIt = [this, t]
+                {
+                    if (t.type == T::snapshotRecall) recallSnapshot (t.index);
+                    else if (! snapshots.empty())
+                    {
+                        const int n = (int) snapshots.size();
+                        const int next = t.type == T::snapshotNext ? juce::jmin (n - 1, currentSnapshot + 1)
+                                                                   : juce::jmax (0, currentSnapshot - 1);
+                        recallSnapshot (next);
+                    }
+                };
+                if (juce::MessageManager::getInstance()->isThisTheMessageThread()) doIt();
+                else juce::MessageManager::callAsync ([doIt, alive = std::weak_ptr<int> (aliveToken)] { if (! alive.expired()) doIt(); });
+                return;
+            }
+            case T::cueGo: case T::cueStopAll: case T::padTrigger: case T::cuePlay:
+            {
+                auto doIt = [this, t, on]
+                {
+                    if (t.type == T::cueGo) player->go();
+                    else if (t.type == T::cueStopAll) player->stopAll (1.0);
+                    else if (t.type == T::padTrigger) player->triggerPad (t.index, on);
+                    else if (juce::isPositiveAndBelow (t.index, (int) player->cues.size())) player->playCue (player->cues[(size_t) t.index]->id);
+                };
+                if (juce::MessageManager::getInstance()->isThisTheMessageThread()) doIt();
+                else juce::MessageManager::callAsync ([doIt, alive = std::weak_ptr<int> (aliveToken)] { if (! alive.expired()) doIt(); });
+                return;
+            }
+            case T::transportPlay: timecode.play(); return;
+            case T::transportStop: timecode.stop(); return;
+            case T::none: return;
+        }
+
+        if (source == ChangeSource::ui || source == ChangeSource::controller)
+        {
+            {
+                const juce::ScopedLock sl (touchLock);
+                touchTimes[targetKey (t)] = juce::Time::getMillisecondCounterHiRes();
+            }
+            if (automation != nullptr) automation->targetChanged (t, v);
+            markDirty();
+        }
+    }
+
+    float Session::getTargetValue (const ControlTarget& t) const
+    {
+        using T = ControlTarget::Type;
+        switch (t.type)
+        {
+            case T::slotParam: case T::slotBypass: case T::slotMute: case T::slotSolo:
+            case T::slotInGain: case T::slotOutGain: case T::slotMix:
+            {
+                auto s = findSlot (t.slotId);
+                if (s == nullptr) return 0.0f;
+                if (t.type == T::slotParam)   return s->getParameterValue (t.param);
+                if (t.type == T::slotBypass)  return s->bypass.load() ? 1.0f : 0.0f;
+                if (t.type == T::slotMute)    return s->mute.load() ? 1.0f : 0.0f;
+                if (t.type == T::slotSolo)    return s->solo.load() ? 1.0f : 0.0f;
+                if (t.type == T::slotInGain)  return ControlTarget::gainDbToNorm (s->inGainDb.load());
+                if (t.type == T::slotOutGain) return ControlTarget::gainDbToNorm (s->outGainDb.load());
+                return s->mix.load();
+            }
+            case T::rackMute: case T::rackInGain: case T::rackOutGain:
+            {
+                auto r = findRack (t.rackId);
+                if (r == nullptr) return 0.0f;
+                if (t.type == T::rackMute) return r->mute.load() ? 1.0f : 0.0f;
+                return ControlTarget::gainDbToNorm (t.type == T::rackInGain ? r->inGainDb.load() : r->outGainDb.load());
+            }
+            case T::snapshotRecall: return currentSnapshot == t.index ? 1.0f : 0.0f;
+            case T::transportPlay:  return timecode.isRunning() ? 1.0f : 0.0f;
+            case T::transportStop:  return timecode.isRunning() ? 0.0f : 1.0f;
+            case T::padTrigger:
+                if (juce::isPositiveAndBelow (t.index, AudioPlayer::numPads) && player->pads[(size_t) t.index])
+                    return player->isPlaying (player->pads[(size_t) t.index]->id) ? 1.0f : 0.0f;
+                return 0.0f;
+            case T::cueGo: case T::cueStopAll: case T::cuePlay:
+            case T::snapshotNext: case T::snapshotPrev: case T::none: break;
+        }
+        return 0.0f;
+    }
+
+    juce::String Session::describeTarget (const ControlTarget& t) const
+    {
+        using T = ControlTarget::Type;
+        std::shared_ptr<Rack> rack;
+        auto slot = t.slotId != 0 ? findSlot (t.slotId, &rack) : nullptr;
+        if (rack == nullptr && t.rackId != 0) rack = findRack (t.rackId);
+        const auto rn = rack ? rack->name : juce::String ("?");
+        const auto sn = slot ? slot->getName() : juce::String ("?");
+        switch (t.type)
+        {
+            case T::slotParam:   return rn + BAL_TR (" › ") + sn + BAL_TR (" › ") + (slot ? slot->getParameterName (t.param) : juce::String (t.param));
+            case T::slotBypass:  return rn + BAL_TR (" › ") + sn + BAL_TR (" › Bypass");
+            case T::slotMute:    return rn + BAL_TR (" › ") + sn + BAL_TR (" › Mute");
+            case T::slotSolo:    return rn + BAL_TR (" › ") + sn + BAL_TR (" › Solo");
+            case T::slotInGain:  return rn + BAL_TR (" › ") + sn + BAL_TR (" › Gain entrée");
+            case T::slotOutGain: return rn + BAL_TR (" › ") + sn + BAL_TR (" › Gain sortie");
+            case T::slotMix:     return rn + BAL_TR (" › ") + sn + BAL_TR (" › Mix");
+            case T::rackMute:    return rn + BAL_TR (" › Mute");
+            case T::rackInGain:  return rn + BAL_TR (" › Gain entrée");
+            case T::rackOutGain: return rn + BAL_TR (" › Gain sortie");
+            case T::snapshotRecall: return "Snapshot " + juce::String (t.index + 1)
+                                           + (juce::isPositiveAndBelow (t.index, (int) snapshots.size()) ? " (" + snapshots[(size_t) t.index].name + ")" : juce::String());
+            case T::snapshotNext: return "Snapshot suivant";
+            case T::snapshotPrev: return BAL_TR ("Snapshot précédent");
+            case T::transportPlay: return "Transport : lecture";
+            case T::transportStop: return "Transport : stop";
+            case T::cueGo:       return "Lecteur : GO";
+            case T::cueStopAll:  return BAL_TR ("Lecteur : stop tout (fondu)");
+            case T::padTrigger:  return "Pad " + juce::String (t.index + 1)
+                                        + (juce::isPositiveAndBelow (t.index, AudioPlayer::numPads) && player->pads[(size_t) t.index] ? " (" + player->pads[(size_t) t.index]->name + ")" : juce::String());
+            case T::cuePlay:     return "Cue audio " + juce::String (t.index + 1);
+            case T::none: break;
+        }
+        return BAL_TR ("—");
+    }
+
+    bool Session::wasTouchedRecently (const ControlTarget& t) const
+    {
+        const juce::ScopedLock sl (touchLock);
+        auto it = touchTimes.find (targetKey (t));
+        return it != touchTimes.end() && juce::Time::getMillisecondCounterHiRes() - it->second < 500.0;
+    }
+
+    //==========================================================================
+    Snapshot Session::captureSnapshot (const juce::String& name, bool includeStates)
+    {
+        Snapshot s;
+        s.name = name;
+        s.recallPluginStates = includeStates;
+        juce::ValueTree data ("SNAPDATA");
+        for (auto& r : getAllRacksOrdered())
+        {
+            juce::ValueTree rv ("RACK");
+            rv.setProperty ("id", r->getId(), nullptr);
+            rv.setProperty ("mute", r->mute.load(), nullptr);
+            rv.setProperty ("inGain", r->inGainDb.load(), nullptr);
+            rv.setProperty ("outGain", r->outGainDb.load(), nullptr);
+            for (auto& sl : r->getSlots())
+                rv.appendChild (sl->toValueTree (includeStates), nullptr);
+            data.appendChild (rv, nullptr);
+        }
+        s.data = data;
+        return s;
+    }
+
+    void Session::storeSnapshot (const juce::String& name)
+    {
+        snapshots.push_back (captureSnapshot (name.isNotEmpty() ? name : "Snapshot " + juce::String ((int) snapshots.size() + 1)));
+        currentSnapshot = (int) snapshots.size() - 1;
+        markDirty();
+        sendChangeMessage();
+    }
+
+    void Session::updateSnapshot (int index)
+    {
+        if (! juce::isPositiveAndBelow (index, (int) snapshots.size())) return;
+        auto& s = snapshots[(size_t) index];
+        auto fresh = captureSnapshot (s.name, s.recallPluginStates);
+        s.data = fresh.data;
+        markDirty();
+        sendChangeMessage();
+    }
+
+    void Session::applySnapshotData (const Snapshot& s)
+    {
+        for (auto rv : s.data)
+        {
+            auto r = findRack ((int) rv["id"]);
+            if (r == nullptr) continue;
+            r->mute.store ((bool) rv.getProperty ("mute", false));
+            r->inGainDb.store ((float) rv.getProperty ("inGain", 0.0f));
+            r->outGainDb.store ((float) rv.getProperty ("outGain", 0.0f));
+            for (auto sv : rv)
+            {
+                auto slot = r->findSlotById ((int) sv["id"]);
+                if (slot == nullptr) continue;
+                slot->applySettings (sv);
+                if (s.recallPluginStates) slot->applyPluginState (sv);
+            }
+        }
+    }
+
+    void Session::recallSnapshot (int index)
+    {
+        JUCE_ASSERT_MESSAGE_THREAD
+        if (! juce::isPositiveAndBelow (index, (int) snapshots.size())) return;
+        applySnapshotData (snapshots[(size_t) index]);
+        currentSnapshot = index;
+        notify (BAL_TR ("Snapshot rappelé : ") + snapshots[(size_t) index].name);
+        sendChangeMessage();
+    }
+
+    void Session::recallSnapshotById (int id)
+    {
+        recallSnapshot (indexOfSnapshotId (id));
+    }
+
+    void Session::deleteSnapshot (int index)
+    {
+        if (! juce::isPositiveAndBelow (index, (int) snapshots.size())) return;
+        snapshots.erase (snapshots.begin() + index);
+        if (currentSnapshot >= (int) snapshots.size()) currentSnapshot = (int) snapshots.size() - 1;
+        markDirty();
+        sendChangeMessage();
+    }
+
+    int Session::findSnapshotByName (const juce::String& name) const
+    {
+        for (size_t i = 0; i < snapshots.size(); ++i)
+            if (snapshots[i].name.equalsIgnoreCase (name)) return (int) i;
+        return -1;
+    }
+
+    int Session::indexOfSnapshotId (int id) const
+    {
+        for (size_t i = 0; i < snapshots.size(); ++i)
+            if (snapshots[i].id == id) return (int) i;
+        return -1;
+    }
+
+    //==========================================================================
+    juce::ValueTree Session::toValueTree() const
+    {
+        juce::ValueTree v ("BALSESSION");
+        v.setProperty ("version", BAL_VERSION_STRING, nullptr);
+        v.setProperty ("currentSnapshot", currentSnapshot, nullptr);
+
+        juce::ValueTree ev ("ENGINES");
+        for (auto& e : engines)
+        {
+            juce::ValueTree et ("ENGINE");
+            et.setProperty ("id", e->getId(), nullptr);
+            et.setProperty ("name", e->name, nullptr);
+            if (auto xml = e->saveDeviceState())
+                et.setProperty ("device", xml->toString (juce::XmlElement::TextFormat().singleLine()), nullptr);
+            ev.appendChild (et, nullptr);
+        }
+        v.appendChild (ev, nullptr);
+
+        juce::ValueTree rv ("RACKS");
+        for (auto& r : getAllRacksOrdered()) rv.appendChild (r->toValueTree (true), nullptr);
+        v.appendChild (rv, nullptr);
+
+        juce::ValueTree sv ("SNAPSHOTS");
+        for (auto& s : snapshots)
+        {
+            juce::ValueTree st ("SNAPSHOT");
+            st.setProperty ("id", s.id, nullptr);
+            st.setProperty ("name", s.name, nullptr);
+            st.setProperty ("states", s.recallPluginStates, nullptr);
+            st.setProperty ("notes", s.notes, nullptr);
+            st.appendChild (s.data.createCopy(), nullptr);
+            sv.appendChild (st, nullptr);
+        }
+        v.appendChild (sv, nullptr);
+
+        v.appendChild (control->toValueTree(), nullptr);
+        v.appendChild (timecode.toValueTree(), nullptr);
+        v.appendChild (automation->toValueTree(), nullptr);
+        v.appendChild (player->toValueTree(), nullptr);
+        v.appendChild (multitrack->toValueTree(), nullptr);
+        return v;
+    }
+
+    bool Session::saveToFile (const juce::File& f)
+    {
+        const auto previous = currentFile;
+        currentFile = f;   // chemins relatifs des fichiers audio calculés par rapport au nouvel emplacement
+        auto xml = toValueTree().createXml();
+        currentFile = previous;
+        if (xml == nullptr) return false;
+        // écriture atomique : fichier temporaire puis remplacement
+        juce::TemporaryFile tmp (f);
+        if (! xml->writeTo (tmp.getFile())) return false;
+        if (! tmp.overwriteTargetFileWithTemporary()) return false;
+        currentFile = f;
+        dirty.store (false);
+        sendChangeMessage();
+        return true;
+    }
+
+    bool Session::loadFromFile (const juce::File& f, juce::StringArray& errors)
+    {
+        auto xml = juce::parseXML (f);
+        if (xml == nullptr) { errors.add ("Fichier illisible : " + f.getFullPathName()); return false; }
+        auto v = juce::ValueTree::fromXml (*xml);
+        if (! v.hasType ("BALSESSION")) { errors.add ("Ce n'est pas une session BAL"); return false; }
+        const auto previous = currentFile;
+        currentFile = f; // permet au lecteur de retrouver les fichiers audio à côté de la session
+        const bool ok = loadFromValueTree (v, errors);
+        if (ok) dirty.store (false); else currentFile = previous;
+        return ok;
+    }
+
+    bool Session::loadFromValueTree (const juce::ValueTree& v, juce::StringArray& errors)
+    {
+        // Ferme les éditeurs, vide la session
+        for (auto& r : getAllRacksOrdered())
+            for (auto& s : r->getSlots()) s->showEditor (false);
+        for (auto& r : getAllRacksOrdered())
+            for (auto& e : engines) e->removeRack (r->getId());
+        {
+            const juce::ScopedLock sl (racksLock);
+            racks.clear();
+        }
+        snapshots.clear();
+        currentSnapshot = -1;
+
+        multitrack->stop();
+        // Moteurs : on réutilise ceux dont l'identifiant correspond pour éviter de rouvrir le périphérique
+        auto ev = v.getChildWithName ("ENGINES");
+        std::vector<std::unique_ptr<AudioEngine>> newEngines;
+        for (auto et : ev)
+        {
+            const int id = et["id"];
+            std::unique_ptr<AudioEngine> e;
+            for (auto& old : engines) if (old && old->getId() == id) { e = std::move (old); break; }
+            if (e == nullptr)
+            {
+                e = std::make_unique<AudioEngine> (id);
+                std::unique_ptr<juce::XmlElement> dev;
+                if (et.hasProperty ("device")) dev = juce::parseXML (et["device"].toString());
+                const auto err = e->initialise (dev.get());
+                if (err.isNotEmpty()) errors.add (et["name"].toString() + " : " + err);
+            }
+            e->name = et.getProperty ("name", "Moteur").toString();
+            e->inputTap.store (&timecode);
+            e->outputSource.store (player.get());
+            e->inputStage.store (multitrack.get());
+            newEngines.push_back (std::move (e));
+        }
+        engines = std::move (newEngines);
+        if (engines.empty()) addEngine ("Moteur A");
+
+        for (auto rt : v.getChildWithName ("RACKS"))
+        {
+            auto* engine = findEngine ((int) rt.getProperty ("engine", 0));
+            auto r = Rack::fromValueTree (rt, pluginManager, engine->getSampleRate(), engine->getBlockSize(), errors);
+            r->engineId = engine->getId();
+            addExistingRack (r);
+        }
+
+        for (auto st : v.getChildWithName ("SNAPSHOTS"))
+        {
+            Snapshot s;
+            s.id = st.getProperty ("id", nextObjectId());
+            bumpObjectIdAbove (s.id);
+            s.name = st["name"].toString();
+            s.recallPluginStates = st.getProperty ("states", true);
+            s.notes = st["notes"].toString();
+            s.data = st.getChildWithName ("SNAPDATA").createCopy();
+            snapshots.push_back (s);
+        }
+        currentSnapshot = juce::jmin ((int) v.getProperty ("currentSnapshot", -1), (int) snapshots.size() - 1);
+
+        control->fromValueTree (v.getChildWithName ("CONTROL"));
+        timecode.fromValueTree (v.getChildWithName ("TIMECODE"));
+        automation->fromValueTree (v.getChildWithName ("AUTOMATION"));
+        player->fromValueTree (v.getChildWithName ("PLAYER"));
+        multitrack->fromValueTree (v.getChildWithName ("MULTITRACK"));
+        if (findEngineExact (multitrack->engineId) == nullptr && ! engines.empty()) multitrack->engineId = engines.front()->getId();
+        rebuildBridges();
+        sendChangeMessage();
+        return true;
+    }
+
+    void Session::newSession()
+    {
+        juce::StringArray errors;
+        juce::ValueTree v ("BALSESSION");
+        juce::ValueTree ev ("ENGINES");
+        juce::ValueTree et ("ENGINE");
+        et.setProperty ("id", engines.empty() ? 0 : engines.front()->getId(), nullptr);
+        et.setProperty ("name", "Moteur A", nullptr);
+        ev.appendChild (et, nullptr);
+        v.appendChild (ev, nullptr);
+        loadFromValueTree (v, errors);   // session vide : aucun rack par défaut
+        currentFile = juce::File();
+        dirty.store (false);
+    }
+
+    void Session::setEditorsLocked (bool locked)
+    {
+        PluginWindow::editLocked.store (locked);
+        for (auto& r : getAllRacksOrdered())
+            for (auto& s : r->getSlots())
+                for (int i = 0; s->getRunner (i) != nullptr; ++i) s->getRunner (i)->setEditorLocked (locked);
+    }
+
+    std::vector<Session::EngineAlert> Session::getEngineAlerts() const
+    {
+        std::vector<EngineAlert> v;
+        for (auto& e : engines)
+        {
+            const auto h = e->getLastHealth();
+            const bool split = engineHasSplitDevices (e->getId());
+            if (h.state != AudioEngine::Health::ok) v.push_back ({ e->getId(), e->name, h.state, h.message, split });
+            else if (split)
+                v.push_back ({ e->getId(), e->name, AudioEngine::Health::unstable,
+                               BAL_TR ("entrée et sortie sur deux périphériques différents, sans horloge commune : risque de décrochages. "
+                                       "Cliquez « Synchroniser » : BAL les sépare en deux moteurs reliés par un pont d'horloge."), true });
+        }
+        return v;
+    }
+
+    juce::File Session::getAutosaveFile()
+    {
+        return PluginManager::getSettingsDirectory().getChildFile ("autosave.bal");
+    }
+
+    void Session::notify (const juce::String& message)
+    {
+        const juce::ScopedLock sl (notifLock);
+        notifications.add (juce::Time::getCurrentTime().toString (false, true, true, true) + "  " + message);
+    }
+
+    juce::StringArray Session::consumeNotifications()
+    {
+        const juce::ScopedLock sl (notifLock);
+        auto n = notifications;
+        notifications.clear();
+        return n;
+    }
+
+    void Session::timerCallback()
+    {
+        // libération différée des anciennes listes (jamais sur le thread audio)
+        for (auto& e : engines) e->collectGarbage();
+        if (player) player->collectGarbage();
+        if (computeBridgeSignature() != bridgeSignature) rebuildBridges();
+
+        for (auto& r : getAllRacksOrdered())
+            for (auto& s : r->getSlots())
+            {
+                s->syncDualMono();
+                if (auto* run = s->getRunner())
+                {
+                    const int c = run->getCrashCount();
+                    auto& last = lastCrashCounts[s->getId()];
+                    if (c > last)
+                        notify (BAL_TR ("CRASH plugin « ") + s->getName() + BAL_TR (" » (") + r->name + ") : signal en direct, relance automatique");
+                    last = c;
+                }
+            }
+
+        // surveillance des moteurs audio
+        if (++healthCounter >= 3)
+        {
+            healthCounter = 0;
+            for (auto& e : engines)
+            {
+                const auto h = e->checkHealth();
+                auto& last = lastEngineHealth[e->getId()];
+                if (h.state != last)
+                {
+                    if (h.state == AudioEngine::Health::disconnected) notify ("ALERTE " + e->name + " : " + h.message);
+                    else if (h.state == AudioEngine::Health::unstable) notify ("Attention " + e->name + " : " + h.message);
+                    else notify (e->name + BAL_TR (" : audio rétabli"));
+                    last = h.state;
+                    sendChangeMessage();
+                }
+            }
+        }
+
+        // sauvegarde automatique toutes les 60 s (fichier de secours, n'écrase pas la session)
+        if (++autosaveCounter >= 600)
+        {
+            autosaveCounter = 0;
+            if (dirty.load())
+                if (auto xml = toValueTree().createXml())
+                    xml->writeTo (getAutosaveFile());
+        }
+    }
+}

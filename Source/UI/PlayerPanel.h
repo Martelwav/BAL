@@ -1,0 +1,66 @@
+#pragma once
+
+#include "UiCommon.h"
+
+namespace bal::ui
+{
+    /** Lecteur audio : cue list (GO / standby / enchaînements) + 16 pads + inspecteur avec forme d'onde.
+        Peut être affiché dans la fenêtre principale ou dans une fenêtre séparée. */
+    class PlayerPanel : public juce::Component,
+                        public juce::FileDragAndDropTarget,
+                        private juce::ChangeListener,
+                        private juce::Timer
+    {
+    public:
+        explicit PlayerPanel (Session& s);
+        ~PlayerPanel() override;
+
+        void paint (juce::Graphics&) override;
+        void resized() override;
+        bool keyPressed (const juce::KeyPress&) override;
+
+        bool isInterestedInFileDrag (const juce::StringArray& files) override;
+        void filesDropped (const juce::StringArray& files, int x, int y) override;
+
+        void select (std::shared_ptr<AudioCue> c);
+        void repaintPads();
+        void setDetached (bool d);
+
+        /** Appelé quand l'utilisateur demande la fenêtre séparée / le rattachement. */
+        std::function<bool (const juce::KeyPress&)> onKey;
+        /** Mode LIVE : GO, STOP, fenêtre séparée, liste (sélection / standby), pads et écoute restent disponibles. */
+        bool isLiveAllowedAt (juce::Point<int> p) const;
+        std::function<void()> onToggleDetach;
+
+        Session& session;
+
+        class CueList;
+        class Inspector;
+        class Pad;
+        class Waveform;
+
+    private:
+        void changeListenerCallback (juce::ChangeBroadcaster*) override;
+        void timerCallback() override;
+        void addFiles();
+
+        TargetButton goBtn, stopAllBtn;
+        IconButton addBtn { Icon::plus, "Ajouter des sons" }, removeBtn { Icon::none, "Supprimer" },
+                   upBtn { Icon::up, {}, "Monter le cue" }, downBtn { Icon::down, {}, "Descendre le cue" },
+                   detachBtn { Icon::window, BAL_TR ("Fenêtre séparée") };
+        std::unique_ptr<CueList> list;
+        std::unique_ptr<Inspector> inspector;
+        juce::OwnedArray<Pad> pads;
+        juce::Label standbyCaption, standbyLabel, listCaption, padsCaption, padsHelp;
+        std::unique_ptr<juce::FileChooser> chooser;
+        juce::Rectangle<int> padArea, goArea;
+        bool lastPlaying = false, detached = false;
+    };
+
+    inline juce::String formatTime (double s)
+    {
+        s = juce::jmax (0.0, s);
+        const int m = (int) (s / 60.0);
+        return juce::String::formatted ("%d:%04.1f", m, s - m * 60.0);
+    }
+}

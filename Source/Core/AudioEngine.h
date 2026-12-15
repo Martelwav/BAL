@@ -1,0 +1,113 @@
+#pragma once
+
+#include "Rack.h"
+#include "ClockBridge.h"
+#include "Multitrack.h"
+
+namespace bal
+{
+    /** Écouteur des entrées brutes d'un moteur (lecture LTC, etc.). Appelé sur le thread audio. */
+    struct AudioInputTap
+    {
+        virtual ~AudioInputTap() = default;
+        virtual void audioInputReceived (int engineId, const float* const* in, int numIn, int numSamples, double sampleRate) = 0;
+    };
+
+    struct AudioOutputSource;
+
+    /** Un moteur audio = un périphérique (ASIO, CoreAudio, WASAPI, DirectSound, JACK, ALSA…)
+        qui fait tourner ses propres racks. BAL peut faire tourner plusieurs moteurs en parallèle. */
+    class AudioEngine : public juce::AudioIODeviceCallback,
+                        public juce::ChangeBroadcaster,
+                        private juce::ChangeListener
+    {
+    public:
+        explicit AudioEngine (int id = 0);
+        ~AudioEngine() override;
+
+        int getId() const                                   { return id; }
+        juce::String name { "Moteur A" };
+        juce::AudioDeviceManager& getDeviceManager()        { return deviceManager; }
+
+        /** Ouvre le périphérique (état XML sauvegardé, ou périphérique par défaut). */
+        juce::String initialise (const juce::XmlElement* savedState);
+        std::unique_ptr<juce::XmlElement> saveDeviceState() const;
+
+        void addRack (std::shared_ptr<Rack> rack);
+        void removeRack (int rackId);
+        std::vector<std::shared_ptr<Rack>> getRacks() const;
+        bool hasRack (int rackId) const;
+
+        /** Ponts d'horloge : sortants (ce moteur écrit ses entrées) et entrants (ce moteur les relit). */
+        RcuList<ClockBridge> outBridges, inBridges;
+        /** Thread message : libère les anciennes listes. */
+        void collectGarbage();
+        /** Taille de bloc nominale du périphérique. */
+        int getDeviceBlockSize() const                      { return blockSize.load(); }
+
+        double getSampleRate() const                        { return sampleRate.load(); }
+        int getBlockSize() const                            { return blockSize.load(); }
+        int getNumInputChannels() const;
+        int getNumOutputChannels() const;
+        juce::StringArray getInputChannelNames() const;
+        juce::StringArray getOutputChannelNames() const;
+        juce::String getDeviceDescription() const;
+        double getCpuUsage() const                          { return deviceManager.getCpuUsage(); }
+        int getXRunCount() const;
+
+        std::atomic<AudioInputTap*> inputTap { nullptr };
+        std::atomic<AudioOutputSource*> outputSource { nullptr };
+        /** Enregistreur / lecteur multipiste (balance virtuelle). */
+        std::atomic<InputStage*> inputStage { nullptr };
+
+        /** Latence d'entrée + sortie du périphérique (inclut les buffers), en échantillons. */
+        int getDeviceLatencySamples() const;
+        /** Charge temps réel totale des racks de ce moteur (0..1). */
+        float getRacksCpuLoad() const;
+        PeakMeter deviceInMeters[64], deviceOutMeters[64];
+
+        // AudioIODeviceCallback
+        void audioDeviceIOCallbackWithContext (const float* const* in, int numIn, float* const* out, int numOut,
+                                               int numSamples, const juce::AudioIODeviceCallbackContext&) override;
+        void audioDeviceAboutToStart (juce::AudioIODevice*) override;
+        void audioDeviceStopped() override;
+        void audioDeviceError (const juce::String& message) override;
+
+        juce::String lastError;
+
+        //======================================================================
+        /** Santé du moteur, évaluée sur le thread message (≈ 3 fois par seconde). */
+        enum class Health { ok = 0, unstable, disconnected };
+        struct HealthReport { Health state = Health::ok; juce::String message; };
+        HealthReport checkHealth();
+        HealthReport getLastHealth() const { return lastHealth; }
+        /** Tentative automatique de réouverture du dernier périphérique valide. */
+        bool autoReconnect = true;
+
+    private:
+        void changeListenerCallback (juce::ChangeBroadcaster*) override;
+        void prepareRacksOnMessageThread();
+
+        const int id;
+        juce::AudioDeviceManager deviceManager;
+        RcuList<Rack> racks;
+        juce::AudioBuffer<float> virtualInputs { 64, 8192 };
+        std::array<float*, 64> virtualPtrs {};
+        std::atomic<double> sampleRate { 48000.0 };
+        std::atomic<int> blockSize { 512 };
+        std::atomic<int> numInputs { 0 }, numOutputs { 0 };
+        std::shared_ptr<int> aliveToken = std::make_shared<int> (0);
+
+        // surveillance
+        std::atomic<juce::uint64> callbackCount { 0 };
+        std::atomic<bool> deviceErrorFlag { false };
+        juce::uint64 lastSeenCallbacks = 0;
+        double lastCallbackProgressMs = 0.0, lastReconnectMs = 0.0;
+        int lastXruns = -1, reconnectAttempts = 0;
+        std::vector<double> xrunTimes;
+        bool hasGoodSetup = false;
+        juce::String goodType;
+        juce::AudioDeviceManager::AudioDeviceSetup goodSetup;
+        HealthReport lastHealth;
+    };
+}

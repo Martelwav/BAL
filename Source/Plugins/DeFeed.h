@@ -1,0 +1,456 @@
+#pragma once
+
+#include "BalProcessor.h"
+
+namespace bal
+{
+    /** BAL DeFeed — réducteur de larsen / résonances, 100 Hz à 16 kHz (algorithme original).
+
+        Deux moteurs complémentaires (mode « Hybride » par défaut) :
+          - NOTCHES (graves / médiums, sous la fréquence de bascule) : un détecteur haute résolution
+            (FFT 4096 pts ≈ 11,7 Hz par case, analyse en parallèle du signal, donc SANS latence)
+            repère les sinusoïdes entretenues ; jusqu'à 12 filtres coupe-bande étroits (≈ 1/20 d'octave)
+            se placent exactement sur leur fréquence (fréquence instantanée par vocodeur de phase),
+            se creusent à la vitesse « Réaction » et se libèrent à la vitesse « Récupération ».
+            Aucune latence ajoutée, aucune coloration hors des larsens.
+          - SPECTRAL (aigus, au-dessus de la bascule) : traitement STFT décrit ci-dessous.
+        Mode « Notches » : uniquement les filtres, latence nulle sur toute la bande.
+
+        STFT courte (256 pts @ 48 kHz, hop 1/4, latence ≈ 5,3 ms déclarée à l'hôte).
+        Pour chaque case fréquentielle, on mesure :
+          - la stabilité de phase : un larsen est une sinusoïde entretenue dont l'avance de phase
+            inter-trame est constante (dérivée seconde de la phase ≈ 0), contrairement à la voix ;
+          - l'émergence par rapport à l'enveloppe spectrale locale ;
+          - la persistance dans le temps (constantes Réaction / Récupération).
+        Le gain de chaque case est réduit proportionnellement au score, avec débordement sur les cases
+        voisines (lobe de la fenêtre). Le mode Listen fait entendre uniquement ce qui est retiré. */
+    class DeFeed : public BalProcessor
+    {
+    public:
+        static constexpr int maxN = 1024;
+
+        static APVTS::ParameterLayout createLayout()
+        {
+            APVTS::ParameterLayout l;
+            auto g = makeGroup ("main", "DeFeed");
+            g->addChild (makeFloat ("amount", "Amount", 0.0f, 100.0f, 70.0f, 0.0f, "%"));
+            g->addChild (makeFloat ("sens", "Sensitivity", 0.0f, 100.0f, 50.0f, 0.0f, "%"));
+            g->addChild (makeFloat ("maxred", "Max Reduction", 3.0f, 40.0f, 20.0f, 0.0f, "dB", 0.5f));
+            g->addChild (makeFloat ("react", "Reaction", 10.0f, 500.0f, 80.0f, 80.0f, "ms"));
+            g->addChild (makeFloat ("recovery", "Recovery", 50.0f, 3000.0f, 600.0f, 500.0f, "ms"));
+            l.add (std::move (g));
+            auto f = makeGroup ("focus", "Focus");
+            f->addChild (makeFloat ("lo", "Low Limit", 60.0f, 5000.0f, 100.0f, 500.0f, "Hz"));
+            f->addChild (makeFloat ("hi", "High Limit", 1000.0f, 20000.0f, 16000.0f, 6000.0f, "Hz"));
+            f->addChild (makeBool  ("listen", "Listen Removed", false));
+            f->addChild (makeChoice ("mode", "Mode", { "Hybride", "Notches (0 latence)", "Spectral" }, 0));
+            f->addChild (makeFloat ("xover", "Crossover", 500.0f, 6000.0f, 2000.0f, 2000.0f, "Hz"));
+            l.add (std::move (f));
+            return l;
+        }
+
+        DeFeed() : BalProcessor ("BAL DeFeed", createLayout())
+        {
+            pAmount = raw ("amount"); pSens = raw ("sens"); pMax = raw ("maxred"); pReact = raw ("react");
+            pRec = raw ("recovery"); pLo = raw ("lo"); pHi = raw ("hi"); pListen = raw ("listen");
+            pMode = raw ("mode"); pXover = raw ("xover");
+            for (auto& r : reductionView) r.store (0.0f);
+        }
+
+        static int fftSizeFor (double sr)
+        {
+            if (sr > 140000.0) return 1024;
+            if (sr > 70000.0)  return 512;
+            return 256;
+        }
+
+        void prepare (double sr, int) override
+        {
+            N = fftSizeFor (sr);
+            hop = N / 4;
+            order = juce::roundToInt (std::log2 ((double) N));
+            fft = std::make_unique<juce::dsp::FFT> (order);
+            window.assign ((size_t) N, 0.0f);
+            for (int i = 0; i < N; ++i)
+                window[(size_t) i] = std::sqrt (0.5f - 0.5f * std::cos (2.0f * juce::MathConstants<float>::pi * (float) i / (float) N));
+            for (auto& ch : chans)
+            {
+                ch.inFrame.assign ((size_t) N, 0.0f);
+                ch.outAcc.assign ((size_t) N, 0.0f);
+                ch.spec.assign ((size_t) N * 2, 0.0f);
+                ch.prevPhase.assign ((size_t) N / 2 + 1, 0.0f);
+                ch.prevDphi.assign ((size_t) N / 2 + 1, 0.0f);
+                ch.stab.assign ((size_t) N / 2 + 1, 0.0f);
+                ch.magDb.assign ((size_t) N / 2 + 1, -120.0f);
+            }
+            pers.assign ((size_t) N / 2 + 1, 0.0f);
+            gains.assign ((size_t) N / 2 + 1, 1.0f);
+            red.assign ((size_t) N / 2 + 1, 0.0f);
+            pos = 0;
+            // détecteur haute résolution (chemin d'analyse uniquement)
+            detN = sr > 70000.0 ? 8192 : 4096;
+            detHop = detN / 4;
+            detFft = std::make_unique<juce::dsp::FFT> (juce::roundToInt (std::log2 ((double) detN)));
+            detWin.assign ((size_t) detN, 0.0f);
+            for (int i = 0; i < detN; ++i) detWin[(size_t) i] = 0.5f - 0.5f * std::cos (2.0f * juce::MathConstants<float>::pi * (float) i / (float) detN);
+            detRing.assign ((size_t) detN, 0.0f);
+            detSpec.assign ((size_t) detN * 2, 0.0f);
+            detPrevPhase.assign ((size_t) detN / 2 + 1, 0.0f);
+            detPrevDphi.assign ((size_t) detN / 2 + 1, 0.0f);
+            detStab.assign ((size_t) detN / 2 + 1, 0.0f);
+            detMag.assign ((size_t) detN / 2 + 1, -120.0f);
+            detPers.assign ((size_t) detN / 2 + 1, 0.0f);
+            detPos = 0; detCount = 0;
+            for (auto& nt : notches) nt = Notch();
+            lastMode = -1;
+            updateLatency();
+        }
+
+        void updateLatency()
+        {
+            const int m = vi (pMode);
+            if (m != lastMode) { lastMode = m; setLatencySamples (m == 1 ? 0 : N); }
+        }
+
+        void process (juce::AudioBuffer<float>& buf, int nCh, int n) override
+        {
+            if (fft == nullptr) return;
+            updateLatency();
+            const int mode = lastMode;
+
+            // 1) détecteur haute résolution (analyse du signal d'entrée, en parallèle)
+            if (mode != 2)
+                for (int i = 0; i < n; ++i)
+                {
+                    float x = buf.getSample (0, i);
+                    if (nCh > 1) x = 0.5f * (x + buf.getSample (1, i));
+                    detRing[(size_t) detPos] = x;
+                    if (++detPos == detN) detPos = 0;
+                    if (++detCount == detHop) { detCount = 0; detectFrame (mode); }
+                }
+
+            // 2) filtres coupe-bande (aucune latence) : coefficients mis à jour par paquets de 32 éch.
+            if (mode != 2)
+            {
+                const double blockRate = sampleRate / 32.0;
+                const float aAtt = (float) (1.0 - std::exp (-1.0 / (juce::jmax (5.0f, v (pReact)) * 0.001 * blockRate)));
+                const float aRel = (float) (1.0 - std::exp (-1.0 / (juce::jmax (20.0f, v (pRec)) * 0.001 * blockRate)));
+                const bool listen = vb (pListen);
+                for (int start = 0; start < n; start += 32)
+                {
+                    const int len = juce::jmin (32, n - start);
+                    for (auto& nt : notches)
+                    {
+                        if (! nt.active) continue;
+                        nt.gainDb += (nt.targetDb < nt.gainDb ? aAtt : aRel) * (nt.targetDb - nt.gainDb);
+                        if (nt.targetDb == 0.0f && nt.gainDb > -0.05f) { nt.active = false; nt.gainDb = 0.0f; continue; }
+                        if (std::abs (nt.gainDb - nt.coefDb) > 0.05f || nt.coefFreq != nt.freq)
+                        {
+                            nt.c = dsp::makeCoeffs (dsp::FilterType::bell, sampleRate, nt.freq, nt.q, nt.gainDb);
+                            nt.coefDb = nt.gainDb; nt.coefFreq = nt.freq;
+                            for (auto& b : nt.bq) b.c = nt.c;
+                        }
+                    }
+                    for (int c = 0; c < nCh; ++c)
+                    {
+                        float* d = buf.getWritePointer (c, start);
+                        float dryCopy[32];
+                        if (listen) std::memcpy (dryCopy, d, sizeof (float) * (size_t) len);
+                        for (auto& nt : notches)
+                            if (nt.active) nt.bq[(size_t) c].processBlock (d, len);
+                        if (listen) for (int i = 0; i < len; ++i) d[i] = dryCopy[i] - d[i];   // ce qui est retiré
+                    }
+                }
+                if (mode == 1) return;   // notches seuls : aucune latence
+            }
+
+            for (int i = 0; i < n; ++i)
+            {
+                for (int c = 0; c < nCh; ++c)
+                {
+                    auto& ch = chans[(size_t) c];
+                    auto* d = buf.getWritePointer (c);
+                    ch.inFrame[(size_t) (N - hop + pos)] = d[i];
+                    d[i] = ch.outAcc[(size_t) pos];
+                }
+                if (++pos == hop)
+                {
+                    pos = 0;
+                    processFrame (nCh);
+                }
+            }
+        }
+
+        int getDisplayHeight() const override { return 160; }
+
+        void paintDisplay (juce::Graphics& g, juce::Rectangle<float> r) override
+        {
+            draw::grid (g, r, 40.0f);
+            const int bins = viewBins.load();
+            if (bins < 4) return;
+            juce::Path p;
+            p.startNewSubPath (r.getX(), r.getY());
+            const double sr = sampleRate;
+            for (int k = 1; k < bins; ++k)
+            {
+                const double f = k * sr / (2.0 * (bins - 1));
+                if (f < 20.0 || f > 20000.0) continue;
+                const float x = draw::freqToX (f, r);
+                const float y = r.getY() + reductionView[(size_t) k].load (std::memory_order_relaxed) / 40.0f * r.getHeight();
+                p.lineTo (x, y);
+            }
+            p.lineTo (r.getRight(), r.getY());
+            p.closeSubPath();
+            g.setColour (juce::Colour (0xffef5350).withAlpha (0.5f));
+            g.fillPath (p);
+            // filtres coupe-bande actifs
+            for (auto& nt : notchView)
+            {
+                const float f = nt.freq.load (std::memory_order_relaxed), db = nt.db.load (std::memory_order_relaxed);
+                if (f <= 0.0f || db > -0.3f) continue;
+                const float x = draw::freqToX (f, r);
+                const float y = r.getY() + juce::jlimit (0.0f, 1.0f, -db / 40.0f) * r.getHeight();
+                g.setColour (juce::Colour (0xffb45cff).withAlpha (0.35f));
+                g.fillRect (x - 1.5f, r.getY(), 3.0f, y - r.getY());
+                g.setColour (juce::Colour (0xffd9a8ff));
+                g.fillEllipse (x - 4.0f, y - 4.0f, 8.0f, 8.0f);
+                g.setFont (9.5f);
+                g.drawText (f >= 1000.0f ? juce::String (f / 1000.0f, 2) + "k" : juce::String (juce::roundToInt (f)),
+                            juce::Rectangle<float> (x - 24.0f, y + 4.0f, 48.0f, 12.0f), juce::Justification::centred);
+            }
+            if (lastMode != 2)
+            {
+                const float xo = draw::freqToX (lastMode == 0 ? v (pXover) : 20000.0, r);
+                g.setColour (juce::Colours::white.withAlpha (0.15f));
+                g.drawVerticalLine ((int) xo, r.getY(), r.getBottom());
+            }
+            g.setColour (juce::Colours::white.withAlpha (0.6f));
+            g.setFont (11.0f);
+            g.drawText ((lastMode == 1 ? BAL_TR ("Notches  |  latence 0 ms") : lastMode == 0 ? BAL_TR ("Notches + spectral  |  latence ") + juce::String (N * 1000.0 / sampleRate, 1) + " ms"
+                                                                         : BAL_TR ("Spectral  |  latence ") + juce::String (N * 1000.0 / sampleRate, 1) + " ms"),
+                        r.reduced (6).removeFromTop (14), juce::Justification::topRight);
+        }
+
+        std::array<std::atomic<float>, maxN / 2 + 1> reductionView;
+        std::atomic<int> viewBins { 0 };
+        int getDisplayHeightOverride() const { return 160; }
+
+        static constexpr int maxNotches = 12;
+        struct NotchView { std::atomic<float> freq { 0.0f }, db { 0.0f }; };
+        std::array<NotchView, maxNotches> notchView;
+
+    private:
+        struct Notch
+        {
+            bool active = false;
+            float freq = 1000.0f, q = 18.0f, gainDb = 0.0f, targetDb = 0.0f, coefDb = 1.0f, coefFreq = 0.0f;
+            int lastSeen = 0;
+            dsp::BiquadCoeffs c;
+            std::array<dsp::Biquad, 2> bq;
+        };
+
+        /** Analyse haute résolution : repère les sinusoïdes entretenues et pilote les coupe-bandes. */
+        void detectFrame (int mode)
+        {
+            ++frameCounter;
+            const int K = detN / 2;
+            const double binHz = sampleRate / detN;
+            const float amount = v (pAmount) * 0.01f, sens = v (pSens) * 0.01f, maxRed = v (pMax);
+            const float hiHz = mode == 0 ? juce::jmin (v (pHi), v (pXover)) : v (pHi);
+            const int kLo = juce::jmax (2, (int) (v (pLo) / binHz)), kHi = juce::jmin (K - 3, (int) (hiHz / binHz) + 1);
+            const float stabThresh = 0.90f - 0.25f * sens;
+            const float promThresh = 20.0f - 12.0f * sens;
+            const float levelFloor = -70.0f + 15.0f * (1.0f - sens);
+            const double frameRate = sampleRate / detHop;
+            const float aAtt = (float) (1.0 - std::exp (-1.0 / (juce::jmax (5.0f, v (pReact)) * 0.001 * frameRate)));
+            const float aRel = (float) (1.0 - std::exp (-1.0 / (juce::jmax (20.0f, v (pRec)) * 0.001 * frameRate)));
+            const float norm = 4.0f / (float) detN;
+
+            for (int i = 0; i < detN; ++i) detSpec[(size_t) i] = detRing[(size_t) ((detPos + i) % detN)] * detWin[(size_t) i];
+            std::fill (detSpec.begin() + detN, detSpec.end(), 0.0f);
+            detFft->performRealOnlyForwardTransform (detSpec.data(), true);
+
+            std::vector<float>& mag = detMag;
+            for (int k = 1; k < K; ++k)
+            {
+                const float re = detSpec[(size_t) (2 * k)], im = detSpec[(size_t) (2 * k + 1)];
+                const float m = std::sqrt (re * re + im * im);
+                const float ph = std::atan2 (im, re);
+                const float expected = juce::MathConstants<float>::twoPi * (float) k * (float) detHop / (float) detN;
+                const float dphi = princarg (ph - detPrevPhase[(size_t) k] - expected);
+                const float ddphi = princarg (dphi - detPrevDphi[(size_t) k]);
+                detPrevPhase[(size_t) k] = ph;
+                detPrevDphi[(size_t) k] = dphi;
+                detStab[(size_t) k] = 0.6f * detStab[(size_t) k] + 0.4f * (1.0f - std::abs (ddphi) / juce::MathConstants<float>::pi);
+                mag[(size_t) k] = 20.0f * std::log10 (m * norm + 1.0e-9f);
+            }
+
+            // score par case, puis persistance
+            for (int k = 1; k < K; ++k)
+            {
+                float score = 0.0f;
+                if (k >= kLo && k <= kHi && mag[(size_t) k] > levelFloor
+                    && mag[(size_t) k] >= mag[(size_t) (k - 1)] && mag[(size_t) k] >= mag[(size_t) (k + 1)])
+                {
+                    double sum = 0; int cnt = 0;
+                    const int w = juce::jmax (6, k / 10);    // fenêtre ~ proportionnelle à la fréquence
+                    for (int j = k - w; j <= k + w; ++j)
+                        if (j >= 1 && j < K && std::abs (j - k) > 2) { sum += mag[(size_t) j]; ++cnt; }
+                    const float prom = mag[(size_t) k] - (cnt ? (float) (sum / cnt) : mag[(size_t) k]);
+                    const float st = juce::jmax (detStab[(size_t) k], juce::jmax (detStab[(size_t) (k - 1)], detStab[(size_t) (k + 1)]));
+                    const float sc = juce::jlimit (0.0f, 1.0f, (st - stabThresh) / juce::jmax (0.02f, 1.0f - stabThresh));
+                    const float pc = juce::jlimit (0.0f, 1.0f, (prom - promThresh) / 6.0f);
+                    score = sc * pc;
+                }
+                auto& pv = detPers[(size_t) k];
+                pv += (score > pv ? aAtt : aRel) * (score - pv);
+            }
+
+            // affectation des coupe-bandes aux pics persistants
+            for (auto& nt : notches) if (nt.active) nt.targetDb = 0.0f;
+            for (int k = kLo; k <= kHi; ++k)
+            {
+                const float pv = detPers[(size_t) k];
+                if (pv < 0.3f || pv < detPers[(size_t) (k - 1)] || pv < detPers[(size_t) (k + 1)]) continue;
+                // fréquence instantanée (vocodeur de phase) : précision bien meilleure que la case FFT
+                const float f = (float) ((k + detPrevDphi[(size_t) k] * detN / (juce::MathConstants<float>::twoPi * detHop)) * binHz);
+                const float depth = -maxRed * amount * juce::jlimit (0.0f, 1.0f, (pv - 0.3f) / 0.5f + 0.25f);
+                Notch* slot = nullptr;
+                for (auto& nt : notches)
+                    if (nt.active && std::abs (std::log2 (nt.freq / f)) < 1.0f / 24.0f) { slot = &nt; break; }
+                if (slot == nullptr)
+                    for (auto& nt : notches) if (! nt.active) { slot = &nt; break; }
+                if (slot == nullptr)   // tous occupés : on remplace le moins profond
+                {
+                    for (auto& nt : notches) if (slot == nullptr || nt.gainDb > slot->gainDb) slot = &nt;
+                    if (slot->gainDb < depth * 0.5f) continue;
+                }
+                if (! slot->active) { *slot = Notch(); slot->active = true; slot->freq = f; for (auto& b : slot->bq) b.reset(); }
+                else slot->freq = 0.8f * slot->freq + 0.2f * f;
+                slot->q = juce::jlimit (8.0f, 40.0f, 18.0f + 10.0f * sens);
+                slot->targetDb = juce::jmin (slot->targetDb, amount <= 0.0f ? 0.0f : depth);
+                slot->lastSeen = frameCounter;
+            }
+            for (int i = 0; i < maxNotches; ++i)
+            {
+                notchView[(size_t) i].freq.store (notches[(size_t) i].active ? notches[(size_t) i].freq : 0.0f, std::memory_order_relaxed);
+                notchView[(size_t) i].db.store (notches[(size_t) i].gainDb, std::memory_order_relaxed);
+            }
+        }
+
+        static float princarg (float x) noexcept
+        {
+            constexpr float tp = juce::MathConstants<float>::twoPi;
+            return x - tp * std::floor ((x + juce::MathConstants<float>::pi) / tp);
+        }
+
+        void processFrame (int nCh)
+        {
+            const int K = N / 2;
+            const float amount = v (pAmount) * 0.01f, sens = v (pSens) * 0.01f, maxRed = v (pMax);
+            const float stabThresh = 0.92f - 0.30f * sens;       // 0.92 .. 0.62
+            const float promThresh = 18.0f - 12.0f * sens;       // 18 .. 6 dB
+            const float levelFloor = -75.0f + 15.0f * (1.0f - sens);
+            const double frameRate = sampleRate / hop;
+            const float aAtt = (float) (1.0 - std::exp (-1.0 / (v (pReact) * 0.001 * frameRate)));
+            const float aRel = (float) (1.0 - std::exp (-1.0 / (v (pRec) * 0.001 * frameRate)));
+            const double binHz = sampleRate / N;
+            const float loHz = lastMode == 0 ? juce::jmax (v (pLo), v (pXover)) : v (pLo);
+            const int kLo = juce::jmax (1, (int) (loHz / binHz));
+            const int kHi = juce::jmin (K - 1, (int) (v (pHi) / binHz) + 1);
+            const bool listen = vb (pListen) && lastMode == 2;   // en hybride, l'écoute passe par les notches
+            const float norm = 4.0f / (float) N;
+
+            // 1) analyse de chaque canal
+            std::fill (red.begin(), red.end(), 0.0f);
+            for (int c = 0; c < nCh; ++c)
+            {
+                auto& ch = chans[(size_t) c];
+                for (int i = 0; i < N; ++i) ch.spec[(size_t) i] = ch.inFrame[(size_t) i] * window[(size_t) i];
+                std::fill (ch.spec.begin() + N, ch.spec.end(), 0.0f);
+                fft->performRealOnlyForwardTransform (ch.spec.data(), true);
+
+                for (int k = 1; k < K; ++k)
+                {
+                    const float re = ch.spec[(size_t) (2 * k)], im = ch.spec[(size_t) (2 * k + 1)];
+                    const float mag = std::sqrt (re * re + im * im);
+                    const float ph = std::atan2 (im, re);
+                    const float expected = juce::MathConstants<float>::twoPi * (float) k * (float) hop / (float) N;
+                    const float dphi = princarg (ph - ch.prevPhase[(size_t) k] - expected);
+                    const float ddphi = princarg (dphi - ch.prevDphi[(size_t) k]);
+                    ch.prevPhase[(size_t) k] = ph;
+                    ch.prevDphi[(size_t) k] = dphi;
+                    ch.stab[(size_t) k] = 0.7f * ch.stab[(size_t) k] + 0.3f * (1.0f - std::abs (ddphi) / juce::MathConstants<float>::pi);
+                    ch.magDb[(size_t) k] = 20.0f * std::log10 (mag * norm + 1.0e-9f);
+                }
+
+                for (int k = kLo; k <= kHi; ++k)
+                {
+                    double sum = 0; int cnt = 0;
+                    for (int j = k - 5; j <= k + 5; ++j)
+                        if (j >= 1 && j < K && std::abs (j - k) > 1) { sum += ch.magDb[(size_t) j]; ++cnt; }
+                    const float prom = ch.magDb[(size_t) k] - (cnt ? (float) (sum / cnt) : ch.magDb[(size_t) k]);
+                    if (ch.magDb[(size_t) k] < levelFloor) continue;
+                    const float s = juce::jlimit (0.0f, 1.0f, (ch.stab[(size_t) k] - stabThresh) / juce::jmax (0.02f, 1.0f - stabThresh));
+                    const float p = juce::jlimit (0.0f, 1.0f, (prom - promThresh) / 6.0f);
+                    red[(size_t) k] = juce::jmax (red[(size_t) k], s * p);
+                }
+            }
+
+            // 2) persistance temporelle + étalement sur les cases voisines
+            for (int k = 1; k < K; ++k)
+            {
+                float target = (k >= kLo && k <= kHi) ? red[(size_t) k] : 0.0f;
+                auto& pv = pers[(size_t) k];
+                pv += (target > pv ? aAtt : aRel) * (target - pv);
+            }
+            for (int k = 1; k < K; ++k)
+            {
+                float r = pers[(size_t) k];
+                r = juce::jmax (r, 0.6f * pers[(size_t) (k - 1)]);
+                if (k + 1 < K) r = juce::jmax (r, 0.6f * pers[(size_t) (k + 1)]);
+                const float redDb = maxRed * amount * r;
+                const float gn = dbToGain (-redDb);
+                gains[(size_t) k] = listen ? 1.0f - gn : gn;
+                reductionView[(size_t) k].store (redDb, std::memory_order_relaxed);
+            }
+            gains[0] = listen ? 0.0f : 1.0f;
+            gains[(size_t) K] = listen ? 0.0f : 1.0f;
+            viewBins.store (K + 1);
+
+            // 3) synthèse
+            for (int c = 0; c < nCh; ++c)
+            {
+                auto& ch = chans[(size_t) c];
+                for (int k = 0; k <= K; ++k)
+                {
+                    ch.spec[(size_t) (2 * k)]     *= gains[(size_t) k];
+                    ch.spec[(size_t) (2 * k + 1)] *= gains[(size_t) k];
+                }
+                fft->performRealOnlyInverseTransform (ch.spec.data());
+
+                std::memmove (ch.outAcc.data(), ch.outAcc.data() + hop, sizeof (float) * (size_t) (N - hop));
+                std::fill (ch.outAcc.begin() + (N - hop), ch.outAcc.end(), 0.0f);
+                for (int i = 0; i < N; ++i)
+                    ch.outAcc[(size_t) i] += ch.spec[(size_t) i] * window[(size_t) i] * 0.5f; // Hann² hop N/4 -> somme = 2
+
+                std::memmove (ch.inFrame.data(), ch.inFrame.data() + hop, sizeof (float) * (size_t) (N - hop));
+            }
+        }
+
+        struct Chan
+        {
+            std::vector<float> inFrame, outAcc, spec, prevPhase, prevDphi, stab, magDb;
+        };
+
+        std::array<Chan, 2> chans;
+        std::unique_ptr<juce::dsp::FFT> fft;
+        std::vector<float> window, pers, gains, red;
+        int N = 256, hop = 64, order = 8, pos = 0;
+        std::atomic<float> *pAmount, *pSens, *pMax, *pReact, *pRec, *pLo, *pHi, *pListen, *pMode, *pXover;
+        std::unique_ptr<juce::dsp::FFT> detFft;
+        std::vector<float> detWin, detRing, detSpec, detPrevPhase, detPrevDphi, detStab, detMag, detPers;
+        int detN = 4096, detHop = 1024, detPos = 0, detCount = 0, frameCounter = 0, lastMode = -1;
+        std::array<Notch, maxNotches> notches;
+    };
+}

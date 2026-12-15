@@ -1,0 +1,1009 @@
+/*  Suite de tests BAL : DSP de la banque, timecode LTC/MTC, routing des racks, snapshots,
+    sauvegarde de session, OSC / MIDI learn, automation et cues, sandbox (crash et blocage).
+    L'exécutable sert aussi de process sandbox pour ses propres tests. */
+
+#include "DspTests.h"
+#include "Core/Session.h"
+#include "Sandbox/SandboxRunner.h"
+#include "Sandbox/SandboxWorker.h"
+#include "Core/ClockBridge.h"
+
+
+using namespace baltest;
+
+namespace
+{
+    void pump (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); }
+
+    template <typename Pred>
+    bool waitFor (Pred&& p, int timeoutMs)
+    {
+        const auto end = juce::Time::getMillisecondCounter() + (juce::uint32) timeoutMs;
+        while (juce::Time::getMillisecondCounter() < end)
+        {
+            if (p()) return true;
+            pump (20);
+        }
+        return p();
+    }
+
+    /** Fait passer un sinus dans un rack comme le ferait le callback du périphérique. */
+    float rackToneGainDb (bal::Rack& rack, double freq, float amp = 0.25f, double seconds = 0.5)
+    {
+        const int bs = rack.getBlockSize();
+        juce::AudioBuffer<float> in (2, bs), out (2, bs);
+        const int total = (int) (SR * seconds);
+        double sum = 0; int cnt = 0;
+        for (int pos = 0; pos < total; pos += bs)
+        {
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < bs; ++i)
+                    in.setSample (c, i, amp * (float) std::sin (2.0 * juce::MathConstants<double>::pi * freq * (pos + i) / SR));
+            out.clear();
+            rack.process (in.getArrayOfReadPointers(), 2, out.getArrayOfWritePointers(), 2, bs);
+            if (pos > total / 2)
+                for (int i = 0; i < bs; ++i) { sum += (double) out.getSample (0, i) * out.getSample (0, i); ++cnt; }
+        }
+        return bal::gainToDb ((float) std::sqrt (sum / juce::jmax (1, cnt))) - bal::gainToDb (amp / std::sqrt (2.0f));
+    }
+
+    //==========================================================================
+    void timecodeTests()
+    {
+        std::cout << "\n== Timecode ==\n";
+        for (double fps : { 24.0, 25.0, 30.0 })
+        {
+            bal::LtcEncoder enc;
+            bal::TimecodeFrame start { 10, 59, 58, 0, fps, false };
+            enc.setFrame (start);
+            bal::LtcDecoder dec;
+            std::vector<float> buf (512);
+            bal::TimecodeFrame last; int decoded = 0;
+            for (int b = 0; b < (int) (SR * 3 / 512); ++b)
+            {
+                enc.generate (buf.data(), 512, SR, 0.4f);
+                if (dec.process (buf.data(), 512, SR)) { last = dec.lastFrame; ++decoded; }
+            }
+            const bool ok = decoded > (int) (fps * 2.5) && last.hours == 11 && last.minutes == 0 && last.seconds == 0 && std::abs (last.fps - fps) < 0.01;
+            check (ok, "LTC " + juce::String (fps, 0) + " i/s : " + juce::String (decoded) + BAL_TR (" trames décodées, dernière ") + last.toString()
+                       + " @" + juce::String (last.fps, 2) + " (passage 10:59:59 -> 11:00:00)");
+        }
+
+        // LTC avec bruit et niveau faible
+        {
+            bal::LtcEncoder enc; enc.setFrame ({ 1, 2, 3, 4, 25.0, false });
+            bal::LtcDecoder dec; juce::Random r (9);
+            std::vector<float> buf (480); int decoded = 0;
+            for (int b = 0; b < 200; ++b)
+            {
+                enc.generate (buf.data(), 480, SR, 0.1f);
+                for (auto& s : buf) s += 0.01f * (r.nextFloat() * 2 - 1);
+                if (dec.process (buf.data(), 480, SR)) ++decoded;
+            }
+            check (decoded > 40, BAL_TR ("LTC à -20 dBFS avec bruit : ") + juce::String (decoded) + BAL_TR (" trames décodées"));
+        }
+
+        // MTC quarter frames
+        {
+            bal::TimecodeManager tc;
+            tc.setSource (bal::TimecodeManager::Source::mtc);
+            auto sendTc = [&] (int h, int m, int s, int f)
+            {
+                const int rateCode = 1; // 25 i/s
+                const int pieces[8] = { f & 15, f >> 4, s & 15, s >> 4, m & 15, m >> 4, h & 15, ((h >> 4) & 1) | (rateCode << 1) };
+                for (int p = 0; p < 8; ++p) tc.injectMidi (juce::MidiMessage::quarterFrame (p, pieces[p]));
+            };
+            sendTc (1, 2, 3, 4);
+            sendTc (1, 2, 3, 6);
+            const double expected = 3600 + 120 + 3 + 6 / 25.0 + 2 / 25.0;
+            const double got = tc.getPositionSeconds();
+            check (std::abs (got - expected) < 0.05 && tc.isRunning(), "MTC quarter-frame 01:02:03:06 -> " + juce::String (got, 3) + " s (attendu " + juce::String (expected, 3) + ")");
+            tc.injectMidi (juce::MidiMessage::fullFrame (0, 10, 0, 0, juce::MidiMessage::fps25));
+            check (std::abs (tc.getPositionSeconds() - 600.0) < 0.01 && ! tc.isRunning(), BAL_TR ("MTC full-frame = locate à 00:10:00:00"));
+        }
+
+        // TimecodeManager LTC via le tap audio
+        {
+            bal::TimecodeManager tc;
+            tc.ltcEngineId.store (7); tc.ltcChannel.store (1);
+            tc.setSource (bal::TimecodeManager::Source::ltc);
+            bal::LtcEncoder enc; enc.setFrame ({ 0, 1, 0, 0, 25.0, false });
+            std::vector<float> ltc (256), silence (256, 0.0f);
+            for (int b = 0; b < 200; ++b)
+            {
+                enc.generate (ltc.data(), 256, SR, 0.4f);
+                const float* ins[2] = { silence.data(), ltc.data() };
+                tc.audioInputReceived (7, ins, 2, 256, SR);
+            }
+            const double expected = 60.0 + 200.0 * 256 / SR;
+            check (tc.isRunning() && std::abs (tc.getPositionSeconds() - expected) < 0.1,
+                   BAL_TR ("Chase LTC sur l'entrée 2 : ") + tc.getDisplayString() + " (" + juce::String (tc.getPositionSeconds(), 2) + " s, attendu ~" + juce::String (expected, 2) + ")");
+        }
+    }
+
+    //==========================================================================
+    void sessionTests (bal::PluginManager& pm)
+    {
+        std::cout << "\n== Racks, slots, routing ==\n";
+        bal::Session session (pm);
+        session.newSession();
+        auto* engine = session.getEngines().front();
+        check (session.getAllRacksOrdered().empty(), BAL_TR ("Nouvelle session : aucun rack par défaut"));
+        auto rack = session.addRack (engine->getId(), "Rack 1", 2);
+        check (rack->mute.load(), BAL_TR ("Nouveau rack créé muté (anti-larsen)"));
+        rack->mute.store (false);
+        rack->prepare (SR, BS);
+        rack->inputMap[0].store (0); rack->inputMap[1].store (1);
+        rack->outputMap[0].store (0); rack->outputMap[1].store (1);
+        juce::ignoreUnused (engine);
+
+        check (std::abs (rackToneGainDb (*rack, 1000)) < 0.05f, "Rack vide : transparent");
+
+        juce::String err;
+        auto eq = session.insertPlugin (rack->getId(), -1, bal::InternalPlugins::makeDescription ("BAL EQ8"), false, err);
+        check (eq != nullptr && err.isEmpty(), "Insertion BAL EQ8 dans le rack");
+        auto* eqProc = dynamic_cast<bal::EQ8*> (&dynamic_cast<bal::InProcessRunner*> (eq->getRunner())->getProcessor());
+        for (int b = 1; b <= 8; ++b) setP (*eqProc, "b" + juce::String (b) + "on", 0);
+        setP (*eqProc, "b3on", 1); setP (*eqProc, "b3type", 0); setP (*eqProc, "b3freq", 1000); setP (*eqProc, "b3gain", 6); setP (*eqProc, "b3q", 1);
+        check (std::abs (rackToneGainDb (*rack, 1000) - 6.0f) < 0.3f, BAL_TR ("EQ +6 dB dans la chaîne"));
+
+        eq->outGainDb.store (-6.0f);
+        check (std::abs (rackToneGainDb (*rack, 1000)) < 0.3f, "Gain de sortie du slot -6 dB");
+        eq->inGainDb.store (3.0f);
+        check (std::abs (rackToneGainDb (*rack, 1000) - 3.0f) < 0.3f, BAL_TR ("Gain d'entrée du slot +3 dB"));
+        eq->inGainDb.store (0.0f); eq->outGainDb.store (0.0f);
+
+        eq->bypass.store (true);
+        check (std::abs (rackToneGainDb (*rack, 1000)) < 0.05f, "Bypass du slot");
+        eq->bypass.store (false);
+
+        eq->mix.store (0.5f);
+        const float halfMix = rackToneGainDb (*rack, 1000);
+        check (halfMix > 1.5f && halfMix < 5.5f, "Mix 50 % : " + juce::String (halfMix, 2) + " dB");
+        eq->mix.store (1.0f);
+
+        eq->mute.store (true);
+        check (rackToneGainDb (*rack, 1000) < -90.0f, "Mute du slot");
+        eq->mute.store (false);
+
+        // Solo / isolement : un second slot (+6 dB comp-like via CrashTest gain) puis solo sur EQ
+        auto gainSlot = session.insertPlugin (rack->getId(), -1, bal::InternalPlugins::makeDescription ("BAL CrashTest"), false, err);
+        check (std::abs (rackToneGainDb (*rack, 1000) - 12.0f) < 0.3f, BAL_TR ("Deux slots en série : +12 dB"));
+        eq->solo.store (true);
+        check (std::abs (rackToneGainDb (*rack, 1000) - 6.0f) < 0.3f, BAL_TR ("Solo (isolement) d'un slot : les autres sont bypassés"));
+        eq->solo.store (false);
+
+        // Routing : sortie du plugin seulement sur le canal gauche
+        {
+            std::vector<bal::PluginSlot::Routing> rt (1);
+            rt[0].inMap[0] = 0; rt[0].inMap[1] = 1;
+            rt[0].outMask[0] = 1u; rt[0].outMask[1] = 0u; // R non routé -> reste sec
+            gainSlot->setCustomRouting (rt);
+            juce::AudioBuffer<float> in (2, BS), out (2, BS);
+            for (int k = 0; k < 40; ++k)
+            {
+                for (int i = 0; i < BS; ++i) { in.setSample (0, i, 0.1f); in.setSample (1, i, 0.1f); }
+                out.clear();
+                rack->process (in.getArrayOfReadPointers(), 2, out.getArrayOfWritePointers(), 2, BS);
+            }
+            const float l = out.getSample (0, BS - 1), r = out.getSample (1, BS - 1);
+            // signal continu : la cloche 1 kHz de l'EQ ne fait rien, seul le slot +6 dB agit, et seulement sur L
+            check (std::abs (bal::gainToDb (l / 0.1f) - 6.0f) < 0.5f && std::abs (bal::gainToDb (r / 0.1f)) < 0.5f,
+                   BAL_TR ("Routing personnalisé : L traité (+") + juce::String (bal::gainToDb (l / 0.1f), 1) + BAL_TR (" dB), R sec après le slot (+") + juce::String (bal::gainToDb (r / 0.1f), 1) + " dB)");
+            gainSlot->routingMode = bal::PluginSlot::RoutingMode::automatic;
+            gainSlot->computeAutoRouting (2);
+        }
+
+        // Dual mono forcé
+        {
+            bal::PluginSlot dm;
+            dm.channelMode = bal::PluginSlot::ChannelMode::dualMono;
+            dm.load (pm, bal::InternalPlugins::makeDescription ("BAL Comp"), false, 2, SR, BS, err);
+            check (dm.isDualMono() && dm.getRunner (0)->getNumInputs() == 1, BAL_TR ("Dual mono : 2 instances mono dans un rack stéréo"));
+            dm.setParameterValue (0, 0.25f);
+            check (std::abs (dm.getRunner (1)->getParameterValue (0) - 0.25f) < 1.0e-4f, BAL_TR ("Dual mono : paramètres liés"));
+        }
+
+        // Rack mono : un plugin stéréo reçoit le canal mono sur ses deux entrées
+        {
+            auto monoRack = session.addRack (session.getEngines().front()->getId(), "Mono", 1);
+            monoRack->mute.store (false);
+            monoRack->prepare (SR, BS);
+            monoRack->inputMap[0].store (0); monoRack->outputMap[0].store (0);
+            auto s = session.insertPlugin (monoRack->getId(), -1, bal::InternalPlugins::makeDescription ("BAL CrashTest"), false, err);
+            check (s != nullptr && std::abs (rackToneGainDb (*monoRack, 500) - 6.0f) < 0.3f, "Rack mono + plugin : gestion mono automatique");
+            session.removeRack (monoRack->getId());
+        }
+
+        // Sorties multiples : un rack mono vers les sorties 1 et 2
+        {
+            auto mr = session.addRack (session.getEngines().front()->getId(), "Mono multi", 1);
+            mr->mute.store (false);
+            mr->prepare (SR, BS);
+            mr->inputMap[0].store (0);
+            mr->setOutputMask (0, 0b11);
+            juce::AudioBuffer<float> in (2, BS), out (2, BS);
+            for (int i = 0; i < BS; ++i) { in.setSample (0, i, 0.5f); in.setSample (1, i, 0.0f); }
+            out.clear();
+            for (int k = 0; k < 4; ++k) { out.clear(); mr->process (in.getArrayOfReadPointers(), 2, out.getArrayOfWritePointers(), 2, BS); }
+            auto v = mr->toValueTree (false);
+            juce::StringArray errs;
+            auto mr2 = bal::Rack::fromValueTree (v, pm, SR, BS, errs);
+            check (std::abs (out.getSample (0, BS - 1) - 0.5f) < 1.0e-4f && std::abs (out.getSample (1, BS - 1) - 0.5f) < 1.0e-4f
+                   && mr2->getOutputMask (0) == 0b11,
+                   BAL_TR ("Rack mono vers deux sorties à la fois (sauvegardé)"));
+            session.removeRack (mr->getId());
+        }
+
+        // Traitement parallèle + compensation de latence
+        {
+            auto pr = session.addRack (session.getEngines().front()->getId(), "Parallele", 2);
+            pr->mute.store (false);
+            pr->prepare (SR, BS);
+            pr->inputMap[0].store (0); pr->inputMap[1].store (1);
+            pr->outputMap[0].store (0); pr->outputMap[1].store (1);
+            auto a = session.insertPlugin (pr->getId(), -1, bal::InternalPlugins::makeDescription ("BAL CrashTest"), false, err);
+            auto b = session.insertPlugin (pr->getId(), -1, bal::InternalPlugins::makeDescription ("BAL CrashTest"), false, err);
+            float best = 0.5f, bestErr = 1.0e9f;                                   // valeur normalisée de 0 dB
+            for (int k = 0; k <= 2000; ++k)
+            {
+                a->setParameterValue (0, (float) k / 2000.0f);
+                const float e = std::abs (a->getParameterText (0).getFloatValue());
+                if (e < bestErr) { bestErr = e; best = (float) k / 2000.0f; }
+            }
+            a->setParameterValue (0, best); b->setParameterValue (0, best);       // 0 dB chacun
+            a->lane.store (1); b->lane.store (2);
+            check (std::abs (rackToneGainDb (*pr, 750) - 6.02f) < 0.1f, BAL_TR ("Deux branches parallèles A + B : sommées (+6 dB)"));
+            a->setParameterValue (3, 0.5f);                                        // branche A : 32 éch. de latence
+            rackToneGainDb (*pr, 750, 0.25f, 0.1);                                 // le plugin annonce sa latence
+            const float off = rackToneGainDb (*pr, 750);
+            check (off < -30.0f, BAL_TR ("Sans compensation : branche retardée de 32 éch. -> annulation à 750 Hz (") + juce::String (off, 1) + " dB)");
+            pr->delayCompensation.store (true);
+            rackToneGainDb (*pr, 750, 0.25f, 0.1);
+            const float on = rackToneGainDb (*pr, 750);
+            check (std::abs (on - 6.02f) < 0.1f && pr->getTotalLatencySamples() == 32,
+                   BAL_TR ("Compensation de latence : branches réalignées (") + juce::String (on, 2) + " dB, latence chaîne " + juce::String (pr->getTotalLatencySamples()) + BAL_TR (" éch.)"));
+            // dry/wet compensé : mix 50 % d'un plugin à 32 éch. de latence -> pas de filtrage en peigne
+            a->lane.store (0); b->lane.store (0); b->bypass.store (true);
+            a->mix.store (0.5f);
+            rackToneGainDb (*pr, 750, 0.25f, 0.2);
+            const float mixOn = rackToneGainDb (*pr, 750);
+            check (std::abs (mixOn) < 0.1f, BAL_TR ("Dry/wet compensé : pas d'annulation (") + juce::String (mixOn, 2) + " dB)");
+            session.removeRack (pr->getId());
+        }
+
+        //======================================================================
+        std::cout << "\n== Snapshots ==\n";
+        setP (*eqProc, "b3gain", 6);
+        session.storeSnapshot ("Couplet");
+        setP (*eqProc, "b3gain", -10);
+        eq->bypass.store (true);
+        session.storeSnapshot ("Refrain");
+        session.recallSnapshot (0);
+        check (! eq->bypass.load() && std::abs (eqProc->param ("b3gain") - 6.0f) < 0.05f, BAL_TR ("Rappel snapshot 1 : bypass + état du plugin"));
+        session.recallSnapshot (1);
+        check (eq->bypass.load() && std::abs (eqProc->param ("b3gain") + 10.0f) < 0.05f, "Rappel snapshot 2");
+        eq->bypass.store (false);
+
+        //======================================================================
+        std::cout << "\n== OSC / MIDI ==\n";
+        {
+            juce::OSCMessage m ("/bal/rack/1/slot/1/bypass", 1.0f);
+            session.control->handleOsc (m);
+            check (eq->bypass.load(), "OSC /bal/rack/1/slot/1/bypass 1");
+            session.control->handleOsc (juce::OSCMessage ("/bal/rack/1/slot/1/bypass", 0));
+            session.control->handleOsc (juce::OSCMessage ("/bal/rack/1/slot/2/outgain", -12.0f));
+            check (std::abs (gainSlot->outGainDb.load() + 12.0f) < 0.01f, "OSC gain de sortie en dB");
+            gainSlot->outGainDb.store (0);
+            session.control->handleOsc (juce::OSCMessage ("/bal/snapshot/recall", juce::String ("Couplet")));
+            check (session.currentSnapshot == 0, "OSC rappel de snapshot par nom");
+            session.control->handleOsc (juce::OSCMessage ("/bal/snapshot/next"));
+            check (session.currentSnapshot == 1, "OSC snapshot suivant");
+            eq->bypass.store (false);
+
+            // MIDI learn sur le paramètre 'B3 Gain' de l'EQ
+            int gainIndex = -1;
+            for (int i = 0; i < eq->getNumParameters(); ++i) if (eq->getParameterName (i) == "B3 Gain") gainIndex = i;
+            bal::ControlTarget t; t.type = bal::ControlTarget::Type::slotParam; t.slotId = eq->getId(); t.param = gainIndex;
+            session.control->startLearn (t);
+            session.control->handleMidi (juce::MidiMessage::controllerEvent (3, 21, 10));
+            check (session.control->midiMappings.size() == 1 && ! session.control->isLearning(), "MIDI learn : CC21 canal 3 appris");
+            session.control->handleMidi (juce::MidiMessage::controllerEvent (3, 21, 127));
+            check (std::abs (eqProc->param ("b3gain") - 24.0f) < 0.05f, "CC21 = 127 -> B3 Gain = +24 dB");
+            session.control->handleMidi (juce::MidiMessage::controllerEvent (3, 21, 0));
+            check (std::abs (eqProc->param ("b3gain") + 24.0f) < 0.05f, "CC21 = 0 -> B3 Gain = -24 dB");
+
+            // note -> toggle bypass
+            bal::ControlTarget bt; bt.type = bal::ControlTarget::Type::slotBypass; bt.slotId = eq->getId();
+            session.control->startLearn (bt);
+            session.control->handleMidi (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100));
+            session.control->handleMidi (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100));
+            check (eq->bypass.load(), "Note learn en mode bascule : bypass ON");
+            session.control->handleMidi (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100));
+            check (! eq->bypass.load(), "Note learn en mode bascule : bypass OFF");
+
+            session.control->handleMidi (juce::MidiMessage::programChange (1, 0));
+            check (session.currentSnapshot == 0, "Program Change 1 -> snapshot 1");
+
+            // OSC learn sur une adresse personnalisée
+            bal::ControlTarget mt; mt.type = bal::ControlTarget::Type::slotMix; mt.slotId = eq->getId();
+            session.control->startLearn (mt);
+            session.control->handleOsc (juce::OSCMessage ("/console/fader/3", 0.2f));
+            session.control->handleOsc (juce::OSCMessage ("/console/fader/3", 0.7f));
+            check (std::abs (eq->mix.load() - 0.7f) < 0.01f, "OSC learn : /console/fader/3 -> Mix");
+            eq->mix.store (1.0f);
+        }
+
+        //======================================================================
+        std::cout << "\n== Automation et cues ==\n";
+        {
+            bal::ControlTarget t; t.type = bal::ControlTarget::Type::slotOutGain; t.slotId = gainSlot->getId();
+            {
+                const juce::ScopedLock sl (session.automation->lock);
+                bal::AutomationLane lane; lane.target = t;
+                lane.addPoint (10.0, bal::ControlTarget::gainDbToNorm (0.0f));
+                lane.addPoint (20.0, bal::ControlTarget::gainDbToNorm (-20.0f));
+                session.automation->lanes.push_back (lane);
+                bal::Cue c; c.time = 15.0; c.snapshotId = session.snapshots[1].id; c.name = "GO refrain";
+                session.automation->cues.push_back (c);
+            }
+            session.automation->tickAt (14.9, true);
+            check (std::abs (gainSlot->outGainDb.load() - (-9.8f)) < 0.2f, BAL_TR ("Automation interpolée à 14,9 s : ") + juce::String (gainSlot->outGainDb.load(), 2) + " dB");
+            session.currentSnapshot = 0;
+            session.automation->tickAt (15.1, true);
+            pump (50);
+            check (session.currentSnapshot == 1, BAL_TR ("Cue à 15 s : snapshot 'Refrain' déclenché"));
+            session.automation->tickAt (30.0, true); // saut : pas de déclenchement, valeur finale
+            check (std::abs (gainSlot->outGainDb.load() + 20.0f) < 0.05f, BAL_TR ("Automation après la fin : dernière valeur"));
+            const juce::ScopedLock sl (session.automation->lock);
+            session.automation->lanes.clear();
+            session.automation->cues.clear();
+            gainSlot->outGainDb.store (0);
+        }
+
+        //======================================================================
+        std::cout << "\n== Sauvegarde / chargement de session ==\n";
+        {
+            setP (*eqProc, "b3gain", 4.5f);
+            const auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("bal_test_session.bal");
+            check (session.saveToFile (f), BAL_TR ("Session sauvegardée (") + juce::String (f.getSize() / 1024) + " Ko)");
+
+            bal::Session s2 (pm);
+            juce::StringArray errors;
+            const bool ok = s2.loadFromFile (f, errors);
+            auto r2 = s2.getRackAtPosition (0);
+            bool good = ok && r2 != nullptr && r2->getNumSlots() == 2 && s2.snapshots.size() == 2 && s2.control->midiMappings.size() == 2;
+            if (good)
+            {
+                auto* p2 = dynamic_cast<bal::EQ8*> (&dynamic_cast<bal::InProcessRunner*> (r2->getSlot (0)->getRunner())->getProcessor());
+                good = p2 != nullptr && std::abs (p2->param ("b3gain") - 4.5f) < 0.05f && r2->getSlot (0)->getId() == eq->getId();
+            }
+            check (good, BAL_TR ("Session rechargée : racks, slots, états, snapshots, mappings") + (errors.isEmpty() ? juce::String() : " (" + errors.joinIntoString ("; ") + ")"));
+            f.deleteFile();
+        }
+    }
+
+    //==========================================================================
+    void sandboxTests (bal::PluginManager& pm)
+    {
+        std::cout << BAL_TR ("\n== Sandbox (process séparé) ==\n");
+        bal::SandboxRunner::budgetFraction.store (5.0f); // la machine de test n'est pas temps réel : marge large
+
+        juce::String err;
+        auto runner = pm.createRunner (bal::InternalPlugins::makeDescription ("BAL CrashTest"), true, 2, SR, BS, err);
+        check (runner != nullptr && runner->isSandboxed(), BAL_TR ("Plugin chargé en sandbox") + (err.isNotEmpty() ? " : " + err : juce::String()));
+        if (runner == nullptr) return;
+        auto* sb = dynamic_cast<bal::SandboxRunner*> (runner.get());
+
+        juce::AudioBuffer<float> buf (2, BS);
+        juce::MidiBuffer midi;
+        auto runBlocks = [&] (int count, float& lastGainDb, int& okBlocks)
+        {
+            okBlocks = 0;
+            for (int k = 0; k < count; ++k)
+            {
+                for (int c = 0; c < 2; ++c) for (int i = 0; i < BS; ++i) buf.setSample (c, i, 0.1f);
+                if (runner->process (buf.getArrayOfWritePointers(), 2, BS, midi)) ++okBlocks;
+                lastGainDb = bal::gainToDb (buf.getSample (0, BS - 1) / 0.1f);
+            }
+        };
+
+        float g = 0; int ok = 0;
+        runBlocks (50, g, ok);
+        check (ok == 50 && std::abs (g - 6.0f) < 0.05f, BAL_TR ("Audio via mémoire partagée : 50/50 blocs, gain ") + juce::String (g, 2) + " dB");
+
+        // paramètres et état
+        int gainIdx = 0, crashIdx = 1, hangIdx = 2;
+        check (runner->getNumParameters() == 4 && runner->getParameterName (0) == "Gain", BAL_TR ("Liste des paramètres reçue (") + juce::String (runner->getNumParameters()) + ")");
+        runner->setParameterValue (gainIdx, (12.0f + 24.0f) / 48.0f);
+        runBlocks (5, g, ok);
+        check (std::abs (g - 12.0f) < 0.05f, BAL_TR ("Paramètre piloté depuis l'hôte : ") + juce::String (g, 2) + " dB");
+        auto state = runner->getState();
+        check (state.getSize() > 0, BAL_TR ("État récupéré depuis la sandbox (") + juce::String ((int) state.getSize()) + " octets)");
+
+        // --- crash brutal du plugin
+        runner->setParameterValue (crashIdx, 1.0f);
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        int dry = 0, bad = 0, processed = 0;
+        for (int k = 0; k < 60; ++k)
+        {
+            for (int c = 0; c < 2; ++c) for (int i = 0; i < BS; ++i) buf.setSample (c, i, 0.1f);
+            const bool done = runner->process (buf.getArrayOfWritePointers(), 2, BS, midi);
+            const float out = buf.getSample (0, BS - 1);
+            if (! done && std::abs (out - 0.1f) < 1.0e-6f) ++dry;
+            else if (done && std::abs (bal::gainToDb (out / 0.1f) - 12.0f) < 0.05f) ++processed;
+            else ++bad;
+            pump (5);
+        }
+        check (dry >= 1 && bad == 0, "Crash du plugin : aucune coupure, " + juce::String (dry) + BAL_TR (" blocs passés en sec (strap), ")
+                                     + juce::String (processed) + BAL_TR (" blocs traités après relance, ") + juce::String (bad) + " bloc corrompu");
+        // l'état sauvegardé contient crash=1 : on le remet à 0 avant la relance
+        {
+            bal::CrashTestPlugin tmp; tmp.setStateInformation (state.getData(), (int) state.getSize());
+            juce::MemoryBlock clean; tmp.getStateInformation (clean);
+            runner->setState (clean);
+        }
+        const bool restarted = waitFor ([&] { return runner->getStatus() == bal::RunnerStatus::ok; }, 15000);
+        runBlocks (10, g, ok);
+
+        check (restarted && runner->getCrashCount() == 1 && ok == 10 && std::abs (g - 12.0f) < 0.05f,
+               "Relance automatique en " + juce::String ((juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0, 2)
+               + BAL_TR (" s, état restauré (gain ") + juce::String (g, 2) + " dB)");
+
+        // --- blocage (boucle infinie) du plugin
+        runner->setParameterValue (hangIdx, 1.0f);
+        dry = 0;
+        double worstMs = 0;
+        bal::SandboxRunner::budgetFraction.store (0.5f);
+        for (int k = 0; k < 400; ++k)
+        {
+            const auto s = juce::Time::getMillisecondCounterHiRes();
+            if (! runner->process (buf.getArrayOfWritePointers(), 2, BS, midi)) ++dry;
+            worstMs = juce::jmax (worstMs, juce::Time::getMillisecondCounterHiRes() - s);
+            if (k % 10 == 0) pump (5);
+        }
+        check (dry >= 395 && worstMs < 2.0 * 1000.0 * BS / SR, BAL_TR ("Plugin bloqué : jamais d'attente > durée d'un bloc (pire ") + juce::String (worstMs, 2)
+               + " ms pour un bloc de " + juce::String (1000.0 * BS / SR, 2) + " ms), signal sec");
+        {
+            bal::CrashTestPlugin tmp; tmp.setStateInformation (state.getData(), (int) state.getSize());
+            juce::MemoryBlock clean; tmp.getStateInformation (clean);
+            runner->setState (clean);
+        }
+        bal::SandboxRunner::budgetFraction.store (5.0f);
+        const bool recovered = waitFor ([&] { return runner->getStatus() == bal::RunnerStatus::ok && runner->getCrashCount() >= 2; }, 20000);
+        runBlocks (10, g, ok);
+        check (recovered && ok == 10, BAL_TR ("Blocage détecté, process tué et relancé (") + sb->getStatusText() + ")");
+
+        runner.reset();
+        check (true, BAL_TR ("Arrêt propre de la sandbox"));
+    }
+}
+
+//==============================================================================
+
+/** Pont d'horloge : deux périphériques simulés qui dérivent l'un par rapport à l'autre. */
+static void bridgeTests()
+{
+    std::cout << BAL_TR ("\n— Synchronisation de périphériques (pont d'horloge)\n");
+    struct Case { double srcNom, drift, dstNom; int srcBlock, dstBlock; const char* label; };
+    const Case cases[] = {
+        { 48000.0,  250e-6, 48000.0, 256, 128, "48k->48k, source +250 ppm, blocs 256/128" },
+        { 48000.0, -400e-6, 48000.0,  64, 480, "48k->48k, source -400 ppm, blocs 64/480" },
+        { 44100.0,  120e-6, 48000.0, 512, 256, "44,1k->48k, +120 ppm, blocs 512/256" },
+        { 96000.0,  -80e-6, 48000.0, 128,  64, "96k->48k, -80 ppm, blocs 128/64" },
+    };
+    for (auto& cs : cases)
+    {
+        bal::ClockBridge br (1, 2, 2, cs.srcNom, cs.dstNom, cs.srcBlock, cs.dstBlock);
+        const double srcReal = cs.srcNom * (1.0 + cs.drift);
+        juce::AudioBuffer<float> sb (2, cs.srcBlock);
+        double ts = 0.0, td = 0.0;
+        juce::int64 k = 0;
+        const double fSine = 1000.0;
+        std::vector<float> outSig;
+        const double total = 180.0;
+        int underAfterLock = -1;
+        while (td < total)
+        {
+            // petite gigue d'ordonnancement (±0,3 ms) comme sur un vrai système
+            const double jit = 0.0003 * std::sin (td * 7.31);
+            if (ts <= td + jit)
+            {
+                for (int i = 0; i < cs.srcBlock; ++i, ++k)
+                {
+                    const float v = 0.5f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * fSine * (double) k / cs.srcNom);
+                    sb.setSample (0, i, v); sb.setSample (1, i, -v);
+                }
+                br.write (sb.getArrayOfReadPointers(), 2, cs.srcBlock, ts + jit);
+                ts += cs.srcBlock / srcReal;
+            }
+            else
+            {
+                br.read (cs.dstBlock, td);
+                if (td > 10.0 && underAfterLock < 0) underAfterLock = br.underruns.load() + br.resyncs.load();
+                if (td > total - 2.0)
+                    for (int i = 0; i < cs.dstBlock; ++i) outSig.push_back (br.getOutput()[0][i]);
+                if (std::getenv ("BAL_TRACE") && std::fmod (td, 5.0) < cs.dstBlock / cs.dstNom)
+                    std::cout << "    t=" << td << " fill=" << br.fillSamples.load() << " corr=" << br.correctionPpm.load() << " u=" << br.underruns.load() << " r=" << br.resyncs.load() << " ua=" << br.lastUnderrunAvail.load() << "\n";
+                td += cs.dstBlock / cs.dstNom;
+            }
+        }
+        const int glitches = br.underruns.load() + br.resyncs.load() - juce::jmax (0, underAfterLock);
+        // qualité : ajustement d'un sinus par fenêtres de 20 ms (amplitude/phase libres) -> résidu
+        const double fd = fSine * srcReal / cs.srcNom;
+        const int W = (int) (cs.dstNom * 0.02);
+        double sig = 0, res = 0, amplSum = 0; int nw = 0;
+        for (size_t s0 = 0; s0 + (size_t) W <= outSig.size(); s0 += (size_t) W)
+        {
+            double ss = 0, sc = 0, cc = 0, ys = 0, yc = 0;
+            for (int j = 0; j < W; ++j)
+            {
+                const double ph = 2.0 * juce::MathConstants<double>::pi * fd * (double) j / cs.dstNom;
+                const double sn = std::sin (ph), cn = std::cos (ph), y = outSig[s0 + (size_t) j];
+                ss += sn * sn; sc += sn * cn; cc += cn * cn; ys += y * sn; yc += y * cn;
+            }
+            const double det = ss * cc - sc * sc;
+            const double A = (ys * cc - yc * sc) / det, B = (yc * ss - ys * sc) / det;
+            for (int j = 0; j < W; ++j)
+            {
+                const double ph = 2.0 * juce::MathConstants<double>::pi * fd * (double) j / cs.dstNom;
+                const double y = outSig[s0 + (size_t) j], e = y - (A * std::sin (ph) + B * std::cos (ph));
+                sig += y * y; res += e * e;
+            }
+            amplSum += std::sqrt (A * A + B * B); ++nw;
+        }
+        const double snr = 10.0 * std::log10 (sig / juce::jmax (1.0e-30, res));
+        const double ampl = amplSum / juce::jmax (1, nw);
+        check (glitches == 0 && snr > 65.0 && std::abs (ampl - 0.5) < 0.01,
+               juce::String (cs.label) + BAL_TR (" : 0 décrochage sur 3 min, SNR ") + juce::String (snr, 1) + " dB, correction "
+               + juce::String (br.correctionPpm.load(), 0) + " ppm, latence " + juce::String (1000.0 * br.getLatencySamples() / cs.dstNom, 1)
+               + " ms" + (glitches ? BAL_TR (" — DÉCROCHAGES : ") + juce::String (glitches) : juce::String()));
+    }
+}
+
+
+/** Multipiste : enregistrement de fichiers WAV nommés puis relecture vers les racks (balance virtuelle). */
+static void multitrackTests (bal::PluginManager& pm)
+{
+    std::cout << BAL_TR ("\n== Multipiste (balance virtuelle) ==\n");
+    bal::Session s (pm);
+    s.newSession();
+    auto& mt = *s.multitrack;
+    const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("bal_multitrack_test");
+    dir.deleteRecursively();
+    mt.folder = dir;
+    mt.takeName = "Balance";
+    mt.setNumTracks (4);
+    const char* names[] = { "Grosse caisse", "Caisse claire", "Basse DI", "Voix lead" };
+    for (int i = 0; i < 4; ++i) { mt.tracks[(size_t) i].name = juce::String::fromUTF8 (names[i]); mt.tracks[(size_t) i].input = i; mt.tracks[(size_t) i].armed = true; }
+    mt.tracks[2].armed = false;   // piste non armée : pas de fichier
+    const int eid = mt.engineId;
+
+    juce::String err;
+    check (mt.startRecordingWith (SR, 4, err), BAL_TR ("Enregistrement démarré ") + err);
+    const int bs = 256, total = (int) (SR * 2.0);
+    juce::AudioBuffer<float> in (4, bs), vin (64, bs), out (2, bs);
+    std::vector<float*> vptr; for (int c = 0; c < 64; ++c) vptr.push_back (vin.getWritePointer (c));
+    const double freqs[] = { 100.0, 220.0, 330.0, 440.0 };
+    for (int pos = 0; pos < total; pos += bs)
+    {
+        for (int c = 0; c < 4; ++c)
+            for (int i = 0; i < bs; ++i)
+                in.setSample (c, i, 0.25f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * freqs[c] * (pos + i) / SR));
+        mt.processInputs (eid, in.getArrayOfReadPointers(), 4, vptr.data(), 64, out.getArrayOfWritePointers(), 2, bs);
+        if ((pos / bs) % 64 == 0) juce::Thread::sleep (2);
+    }
+    mt.stop();
+    const auto take = mt.getLastRecordedTake();
+    auto files = bal::MultitrackRecorder::takeFiles (take);
+    check (files.size() == 3 && files[0].getFileName() == juce::String::fromUTF8 ("01 - Grosse caisse.wav")
+                              && files[2].getFileName() == "04 - Voix lead.wav",
+           BAL_TR ("3 fichiers WAV nommés (« ") + (files.size() > 0 ? files[0].getFileName() : juce::String()) + BAL_TR (" »…), piste non armée ignorée"));
+    check (bal::MultitrackRecorder::readTrackName (files[1]) == "Caisse claire",
+           BAL_TR ("Nom de piste inscrit dans le WAV (INFO/INAM) : ") + bal::MultitrackRecorder::readTrackName (files[1]));
+    {
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (files[0]));
+        check (r != nullptr && r->lengthInSamples == total && r->bitsPerSample == 24 && r->numChannels == 1,
+               BAL_TR ("WAV mono 24 bits, ") + juce::String (r ? r->lengthInSamples : 0) + BAL_TR (" éch. (attendu ") + juce::String (total) + ")");
+        check (mt.droppedBlocks.load() == 0, BAL_TR ("Aucun bloc perdu à l'écriture disque"));
+    }
+
+    // relecture vers les sorties de la carte (balance virtuelle vers la console) + boucle + marqueurs
+    mt.tracks[1].output = 1;
+    check (mt.startPlayback (take, err), BAL_TR ("Lecture de la prise ") + err);
+    in.clear();
+    {
+        double maxErr = 0; int checked = 0; bool touchedInputs = false;
+        for (int pos = 0; pos < (int) SR; pos += bs)
+        {
+            if ((pos / bs) % 16 == 0) juce::Thread::sleep (3);
+            out.clear();
+            touchedInputs |= mt.processInputs (eid, in.getArrayOfReadPointers(), 4, vptr.data(), 64, out.getArrayOfWritePointers(), 2, bs);
+            if (pos > 8192)
+                for (int i = 0; i < bs; ++i)
+                {
+                    const double ref = 0.25 * std::sin (2.0 * juce::MathConstants<double>::pi * 220.0 * (pos + i) / SR);
+                    maxErr = std::max (maxErr, std::abs (out.getSample (1, i) - ref));
+                    ++checked;
+                }
+        }
+        check (! touchedInputs && checked > 0 && maxErr < 1.0e-4,
+               BAL_TR ("Lecture : piste 2 renvoyée sur la sortie 2 de la carte, entrées des racks intactes (erreur max ") + juce::String (maxErr, 6) + ")");
+    }
+    // boucle 0,5 s -> 1,0 s : après la fin de boucle on repart à 0,5 s, sans trou
+    mt.setLoop (0.5, 1.0, true);
+    for (int k = 0; k < 100 && ! mt.isLoopEnabled(); ++k) juce::Thread::sleep (5);
+    {
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);   // tête de boucle chargée en RAM
+        mt.locate (0.9);
+        double maxErr = 0;
+        for (int blk = 0; blk < 60; ++blk)
+        {
+            out.clear();
+            const double before = mt.getPositionSeconds();
+            mt.processInputs (eid, in.getArrayOfReadPointers(), 4, vptr.data(), 64, out.getArrayOfWritePointers(), 2, bs);
+            if (blk == 0) continue;
+            for (int i = 0; i < bs; ++i)
+            {
+                double t = before + i / SR;
+                if (t >= 1.0) t = 0.5 + (t - 1.0);
+                const double ref = 0.25 * std::sin (2.0 * juce::MathConstants<double>::pi * 220.0 * t);
+                maxErr = std::max (maxErr, std::abs (out.getSample (1, i) - ref));
+            }
+        }
+        check (maxErr < 1.0e-3 && mt.getPositionSeconds() >= 0.5 && mt.getPositionSeconds() < 1.0,
+               BAL_TR ("Boucle 0,5 s › 1,0 s : retour en début de boucle sans trou (erreur max ") + juce::String (maxErr, 5) + ")");
+    }
+    mt.setLoop (0.5, 1.0, false);
+    // marqueurs sauvegardés avec la prise
+    mt.addMarker (1.25, "Refrain");
+    mt.addMarker (0.25, "Intro");
+    // locate
+    mt.locate (1.5);
+    mt.processInputs (eid, in.getArrayOfReadPointers(), 4, vptr.data(), 64, out.getArrayOfWritePointers(), 2, bs);
+    check (std::abs (mt.getPositionSeconds() - (1.5 + bs / SR)) < 0.001, BAL_TR ("Déplacement dans la prise (locate)"));
+    mt.stop();
+    mt.loadMarkers (take);
+    check (mt.markers.size() == 2 && mt.markers[0].name == "Intro" && std::abs (mt.markers[1].time - 1.25) < 1.0e-6,
+           BAL_TR ("Marqueurs enregistrés dans le dossier de la prise (") + juce::String ((int) mt.markers.size()) + ")");
+    check (! mt.getOverview().empty() || take.getChildFile ("BAL - apercu.bin").existsAsFile(), BAL_TR ("Aperçu de la prise (forme d'onde globale) enregistré"));
+
+    // relecture vers les sorties de la carte
+    mt.tracks[0].output = 1;
+    mt.tracks[1].output = 5;
+    mt.startPlayback (take, err);
+    double e2 = 0;
+    for (int pos = 0; pos < 24000; pos += bs)
+    {
+        out.clear();
+        mt.processInputs (eid, in.getArrayOfReadPointers(), 4, vptr.data(), 64, out.getArrayOfWritePointers(), 2, bs);
+        if (pos > 8192) for (int i = 0; i < bs; ++i)
+            e2 = std::max (e2, (double) std::abs (out.getSample (1, i) - 0.25f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 100.0 * (pos + i) / SR)));
+    }
+    check (e2 < 1.0e-4, BAL_TR ("Relecture directe vers la sortie 2 (entrées des racks inchangées)"));
+    mt.stop();
+
+    // sauvegarde
+    auto v = s.toValueTree();
+    bal::Session s2 (pm);
+    juce::StringArray errs;
+    s2.loadFromValueTree (v, errs);
+    check (s2.multitrack->getNumTracks() == 4 && s2.multitrack->tracks[3].name == "Voix lead" && s2.multitrack->tracks[1].output == 5,
+           BAL_TR ("Configuration multipiste sauvegardée dans la session"));
+    dir.deleteRecursively();
+}
+
+static juce::File writeTestWav (const juce::String& name, double sr, double seconds, double freq, int channels)
+{
+    auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile (name);
+    f.deleteFile();
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+    std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (os.get(), sr, (unsigned) channels, 24, {}, 0));
+    if (w == nullptr) return {};
+    os.release();
+    const int n = (int) (sr * seconds);
+    juce::AudioBuffer<float> b (channels, n);
+    for (int c = 0; c < channels; ++c)
+        for (int i = 0; i < n; ++i) b.setSample (c, i, 0.5f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * freq * i / sr));
+    w->writeFromAudioSampleBuffer (b, 0, n);
+    return f;
+}
+
+static void playerTests (bal::PluginManager& pm)
+{
+    std::cout << "\n== Lecteur audio (cue list + pads) ==\n";
+    bal::Session s (pm);
+    s.newSession();
+    auto* engine = s.getEngines().front();
+    auto& pl = *s.player;
+    const auto f1 = writeTestWav ("bal_cue1.wav", 44100.0, 6.0, 1000.0, 2);
+    const auto f2 = writeTestWav ("bal_cue2.wav", 48000.0, 0.5, 500.0, 1);
+    auto c1 = pl.addCue (f1);
+    auto c2 = pl.addCue (f2);
+    c2->outputs = { 2 };   // cue mono sur la sortie 3
+    waitFor ([&] { return c1->media != nullptr && c2->media != nullptr; }, 5000);
+    check (c1->media != nullptr && std::abs (c1->media->durationSeconds() - 6.0) < 0.01, BAL_TR ("Cue chargé (6,00 s, 44,1 kHz)"));
+
+    constexpr int N = 512;
+    juce::AudioBuffer<float> out (4, N);
+    std::vector<float> rec;
+    auto render = [&] (int blocks)
+    {
+        for (int b = 0; b < blocks; ++b)
+        {
+            out.clear();
+            pl.renderOutput (engine->getId(), out.getArrayOfWritePointers(), 4, N, 48000.0);
+            for (int i = 0; i < N; ++i) rec.push_back (out.getSample (0, i));
+            if (b % 8 == 0) juce::Thread::sleep (1);
+        }
+    };
+
+    pl.go();
+    check (pl.isPlaying (c1->id) && pl.standby == 1, BAL_TR ("GO : cue 1 lancé, cue 2 en standby"));
+    rec.clear();
+    render ((int) (48000 * 5.0 / N));
+    // pas de trou : vérifie l'amplitude sur toute la durée, au-delà des 3 s chargées en RAM
+    int silentBlocks = 0;
+    for (size_t i = 2048; i + 480 < rec.size(); i += 480)
+    {
+        float pk = 0; for (size_t k = i; k < i + 480; ++k) pk = juce::jmax (pk, std::abs (rec[k]));
+        if (pk < 0.4f) ++silentBlocks;
+    }
+    // fréquence après rééchantillonnage 44,1 -> 48 kHz (passages par zéro)
+    int zc = 0;
+    const size_t zEnd = juce::jmin (rec.size(), (size_t) 48000 * 5);
+    for (size_t i = 48000 * 4; i < zEnd; ++i) if ((rec[i - 1] < 0) != (rec[i] < 0)) ++zc;
+    const double measured = zc / 2.0 / ((double) (zEnd - 48000 * 4) / 48000.0);
+    check (silentBlocks == 0, BAL_TR ("Lecture continue sur 5 s (flux disque après 3 s en RAM) : ") + juce::String (silentBlocks) + " trou(s)");
+    check (std::abs (measured - 1000.0) < 2.0, BAL_TR ("Rééchantillonnage 44,1 -> 48 kHz : ") + juce::String (measured, 1) + " Hz (attendu 1000)");
+
+    pl.go();  // cue 2 mono -> sortie 3
+    render (4);
+    float pk3 = 0; for (int i = 0; i < N; ++i) pk3 = juce::jmax (pk3, std::abs (out.getSample (2, i)));
+    check (pk3 > 0.4f, BAL_TR ("Cue mono routé sur la sortie 3"));
+
+    pl.stopAll (0.05);
+    render (20);
+    float pk = 0; for (int c = 0; c < 4; ++c) pk = juce::jmax (pk, out.getMagnitude (c, 0, N));
+    pump (100);
+    check (pk < 1.0e-6f && pl.getNumPlaying() == 0, "Stop tout avec fondu : silence");
+
+    // Pads
+    auto pad = pl.assignPad (0, f2);
+    pad->padMode = bal::AudioCue::PadMode::toggle;
+    waitFor ([&] { return pad->media != nullptr; }, 5000);
+    pl.triggerPad (0, true);
+    render (2);
+    const bool padOn = pl.isPlaying (pad->id);
+    pl.triggerPad (0, true);
+    render (10); pump (100);
+    check (padOn && ! pl.isPlaying (pad->id), "Pad en mode bascule : appui = lecture, nouvel appui = stop");
+    bal::ControlTarget pt; pt.type = bal::ControlTarget::Type::padTrigger; pt.index = 0;
+    s.control->startLearn (pt);
+    s.control->handleMidi (juce::MidiMessage::noteOn (10, 36, (juce::uint8) 100));
+    s.control->handleMidi (juce::MidiMessage::noteOn (10, 36, (juce::uint8) 100));
+    render (2);
+    check (pl.isPlaying (pad->id), BAL_TR ("Pad 1 appris sur la note 36 (pad de contrôleur MIDI)"));
+    pl.stopAll (0.01); render (4); pump (100);
+
+    // Enchaînement automatique
+    pl.setStandby (0);
+    c1->follow = bal::AudioCue::Follow::autoContinue;
+    pl.go();
+    check (pl.isPlaying (c1->id) && pl.isPlaying (c2->id), "Auto-continue : les cues 1 et 2 partent ensemble");
+    pl.stopAll (0.01); render (4); pump (100);
+    c1->follow = bal::AudioCue::Follow::autoFollow;
+    auto c3 = pl.addCue (f2);
+    waitFor ([&] { return c3->media != nullptr; }, 5000);
+    pl.moveCue (2, 0);   // c3 (0,5 s) en tête, suivi de c1
+    c3->follow = bal::AudioCue::Follow::autoFollow;
+    pl.setStandby (0);
+    pl.go();
+    for (int k = 0; k < 40 && ! pl.isPlaying (c1->id); ++k) { render (8); pump (20); }
+    check (pl.isPlaying (c1->id), BAL_TR ("Auto-follow : le cue suivant démarre à la fin du précédent"));
+    pl.stopAll (0.01); render (4); pump (100);
+
+    // OSC
+    pl.setStandby (0);
+    s.control->handleOsc (juce::OSCMessage ("/bal/cue/go"));
+    check (pl.isPlaying (c3->id), "OSC /bal/cue/go");
+    s.control->handleOsc (juce::OSCMessage ("/bal/cue/stop"));
+    render (60); pump (100);
+    check (pl.getNumPlaying() == 0, "OSC /bal/cue/stop");
+
+    // Points d'entrée / sortie : fichier « rampe » (valeur = position dans le temps)
+    {
+        auto rf = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("bal_ramp.wav");
+        rf.deleteFile();
+        {
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (rf.createOutputStream().release());
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (os.get(), 48000.0, 1, 32, {}, 0));
+            os.release();
+            juce::AudioBuffer<float> b (1, 48000 * 10);
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, 0.09f * (float) i / 48000.0f); // 0,09 par seconde
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+        }
+        auto rc = pl.addCue (rf);
+        rc->inPoint = 6.0; rc->outPoint = 7.0;
+        pl.reload (*rc);
+        rc->media.reset();
+        waitFor ([&] { return rc->media != nullptr; }, 5000);
+        pl.playCue (rc->id);
+        std::vector<float> got;
+        for (int b = 0; b < 200 && pl.isPlaying (rc->id); ++b)
+        {
+            out.clear();
+            pl.renderOutput (engine->getId(), out.getArrayOfWritePointers(), 4, N, 48000.0);
+            for (int i = 0; i < N; ++i) got.push_back (out.getSample (0, i));
+            juce::Thread::sleep (1);
+            pump (1);
+        }
+        const float first = got.size() > 200 ? got[200] : 0.0f;          // après le micro-fondu d'entrée
+        float last = 0; for (auto v : got) if (std::abs (v) > 1.0e-6f) last = v;
+        check (std::abs (first - 0.54f) < 0.01f && std::abs (last - 0.63f) < 0.01f && std::abs (rc->playDuration() - 1.0) < 1.0e-3,
+               BAL_TR ("Points d'entrée / sortie : lecture de 6,00 s à 7,00 s (") + juce::String (first / 0.09f, 2) + " s -> " + juce::String (last / 0.09f, 2) + " s)");
+        pl.removeCue (rc->id);
+    }
+
+    // sauvegarde
+    const auto sf = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("bal_player.bal");
+    s.saveToFile (sf);
+    bal::Session s2 (pm);
+    juce::StringArray errs;
+    s2.loadFromFile (sf, errs);
+    check (s2.player->cues.size() == 3 && s2.player->pads[0] != nullptr && s2.player->cues[2]->outputs[0] == 2,
+           BAL_TR ("Cue list et pads sauvegardés / rechargés"));
+    {
+        auto cr = s.addRack (engine->getId(), "CPU", 2);
+        check (cr->cpuLoad.load() >= 0.0f, BAL_TR ("Mesure de charge par chaîne disponible"));
+    }
+}
+
+//==============================================================================
+static void makeDemoSession (const juce::File& f)
+{
+    bal::PluginManager pm;
+    bal::Session s (pm);
+    s.newSession();
+    auto engineId = s.getEngines().front()->getId();
+    auto voice = s.addRack (engineId, "Voix lead", 2);
+    voice->setNumChannels (1, pm);
+    juce::String err;
+    for (auto n : { "BAL Gate", "BAL EQ8", "BAL Comp", "BAL DeEsser", "BAL AntiLarsen" })
+        s.insertPlugin (voice->getId(), -1, bal::InternalPlugins::makeDescription (n), false, err);
+    auto bus = s.addRack (engineId, BAL_TR ("Bus façade"), 2);
+    for (auto n : { "BAL DynEQ4", "BAL MultiComp", "BAL BusComp", "BAL Exciter", "BAL DeFeed" })
+        s.insertPlugin (bus->getId(), -1, bal::InternalPlugins::makeDescription (n), false, err);
+    auto retour = s.addRack (engineId, BAL_TR ("Retours scène"), 2);
+    s.insertPlugin (retour->getId(), -1, bal::InternalPlugins::makeDescription ("BAL EQ8"), false, err);
+    s.insertPlugin (retour->getId(), -1, bal::InternalPlugins::makeDescription ("BAL AntiLarsen"), false, err);
+    voice->getSlot (2)->outGainDb.store (2.5f);
+    voice->getSlot (1)->mix.store (0.85f);
+    bus->getSlot (3)->bypass.store (true);
+    {
+        auto& mt = *s.multitrack;
+        mt.setNumTracks (16);
+        const char* names[] = { "Grosse caisse", "Caisse claire dessus", "Caisse claire dessous", "Charley", "Tom 1", "Tom 2", "Tom basse",
+                                "OH gauche", "OH droite", "Basse DI", "Basse micro", "Guitare 1", "Guitare 2", "Clavier G", "Clavier D", "Voix lead" };
+        for (int i = 0; i < 16; ++i) mt.tracks[(size_t) i].name = juce::String::fromUTF8 (names[i]);
+        mt.takeName = "Balance groupe";
+    }
+    for (auto& r : s.getAllRacksOrdered()) r->mute.store (false);
+    s.storeSnapshot ("Balance");
+    s.storeSnapshot ("Couplet 1");
+    s.storeSnapshot ("Refrain");
+    s.storeSnapshot ("Final");
+    s.currentSnapshot = 1;
+    bal::ControlTarget t; t.type = bal::ControlTarget::Type::slotBypass; t.slotId = voice->getSlot (2)->getId();
+    s.control->startLearn (t); s.control->handleMidi (juce::MidiMessage::controllerEvent (1, 64, 127));
+    bal::ControlTarget g; g.type = bal::ControlTarget::Type::slotOutGain; g.slotId = voice->getSlot (2)->getId();
+    s.control->startLearn (g); s.control->handleMidi (juce::MidiMessage::controllerEvent (1, 7, 100));
+    bal::ControlTarget nx; nx.type = bal::ControlTarget::Type::snapshotNext;
+    s.control->startLearn (nx); s.control->handleOsc (juce::OSCMessage ("/qlab/go"));
+    {
+        const juce::ScopedLock sl (s.automation->lock);
+        bal::AutomationLane l; l.target = g;
+        for (auto [tt, vv] : { std::pair<double, float> { 5, 0.83f }, { 20, 0.86f }, { 32, 0.7f }, { 45, 0.9f }, { 70, 0.83f } }) l.addPoint (tt, vv);
+        s.automation->lanes.push_back (l);
+        bal::AutomationLane l2; l2.target.type = bal::ControlTarget::Type::slotMix; l2.target.slotId = bus->getSlot (2)->getId();
+        for (auto [tt, vv] : { std::pair<double, float> { 0, 0.4f }, { 30, 0.4f }, { 38, 1.0f }, { 80, 0.6f } }) l2.addPoint (tt, vv);
+        s.automation->lanes.push_back (l2);
+        for (auto [tt, idx, nm] : { std::tuple<double, int, juce::String> { 12.0, 1, BAL_TR ("Entrée chanteur") }, { 34.0, 2, "Refrain" }, { 78.0, 3, "Final" } })
+        { bal::Cue c; c.time = tt; c.snapshotId = s.snapshots[(size_t) idx].id; c.name = nm; s.automation->cues.push_back (c); }
+    }
+    // lecteur audio : cue list + pads avec les sons de démonstration
+    const auto audio = f.getParentDirectory().getChildFile ("Audio");
+    auto& pl = *s.player;
+    auto top = pl.addCue (audio.getChildFile ("Top depart.wav"));      top->name = BAL_TR ("Top départ régie");
+    auto music = pl.addCue (audio.getChildFile ("Musique entree.wav")); music->name = BAL_TR ("Musique d'entrée"); music->fadeOut = 3.0;
+    top->follow = bal::AudioCue::Follow::autoFollow;
+    auto amb = pl.addCue (audio.getChildFile ("Ambiance salle.wav"));  amb->name = "Ambiance salle (boucle)"; amb->loop = true; amb->fadeIn = 2.0; amb->fadeOut = 4.0;
+    amb->outputs = { 2, 3 };
+    auto gong = pl.addCue (audio.getChildFile ("Gong.wav"));            gong->name = "Gong fin d'acte"; gong->snapshotId = s.snapshots[3].id;
+    pl.setStandby (1);
+    struct P { int i; const char* file; const char* name; bal::AudioCue::PadMode mode; };
+    for (auto& p : { P { 0, "Applaudissements.wav", "Applaudissements", bal::AudioCue::PadMode::retrigger },
+                     P { 1, "Sonnerie.wav", "Sonnerie", bal::AudioCue::PadMode::toggle },
+                     P { 2, "Gong.wav", "Gong", bal::AudioCue::PadMode::oneShot },
+                     P { 3, "Top depart.wav", "Bip", bal::AudioCue::PadMode::retrigger },
+                     P { 4, "Ambiance salle.wav", "Ambiance", bal::AudioCue::PadMode::toggle } })
+    {
+        auto c = pl.assignPad (p.i, audio.getChildFile (p.file));
+        c->name = BAL_TR (p.name);
+        c->padMode = p.mode;
+        if (p.i == 4) c->loop = true;
+    }
+    bal::ControlTarget goT; goT.type = bal::ControlTarget::Type::cueGo;
+    s.control->startLearn (goT); s.control->handleMidi (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100));
+    bal::ControlTarget padT; padT.type = bal::ControlTarget::Type::padTrigger; padT.index = 0;
+    s.control->startLearn (padT); s.control->handleMidi (juce::MidiMessage::noteOn (10, 36, (juce::uint8) 100));
+    waitFor ([&] { for (auto& c : pl.cues) if (! c->media) return false; return true; }, 5000);
+
+    s.timecode.locate (24.0);
+    s.saveToFile (f);
+    std::cout << BAL_TR ("Session de démo : ") << f.getFullPathName() << "\n";
+}
+
+static void snapEditors (const juce::File& dir)
+{
+    dir.createDirectory();
+    for (auto& n : bal::InternalPlugins::getNames())
+    {
+        if (n == "BAL CrashTest") continue;
+        auto p = bal::InternalPlugins::create (n);
+        prep (*p);
+        // un peu de signal pour animer meters / spectres
+        juce::Random r (1);
+        run (*p, (int) SR, [&] (int i, int) {
+            return 0.2f * (r.nextFloat() * 2 - 1) + 0.3f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 2500.0 * i / SR) * juce::jmin (1.0f, i / 12000.0f);
+        });
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+        for (int k = 0; k < 3; ++k) { ed->repaint(); pump (40); }
+        auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+        juce::PNGImageFormat png;
+        juce::FileOutputStream out (dir.getChildFile (n.replace (" ", "_") + ".png"));
+        out.setPosition (0); out.truncate();
+        png.writeImageToStream (img, out);
+        std::cout << "  " << n << " " << ed->getWidth() << "x" << ed->getHeight() << "\n";
+    }
+}
+
+int main (int argc, char* argv[])
+{
+    juce::String cmd;
+    for (int i = 1; i < argc; ++i) cmd << argv[i] << " ";
+
+    juce::ScopedJuceInitialiser_GUI init;
+
+    if (bal::startSandboxWorkerIfNeeded (cmd))
+    {
+        juce::MessageManager::getInstance()->runDispatchLoop();
+        return 0;
+    }
+
+    if (argc >= 3 && juce::String (argv[1]) == "--make-demo") { makeDemoSession (juce::File (argv[2])); return 0; }
+    if (argc >= 3 && juce::String (argv[1]) == "--snap-editors") { snapEditors (juce::File (argv[2])); return 0; }
+
+    std::cout << BAL_TR ("BAL — tests (") << BAL_VERSION_STRING << ")\n";
+    if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "sandbox")
+    { bal::PluginManager pm; sandboxTests (pm); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
+    if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "multitrack")
+    { bal::PluginManager pm; multitrackTests (pm); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
+    if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "bridge")
+    { bridgeTests(); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
+    bridgeTests();
+    runDspTests();
+    timecodeTests();
+    {
+        bal::PluginManager pm;
+        sessionTests (pm);
+        playerTests (pm);
+        multitrackTests (pm);
+        sandboxTests (pm);
+    }
+    std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n");
+    return failures == 0 ? 0 : 1;
+}

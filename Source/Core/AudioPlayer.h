@@ -1,0 +1,198 @@
+#pragma once
+
+#include "AudioEngine.h"
+
+namespace bal
+{
+    class Session;
+
+    /** Fichier audio chargé : les 3 premières secondes en RAM (départ instantané),
+        la suite lue en flux par un lecteur tamponné (aucune lecture disque dans le thread audio). */
+    class CueMedia
+    {
+    public:
+        /** Charge le fichier ; les 3 s qui suivent `headStartSeconds` (point d'entrée) sont gardées en RAM. */
+        static std::shared_ptr<CueMedia> load (juce::AudioFormatManager& fm, std::shared_ptr<juce::TimeSliceThread> thread,
+                                               const juce::File& f, double headStartSeconds, juce::String& error);
+
+        /** Thread audio, non bloquant : remplit `numSamples` à partir de `start` (zéros au-delà de la fin). */
+        void read (float* const* dest, int numChannels, juce::int64 start, int numSamples);
+        /** Demande au tampon de se positionner sur la fin de la tête (appelé avant chaque départ). */
+        void prime();
+
+        juce::File file;
+        double sampleRate = 48000.0;
+        int numChannels = 2;
+        juce::int64 length = 0;
+        double durationSeconds() const { return length / juce::jmax (1.0, sampleRate); }
+
+        juce::int64 headStart = 0;
+
+    private:
+        juce::AudioBuffer<float> head;
+        juce::int64 headLength = 0;
+        // le thread de lecture reste vivant tant qu'un média l'utilise (déclaré AVANT stream :
+        // le flux est détruit en premier, puis la référence au thread est rendue)
+        std::shared_ptr<juce::TimeSliceThread> threadRef;
+        std::unique_ptr<juce::BufferingAudioReader> stream;
+        juce::AudioBuffer<float> tmp;
+    };
+
+    /** Un cue audio (liste ou pad). */
+    struct AudioCue
+    {
+        enum class Follow { none = 0, autoContinue, autoFollow };
+        enum class PadMode { toggle = 0, oneShot, retrigger };
+
+        int id = nextObjectId();
+        juce::String name;
+        juce::File file;
+        int engineId = 0;
+        juce::Array<int> outputs { 0, 1 };      // sortie physique (index) pour chaque canal du fichier
+        std::atomic<float> gainDb { 0.0f };
+        double fadeIn = 0.0, fadeOut = 0.0;
+        double inPoint = 0.0, outPoint = 0.0;      // secondes ; outPoint = 0 : fin du fichier
+        bool loop = false;
+
+        /** Bornes de lecture en échantillons du fichier. */
+        juce::int64 inSample() const  { return media ? juce::jlimit ((juce::int64) 0, juce::jmax ((juce::int64) 0, media->length - 1), (juce::int64) (inPoint * media->sampleRate)) : 0; }
+        juce::int64 outSample() const
+        {
+            if (! media) return 0;
+            const auto o = outPoint > 0.0 ? (juce::int64) (outPoint * media->sampleRate) : media->length;
+            return juce::jlimit (inSample() + 1, media->length, o);
+        }
+        double playDuration() const   { return media ? (double) (outSample() - inSample()) / media->sampleRate : 0.0; }
+        Follow follow = Follow::none;
+        PadMode padMode = PadMode::toggle;
+        int padIndex = -1;                       // >= 0 : pad
+        int snapshotId = 0;                      // snapshot rappelé au GO (0 = aucun)
+        juce::Colour colour { 0xff4fc3f7 };
+        juce::String notes;
+        /** Touche clavier qui déclenche ce cue / pad (description JUCE, vide = aucune). */
+        juce::String hotkey;
+
+        /** Traitement simple par cue (comme Point Vidéo) : EQ 3 bandes + passe-haut, compresseur. */
+        struct Processing
+        {
+            bool eqOn = false;
+            float hpfHz = 20.0f;                     // 20 Hz = coupé
+            float lowDb = 0.0f, midDb = 0.0f, highDb = 0.0f;
+            float midHz = 1000.0f;
+            bool compOn = false;
+            float threshDb = -18.0f, ratio = 3.0f, attackMs = 10.0f, releaseMs = 150.0f, makeupDb = 0.0f;
+        } fx;
+
+        std::shared_ptr<CueMedia> media;         // fichier chargé
+        juce::String loadError;
+
+        juce::String outputsToString() const;
+        void outputsFromString (const juce::String& s);
+        juce::ValueTree toValueTree() const;
+        static std::shared_ptr<AudioCue> fromValueTree (const juce::ValueTree& v);
+    };
+
+    /** Source audio supplémentaire mixée par un moteur après ses racks. */
+    struct AudioOutputSource
+    {
+        virtual ~AudioOutputSource() = default;
+        virtual void renderOutput (int engineId, float* const* out, int numOut, int numSamples, double sampleRate) = 0;
+    };
+
+    //==========================================================================
+    /** Lecteur type QLab : cue list avec GO / standby / enchaînements, et 16 pads. */
+    class AudioPlayer : public AudioOutputSource,
+                        public juce::ChangeBroadcaster,
+                        private juce::Timer
+    {
+    public:
+        static constexpr int numPads = 16;
+        static constexpr int maxVoices = 64;
+
+        explicit AudioPlayer (Session& s);
+        ~AudioPlayer() override;
+
+        // Liste
+        std::vector<std::shared_ptr<AudioCue>> cues;
+        int standby = 0;
+        std::array<std::shared_ptr<AudioCue>, numPads> pads;
+
+        std::shared_ptr<AudioCue> addCue (const juce::File& f, int insertIndex = -1);
+        std::shared_ptr<AudioCue> assignPad (int padIndex, const juce::File& f);
+        void removeCue (int cueId);
+        void moveCue (int from, int to);
+        std::shared_ptr<AudioCue> findCue (int cueId) const;
+        void reload (AudioCue& c);
+
+        // Transport
+        void go();                                    // lance le cue en standby et avance
+        void playCue (int cueId);
+        void stopCue (int cueId, bool withFade = true);
+        void stopAll (double fadeSeconds = 1.0);       // panique
+        void triggerPad (int padIndex, bool pressed);
+        void setStandby (int index);
+
+        bool isPlaying (int cueId) const;
+        double getPositionSeconds (int cueId) const;
+        float getLevel (int cueId) const;
+        int getNumPlaying() const;
+
+        /** Charge CPU du lecteur par moteur (0..1). */
+        float getCpuLoad (int engineId) const;
+
+        void renderOutput (int engineId, float* const* out, int numOut, int numSamples, double sampleRate) override;
+
+        juce::ValueTree toValueTree() const;
+        void fromValueTree (const juce::ValueTree& v);
+        void clear();
+
+        juce::AudioFormatManager& getFormats() { return formats; }
+        void collectGarbage() { voices.collect(); }
+
+    private:
+        struct Voice
+        {
+            std::shared_ptr<CueMedia> media;
+            std::shared_ptr<AudioCue> cue;
+            int engineId = 0;
+            juce::int64 srcPos = 0, startSample = 0, endSample = 0;
+            std::array<juce::LagrangeInterpolator, maxRackChannels> interp;
+            juce::AudioBuffer<float> in, out;
+            float env = 0.0f, envStep = 0.0f;
+            bool fadingOut = false;
+            std::atomic<int> stopRequestSamples { -1 };  // >= 0 : demande d'arrêt avec fondu de n échantillons
+            std::atomic<bool> finished { false };
+            std::atomic<double> positionSeconds { 0.0 };
+            std::atomic<float> level { 0.0f };
+            bool restart = false;
+            std::array<int, maxRackChannels> outMap {};
+            int fadeInSamples = 0;
+            // traitement du cue (EQ + compresseur), état temps réel
+            struct Bq { double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0; double z1 = 0, z2 = 0; };
+            std::array<std::array<Bq, 4>, maxRackChannels> eq {};
+            double compEnv = 0.0, compGrDb = 0.0;
+            AudioCue::Processing fxState;
+            double fxRate = 0.0;
+            bool fxInit = false;
+        };
+        void processCueFx (Voice& v, int nch, int n, double sr);
+
+        void timerCallback() override;
+        void startVoice (const std::shared_ptr<AudioCue>& cue);
+        std::shared_ptr<Voice> findVoice (int cueId) const;
+        void renderVoice (Voice& v, float* const* out, int numOut, int n, double sr);
+        void loadAsync (std::shared_ptr<AudioCue> cue);
+
+        Session& session;
+        juce::AudioFormatManager formats;
+        std::shared_ptr<juce::TimeSliceThread> readThread;
+        juce::ThreadPool loader { 2 };
+
+        /** Voix en cours : lues sans verrou par chaque moteur audio (une voix = un moteur). */
+        RcuList<Voice> voices;
+
+        struct EngineLoad { int engineId = 0; std::atomic<float> load { 0.0f }; };
+        std::array<EngineLoad, 8> loads;
+        std::shared_ptr<int> aliveToken = std::make_shared<int> (0);
+    };
+}

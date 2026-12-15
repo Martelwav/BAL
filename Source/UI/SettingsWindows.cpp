@@ -1,0 +1,705 @@
+#include "SettingsWindows.h"
+#include "Shortcuts.h"
+#include "../Sandbox/SandboxRunner.h"
+#include "../BalBranding.h"
+
+namespace bal::ui
+{
+    namespace
+    {
+        std::unique_ptr<SettingsWindow>& instance()
+        {
+            static std::unique_ptr<SettingsWindow> w;
+            return w;
+        }
+
+        //======================================================================
+        class EnginesPage : public juce::Component
+        {
+        public:
+            explicit EnginesPage (Session& s) : session (s)
+            {
+                addBtn.onClick = [this]
+                {
+                    const auto name = "Moteur " + juce::String::charToString ((juce::juce_wchar) ('A' + (int) session.getEngines().size()));
+                    session.addEngine (name);
+                    rebuild();
+                };
+                removeBtn.onClick = [this]
+                {
+                    auto engines = session.getEngines();
+                    const int i = selector.getSelectedItemIndex();
+                    if (engines.size() > 1 && juce::isPositiveAndBelow (i, (int) engines.size()))
+                    {
+                        session.removeEngine (engines[(size_t) i]->getId());
+                        rebuild();
+                    }
+                };
+                selector.onChange = [this] { showEngine (selector.getSelectedItemIndex()); };
+                nameEdit.onReturnKey = nameEdit.onFocusLost = [this]
+                {
+                    auto engines = session.getEngines();
+                    const int i = selector.getSelectedItemIndex();
+                    if (juce::isPositiveAndBelow (i, (int) engines.size()) && nameEdit.getText().isNotEmpty())
+                    {
+                        engines[(size_t) i]->name = nameEdit.getText();
+                        session.markDirty();
+                        session.sendChangeMessage();
+                        selector.changeItemText (i + 1, nameEdit.getText());
+                    }
+                };
+                info.setText (BAL_TR ("Chaque moteur ouvre son propre périphérique audio (ASIO, CoreAudio, WASAPI, DirectSound, JACK, ALSA) ") +
+                              BAL_TR ("et fait tourner ses racks indépendamment. Attention : la plupart des pilotes ASIO n'acceptent ") +
+                              BAL_TR ("qu'un seul périphérique ouvert à la fois."), juce::dontSendNotification);
+                info.setColour (juce::Label::textColourId, col::dim);
+                for (auto* c : std::initializer_list<juce::Component*> { &selector, &nameEdit, &addBtn, &removeBtn, &info })
+                    addAndMakeVisible (c);
+                rebuild();
+            }
+
+            void rebuild()
+            {
+                selector.clear (juce::dontSendNotification);
+                int i = 1;
+                for (auto* e : session.getEngines()) selector.addItem (e->name, i++);
+                selector.setSelectedItemIndex (0, juce::dontSendNotification);
+                showEngine (0);
+            }
+
+            void showEngine (int index)
+            {
+                auto engines = session.getEngines();
+                deviceSelector.reset();
+                if (! juce::isPositiveAndBelow (index, (int) engines.size())) return;
+                nameEdit.setText (engines[(size_t) index]->name, juce::dontSendNotification);
+                deviceSelector = std::make_unique<juce::AudioDeviceSelectorComponent> (engines[(size_t) index]->getDeviceManager(),
+                                                                                        0, 64, 0, 64, false, false, false, false);
+                addAndMakeVisible (*deviceSelector);
+                resized();
+            }
+
+            void resized() override
+            {
+                auto r = getLocalBounds().reduced (10);
+                auto top = r.removeFromTop (28);
+                selector.setBounds (top.removeFromLeft (200));
+                top.removeFromLeft (8);
+                nameEdit.setBounds (top.removeFromLeft (200));
+                removeBtn.setBounds (top.removeFromRight (150));
+                top.removeFromRight (6);
+                addBtn.setBounds (top.removeFromRight (150));
+                r.removeFromTop (6);
+                info.setBounds (r.removeFromTop (40));
+                if (deviceSelector) deviceSelector->setBounds (r);
+            }
+
+        private:
+            Session& session;
+            juce::ComboBox selector;
+            juce::TextEditor nameEdit;
+            juce::TextButton addBtn { "+ Ajouter un moteur" }, removeBtn { "Supprimer ce moteur" };
+            juce::Label info;
+            std::unique_ptr<juce::AudioDeviceSelectorComponent> deviceSelector;
+        };
+
+        //======================================================================
+        class PluginsPage : public juce::Component
+        {
+        public:
+            explicit PluginsPage (Session& s)
+                : session (s),
+                  list (s.pluginManager.getFormatManager(), s.pluginManager.getKnownPlugins(),
+                        PluginManager::getSettingsDirectory().getChildFile ("scan-crash.txt"), nullptr, false)
+            {
+                sandboxDefault.setToggleState (session.pluginManager.sandboxThirdPartyByDefault, juce::dontSendNotification);
+                sandboxDefault.onClick = [this]
+                {
+                    session.pluginManager.sandboxThirdPartyByDefault = sandboxDefault.getToggleState();
+                    AppSettings::get().setValue ("sandboxDefault", sandboxDefault.getToggleState());
+                    AppSettings::get().saveIfNeeded();
+                };
+                info.setText (BAL_TR ("Le scan s'exécute en arrière-plan, dans un process séparé : un plugin qui plante pendant l'analyse est ") +
+                              BAL_TR ("simplement mis en liste noire. L'audio continue pendant le scan."), juce::dontSendNotification);
+                // scan en arrière-plan : la fenêtre reste utilisable (barre de progression, bouton Annuler)
+                list.setNumberOfThreadsForScanning (1);
+                scanBtn.onClick = [this] { askAndScan(); };
+                setButtonStyle (scanBtn, "primary");
+                addAndMakeVisible (scanBtn);
+                info.setColour (juce::Label::textColourId, col::dim);
+                addAndMakeVisible (sandboxDefault);
+                addAndMakeVisible (info);
+                addAndMakeVisible (list);
+            }
+            ~PluginsPage() override { session.pluginManager.saveKnownList(); }
+
+            void resized() override
+            {
+                auto r = getLocalBounds().reduced (10);
+                auto top = r.removeFromTop (30);
+                scanBtn.setBounds (top.removeFromRight (260).reduced (0, 1));
+                sandboxDefault.setBounds (top);
+                info.setBounds (r.removeFromTop (36));
+                list.setBounds (r);
+            }
+
+        private:
+            void askAndScan()
+            {
+                juce::Component::SafePointer<PluginsPage> safe (this);
+                juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, BAL_TR ("Scanner les plugins"),
+                    BAL_TR ("Le scan peut durer plusieurs minutes selon le nombre de plugins installés.\n\n")
+                    + BAL_TR ("Pendant le scan, une fenêtre de progression reste au premier plan et les fenêtres de BAL ")
+                    + BAL_TR ("ne répondent plus aux clics (l'audio, lui, continue normalement). Ne fermez pas BAL.\n\n")
+                    + BAL_TR ("À éviter en plein spectacle. Lancer le scan maintenant ?"),
+                    "Scanner", "Annuler", nullptr,
+                    juce::ModalCallbackFunction::create ([safe] (int r)
+                    {
+                        if (r == 0 || safe == nullptr) return;
+                        auto& fm = safe->session.pluginManager.getFormatManager();
+                        for (auto* f : fm.getFormats())
+                            if (f->canScanForPlugins()) { safe->list.scanFor (*f); break; }   // VST3 (puis AU via « Options… » sur Mac)
+                    }));
+            }
+
+            Session& session;
+            juce::TextButton scanBtn { BAL_TR ("Scanner les plugins…") };
+            juce::ToggleButton sandboxDefault { BAL_TR ("Charger les plugins tiers en sandbox par défaut (recommandé en live)") };
+            juce::Label info;
+            juce::PluginListComponent list;
+        };
+
+        //======================================================================
+        class ControlPage : public juce::Component
+        {
+        public:
+            explicit ControlPage (Session& s) : session (s)
+            {
+                auto& c = *session.control;
+                const auto enabled = c.getEnabledMidiInputs();
+                for (auto& d : juce::MidiInput::getAvailableDevices())
+                {
+                    auto* t = midiToggles.add (new juce::ToggleButton (d.name));
+                    t->setToggleState (enabled.contains (d.identifier), juce::dontSendNotification);
+                    t->getProperties().set ("id", d.identifier);
+                    t->onClick = [this] { applyMidi(); };
+                    addAndMakeVisible (t);
+                }
+                feedbackOut.addItem ("(aucune)", 1);
+                int i = 2;
+                for (auto& d : juce::MidiOutput::getAvailableDevices())
+                {
+                    feedbackOut.addItem (d.name, i);
+                    outIds.add (d.identifier);
+                    if (d.identifier == c.getMidiFeedbackOutput()) feedbackOut.setSelectedId (i, juce::dontSendNotification);
+                    ++i;
+                }
+                if (feedbackOut.getSelectedId() == 0) feedbackOut.setSelectedId (1, juce::dontSendNotification);
+                feedbackOut.onChange = [this]
+                {
+                    const int id = feedbackOut.getSelectedId();
+                    session.control->setMidiFeedbackOutput (id >= 2 ? outIds[id - 2] : juce::String());
+                    session.markDirty();
+                };
+                pcToggle.setToggleState (c.programChangeRecallsSnapshot, juce::dontSendNotification);
+                pcToggle.onClick = [this] { session.control->programChangeRecallsSnapshot = pcToggle.getToggleState(); session.markDirty(); };
+
+                oscPort.setText (juce::String (c.getOscReceivePort()), juce::dontSendNotification);
+                oscPort.setInputRestrictions (5, "0123456789");
+                oscPort.onReturnKey = oscPort.onFocusLost = [this]
+                {
+                    if (! session.control->setOscReceivePort (oscPort.getText().getIntValue()))
+                        status.setText ("Port OSC indisponible", juce::dontSendNotification);
+                    else status.setText (BAL_TR ("Écoute OSC sur le port ") + oscPort.getText(), juce::dontSendNotification);
+                    session.markDirty();
+                };
+                fbHost.setText (c.oscFeedbackHost, juce::dontSendNotification);
+                fbPort.setText (juce::String (c.oscFeedbackPort), juce::dontSendNotification);
+                fbEnable.setToggleState (c.oscFeedbackEnabled, juce::dontSendNotification);
+                auto applyFb = [this]
+                {
+                    session.control->setOscFeedback (fbHost.getText(), fbPort.getText().getIntValue(), fbEnable.getToggleState());
+                    session.markDirty();
+                };
+                fbHost.onReturnKey = fbHost.onFocusLost = applyFb;
+                fbPort.onReturnKey = fbPort.onFocusLost = applyFb;
+                fbEnable.onClick = applyFb;
+
+                help.setMultiLine (true);
+                help.setReadOnly (true);
+                help.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 12.0f, juce::Font::plain));
+                help.setText (
+                    BAL_TR ("Schéma OSC intégré (index à partir de 1) :\n") +
+                    "  /bal/snapshot/recall <n | \"nom\">     /bal/snapshot/next     /bal/snapshot/prev\n"
+                    "  /bal/rack/<r>/mute <0|1>   /bal/rack/<r>/ingain <dB>   /bal/rack/<r>/outgain <dB>\n"
+                    "  /bal/rack/<r>/slot/<s>/bypass|mute|solo <0|1>\n"
+                    "  /bal/rack/<r>/slot/<s>/ingain|outgain <dB>   /bal/rack/<r>/slot/<s>/mix <0..1>\n"
+                    "  /bal/rack/<r>/slot/<s>/param/<p> <0..1>\n"
+                    "  /bal/transport/play   /bal/transport/stop   /bal/transport/locate <\"hh:mm:ss:ff\" | secondes>\n\n" +
+                    BAL_TR ("Toute autre adresse peut être apprise : clic droit sur une commande > MIDI / OSC Learn.\n") +
+                    "MIDI : CC, notes (bascule pour les interrupteurs), pitch bend ; Program Change n = snapshot n.\n" +
+                    BAL_TR ("Le retour (feedback) renvoie l'état des commandes mappées vers la sortie MIDI / l'hôte OSC."));
+
+                for (auto* comp : std::initializer_list<juce::Component*> { &feedbackOut, &pcToggle, &oscPort, &fbHost, &fbPort, &fbEnable, &help, &status })
+                    addAndMakeVisible (comp);
+            }
+
+            void applyMidi()
+            {
+                juce::StringArray ids;
+                for (auto* t : midiToggles) if (t->getToggleState()) ids.add (t->getProperties()["id"].toString());
+                session.control->setMidiInputsEnabled (ids);
+                session.markDirty();
+            }
+
+            void paint (juce::Graphics& g) override
+            {
+                g.setColour (col::text);
+                g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+                g.drawText (BAL_TR ("Entrées MIDI de contrôle"), 10, 6, 300, 20, juce::Justification::left);
+                g.drawText (BAL_TR ("Retour MIDI (LED / faders motorisés)"), 360, 6, 300, 20, juce::Justification::left);
+                g.drawText ("OSC", 360, 96, 300, 20, juce::Justification::left);
+                g.setFont (12.0f);
+                g.setColour (col::dim);
+                g.drawText (BAL_TR ("Port de réception"), 360, 120, 120, 24, juce::Justification::left);
+                g.drawText ("Retour vers", 360, 150, 120, 24, juce::Justification::left);
+            }
+
+            void resized() override
+            {
+                int y = 30;
+                for (auto* t : midiToggles) { t->setBounds (10, y, 330, 22); y += 24; }
+                feedbackOut.setBounds (360, 30, 300, 24);
+                pcToggle.setBounds (360, 60, 400, 24);
+                oscPort.setBounds (490, 120, 80, 24);
+                fbHost.setBounds (490, 150, 140, 24);
+                fbPort.setBounds (636, 150, 70, 24);
+                fbEnable.setBounds (712, 150, 100, 24);
+                status.setBounds (360, 178, 400, 20);
+                help.setBounds (10, juce::jmax (y + 10, 210), getWidth() - 20, getHeight() - juce::jmax (y + 10, 210) - 10);
+            }
+
+        private:
+            Session& session;
+            juce::OwnedArray<juce::ToggleButton> midiToggles;
+            juce::ComboBox feedbackOut;
+            juce::StringArray outIds;
+            juce::ToggleButton pcToggle { "Program Change = rappel de snapshot" }, fbEnable { "Actif" };
+            juce::TextEditor oscPort, fbHost, fbPort, help;
+            juce::Label status;
+        };
+
+        //======================================================================
+        class TimecodePage : public juce::Component
+        {
+        public:
+            explicit TimecodePage (Session& s) : session (s)
+            {
+                auto& tc = session.timecode;
+                source.addItemList ({ "Horloge interne", BAL_TR ("LTC (entrée audio)"), "MTC (MIDI)" }, 1);
+                source.setSelectedItemIndex ((int) tc.getSource(), juce::dontSendNotification);
+                source.onChange = [this] { session.timecode.setSource ((TimecodeManager::Source) source.getSelectedItemIndex()); session.markDirty(); };
+
+                int i = 1;
+                for (auto* e : session.getEngines())
+                {
+                    engine.addItem (e->name, i);
+                    engineIds.add (e->getId());
+                    if (e->getId() == tc.ltcEngineId.load()) engine.setSelectedId (i, juce::dontSendNotification);
+                    ++i;
+                }
+                engine.onChange = [this] { session.timecode.ltcEngineId.store (engineIds[engine.getSelectedId() - 1]); fillChannels(); session.markDirty(); };
+                channel.onChange = [this] { session.timecode.ltcChannel.store (channel.getSelectedId() - 1); session.markDirty(); };
+                fillChannels();
+
+                mtc.addItem ("(aucune)", 1);
+                i = 2;
+                for (auto& d : juce::MidiInput::getAvailableDevices())
+                {
+                    mtc.addItem (d.name, i);
+                    mtcIds.add (d.identifier);
+                    if (d.identifier == tc.getMtcInput()) mtc.setSelectedId (i, juce::dontSendNotification);
+                    ++i;
+                }
+                if (mtc.getSelectedId() == 0) mtc.setSelectedId (1, juce::dontSendNotification);
+                mtc.onChange = [this] { session.timecode.setMtcInput (mtc.getSelectedId() >= 2 ? mtcIds[mtc.getSelectedId() - 2] : juce::String()); session.markDirty(); };
+
+                freewheel.setRange (0, 100, 1);
+                freewheel.setValue (tc.freewheelFrames.load(), juce::dontSendNotification);
+                freewheel.setTextValueSuffix (" images");
+                freewheel.setSliderStyle (juce::Slider::LinearHorizontal);
+                freewheel.setTextBoxStyle (juce::Slider::TextBoxRight, false, 90, 20);
+                freewheel.onValueChange = [this] { session.timecode.freewheelFrames.store ((int) freewheel.getValue()); session.markDirty(); };
+
+                offset.setText (TimecodeFrame::fromSeconds (tc.offsetSeconds.load(), 25.0).toString(), juce::dontSendNotification);
+                offset.onReturnKey = offset.onFocusLost = [this]
+                {
+                    double secs;
+                    if (TimecodeFrame::parse (offset.getText(), juce::jmax (24.0, session.timecode.getFps()), secs))
+                    { session.timecode.offsetSeconds.store (secs); session.markDirty(); }
+                };
+
+                fps.addItemList ({ "24", "25", "29.97", "30" }, 1);
+                const double f = tc.internalFps;
+                fps.setSelectedItemIndex (f < 24.5 ? 0 : f < 25.5 ? 1 : f < 29.99 ? 2 : 3, juce::dontSendNotification);
+                fps.onChange = [this] { static const double v[] = { 24, 25, 29.97, 30 }; session.timecode.internalFps = v[fps.getSelectedItemIndex()]; session.markDirty(); };
+
+                for (auto* c : std::initializer_list<juce::Component*> { &source, &engine, &channel, &mtc, &freewheel, &offset, &fps })
+                    addAndMakeVisible (c);
+            }
+
+            void fillChannels()
+            {
+                channel.clear (juce::dontSendNotification);
+                auto* e = session.findEngine (session.timecode.ltcEngineId.load());
+                const auto names = e ? e->getInputChannelNames() : juce::StringArray();
+                for (int c = 0; c < juce::jmax (1, names.size()); ++c)
+                    channel.addItem ("In " + juce::String (c + 1) + "  " + names[c], c + 1);
+                channel.setSelectedId (session.timecode.ltcChannel.load() + 1, juce::dontSendNotification);
+            }
+
+            void paint (juce::Graphics& g) override
+            {
+                g.setColour (col::dim);
+                g.setFont (13.0f);
+                const juce::String labels[] = { "Source", "LTC : moteur", BAL_TR ("LTC : entrée"), BAL_TR ("MTC : entrée MIDI"), "Roue libre (perte de signal)",
+                                         BAL_TR ("Offset (début du spectacle)"), "Cadence horloge interne" };
+                for (int i = 0; i < 7; ++i) g.drawText (labels[i], 10, 14 + i * 36, 220, 24, juce::Justification::left);
+                g.drawFittedText (BAL_TR ("Les automations et les cues utilisent le temps « timecode - offset ». En LTC, BAL détecte ") +
+                                  BAL_TR ("automatiquement 24/25/29.97/30 i/s ; en cas de coupure du signal, la position continue pendant la durée ") +
+                                  BAL_TR ("de roue libre puis se fige (aucun cue n'est redéclenché)."), 10, 280, getWidth() - 20, 60, juce::Justification::topLeft, 4);
+            }
+
+            void resized() override
+            {
+                int y = 14;
+                for (auto* c : std::initializer_list<juce::Component*> { &source, &engine, &channel, &mtc, &freewheel, &offset, &fps })
+                { c->setBounds (240, y, 300, 24); y += 36; }
+            }
+
+        private:
+            Session& session;
+            juce::ComboBox source, engine, channel, mtc, fps;
+            juce::Array<int> engineIds;
+            juce::StringArray mtcIds;
+            juce::Slider freewheel;
+            juce::TextEditor offset;
+        };
+
+        //======================================================================
+        class SandboxPage : public juce::Component
+        {
+        public:
+            SandboxPage()
+            {
+                budget.setRange (0.1, 0.95, 0.05);
+                budget.setValue (SandboxRunner::budgetFraction.load(), juce::dontSendNotification);
+                budget.setSliderStyle (juce::Slider::LinearHorizontal);
+                budget.setTextBoxStyle (juce::Slider::TextBoxRight, false, 80, 20);
+                budget.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v * 100)) + " %"; };
+                budget.onValueChange = [this] { SandboxRunner::budgetFraction.store ((float) budget.getValue()); };
+                hang.setRange (100, 3000, 50);
+                hang.setValue (SandboxRunner::hangTimeoutMs.load(), juce::dontSendNotification);
+                hang.setSliderStyle (juce::Slider::LinearHorizontal);
+                hang.setTextBoxStyle (juce::Slider::TextBoxRight, false, 80, 20);
+                hang.setTextValueSuffix (" ms");
+                hang.onValueChange = [this] { SandboxRunner::hangTimeoutMs.store (hang.getValue()); };
+                addAndMakeVisible (budget);
+                addAndMakeVisible (hang);
+            }
+
+            void paint (juce::Graphics& g) override
+            {
+                g.setColour (col::dim);
+                g.setFont (13.0f);
+                g.drawText (BAL_TR ("Temps accordé à un plugin sandboxé (part de la durée du bloc)"), 10, 14, 420, 24, juce::Justification::left);
+                g.drawText (BAL_TR ("Délai avant de considérer un plugin bloqué et le relancer"), 10, 50, 420, 24, juce::Justification::left);
+                g.drawFittedText (BAL_TR ("Chaque plugin en sandbox tourne dans son propre process. S'il plante, se bloque ou dépasse son temps, ") +
+                                  BAL_TR ("son slot passe instantanément en signal sec (strap) sans couper l'audio, puis le process est relancé ") +
+                                  BAL_TR ("et l'état du plugin restauré automatiquement. Après 5 crashs en une minute, le plugin reste désactivé."),
+                                  10, 100, getWidth() - 20, 80, juce::Justification::topLeft, 5);
+            }
+
+            void resized() override
+            {
+                budget.setBounds (440, 14, 300, 24);
+                hang.setBounds (440, 50, 300, 24);
+            }
+
+        private:
+            juce::Slider budget, hang;
+        };
+        //======================================================================
+        /** Affichage : taille d'interface, taille du texte, mode clair « daylight », fenêtres de plugins. */
+        class DisplayPage : public juce::Component
+        {
+        public:
+            DisplayPage()
+            {
+                auto setupSlider = [this] (juce::Slider& sl, double lo, double hi, double v, std::function<void (double)> apply)
+                {
+                    sl.setSliderStyle (juce::Slider::LinearHorizontal);
+                    sl.setTextBoxStyle (juce::Slider::TextBoxRight, false, 70, 22);
+                    sl.setRange (lo, hi, 0.05);
+                    sl.setValue (v, juce::dontSendNotification);
+                    sl.textFromValueFunction = [] (double x) { return juce::String (juce::roundToInt (x * 100)) + " %"; };
+                    sl.onDragEnd = [&sl, apply] { apply (sl.getValue()); };
+                    sl.onValueChange = [&sl, apply] { if (! sl.isMouseButtonDown()) apply (sl.getValue()); };
+                    addAndMakeVisible (sl);
+                };
+                setupSlider (uiScale, 0.7, 2.0, AppSettings::uiScale(), [] (double v)
+                {
+                    AppSettings::get().setValue ("uiScale", v);
+                    AppSettings::get().saveIfNeeded();
+                    juce::Desktop::getInstance().setGlobalScaleFactor ((float) v);
+                });
+                setupSlider (textSize, 0.8, 1.6, AppSettings::textScale(), [] (double v)
+                {
+                    AppSettings::get().setValue ("textScale", v);
+                    AppSettings::get().saveIfNeeded();
+                    textScale = (float) v;
+                    juce::MessageManager::callAsync ([] { if (rebuildUi) rebuildUi(); });
+                });
+
+                themeSel.setSelected (AppSettings::daylight() ? 1 : 0);
+                themeSel.onChange = [] (int i)
+                {
+                    AppSettings::get().setValue ("daylight", i == 1);
+                    AppSettings::get().saveIfNeeded();
+                    applyTheme (i == 1);
+                    juce::MessageManager::callAsync ([] { if (rebuildUi) rebuildUi(); });
+                };
+                addAndMakeVisible (themeSel);
+
+                onTop.setButtonText (BAL_TR ("Fenêtres des plugins toujours au-dessus de BAL"));
+                onTop.setToggleState (AppSettings::pluginsOnTop(), juce::dontSendNotification);
+                onTop.onClick = [this]
+                {
+                    AppSettings::get().setValue ("pluginsOnTop", onTop.getToggleState());
+                    AppSettings::get().saveIfNeeded();
+                    PluginWindow::keepOnTop.store (onTop.getToggleState());
+                };
+                addAndMakeVisible (onTop);
+            }
+
+            void paint (juce::Graphics& g) override
+            {
+                g.setColour (col::text);
+                g.setFont (uiFont (15.0f, true));
+                g.drawText (BAL_TR ("Taille de l'interface"), 20, 24, 260, 24, juce::Justification::centredLeft);
+                g.drawText ("Taille du texte", 20, 70, 260, 24, juce::Justification::centredLeft);
+                g.drawText ("Affichage", 20, 116, 260, 24, juce::Justification::centredLeft);
+                g.drawText (BAL_TR ("Fenêtres des plugins"), 20, 166, 260, 24, juce::Justification::centredLeft);
+                g.setColour (col::dim);
+                g.setFont (uiFont (13.0f));
+                g.drawFittedText (BAL_TR ("La taille de l'interface agrandit tout (pratique sur un écran 4K ou de loin en régie). ")
+                                  + BAL_TR ("La taille du texte n'agrandit que les écritures. ")
+                                  + BAL_TR ("Le mode « daylight » passe en affichage clair, lisible en plein jour ou sous les projecteurs ; ")
+                                  + BAL_TR ("raccourci par défaut : Ctrl/Cmd + Maj + L. L'audio n'est jamais interrompu par ces changements."),
+                                  20, 220, getWidth() - 40, 80, juce::Justification::topLeft, 5);
+            }
+
+            void resized() override
+            {
+                uiScale.setBounds (290, 24, 360, 26);
+                textSize.setBounds (290, 70, 360, 26);
+                themeSel.setBounds (290, 112, 300, 34);
+                onTop.setBounds (290, 164, 420, 28);
+            }
+
+        private:
+            juce::Slider uiScale, textSize;
+            Segmented themeSel { { "Sombre", BAL_TR ("Daylight (clair)") } };
+            juce::ToggleButton onTop;
+        };
+
+        //======================================================================
+        /** Raccourcis clavier : toutes les actions, modifiables ; plus les touches des pads / cues. */
+        class ShortcutsPage : public juce::Component, private juce::ListBoxModel
+        {
+        public:
+            explicit ShortcutsPage (Session& s) : session (s)
+            {
+                list.setModel (this);
+                list.setRowHeight (30);
+                addAndMakeVisible (list);
+                resetBtn.onClick = [this]
+                {
+                    Shortcuts::get().resetAll();
+                    list.repaint();
+                };
+                addAndMakeVisible (resetBtn);
+                rebuildRows();
+            }
+
+            void rebuildRows()
+            {
+                rows.clear();
+                juce::String cat;
+                for (auto& a : Shortcuts::get().getActions())
+                {
+                    if (a.category != cat) { rows.push_back ({ true, a.category, {}, nullptr }); cat = a.category; }
+                    rows.push_back ({ false, a.name, a.id, nullptr });
+                }
+                rows.push_back ({ true, BAL_TR ("Pads et cues (touches assignées dans l'inspecteur du lecteur)"), {}, nullptr });
+                auto& pl = *session.player;
+                for (int i = 0; i < AudioPlayer::numPads; ++i)
+                    if (auto p = pl.pads[(size_t) i]) rows.push_back ({ false, "Pad " + juce::String (i + 1) + BAL_TR (" — ") + p->name, {}, p });
+                for (auto& c : pl.cues) rows.push_back ({ false, "Cue " + c->name, {}, c });
+                list.updateContent();
+                list.repaint();
+            }
+
+            void resized() override
+            {
+                auto r = getLocalBounds().reduced (12);
+                auto bottom = r.removeFromBottom (36);
+                resetBtn.setBounds (bottom.removeFromRight (240).reduced (0, 3));
+                r.removeFromBottom (6);
+                list.setBounds (r);
+            }
+
+            void paint (juce::Graphics& g) override
+            {
+                g.setColour (col::dim);
+                g.setFont (uiFont (12.5f));
+                g.drawText (BAL_TR ("Double-clic (ou « Modifier ») pour changer une touche  ·  clic droit : effacer"),
+                            getLocalBounds().removeFromBottom (44).reduced (14, 0), juce::Justification::centredLeft);
+            }
+
+        private:
+            struct Row { bool header; juce::String name, id; std::shared_ptr<AudioCue> cue; };
+
+            juce::KeyPress keyOf (const Row& r) const
+            {
+                if (r.cue != nullptr) return r.cue->hotkey.isEmpty() ? juce::KeyPress() : juce::KeyPress::createFromDescription (r.cue->hotkey);
+                return Shortcuts::get().getKey (r.id);
+            }
+
+            int getNumRows() override { return (int) rows.size(); }
+            void paintListBoxItem (int i, juce::Graphics& g, int w, int h, bool selected) override
+            {
+                if (! juce::isPositiveAndBelow (i, (int) rows.size())) return;
+                auto& r = rows[(size_t) i];
+                if (r.header)
+                {
+                    g.setColour (col::panel);
+                    g.fillRect (0, 0, w, h);
+                    g.setColour (col::accent);
+                    g.setFont (uiFont (13.0f, true));
+                    g.drawText (r.name.toUpperCase(), 10, 0, w - 20, h, juce::Justification::centredLeft);
+                    return;
+                }
+                g.setColour (selected ? col::panel2 : (i % 2 ? col::row : col::bg));
+                g.fillRect (0, 0, w, h);
+                g.setColour (col::text);
+                g.setFont (uiFont (14.0f));
+                g.drawText (r.name, 22, 0, w - 330, h, juce::Justification::centredLeft);
+                const auto k = keyOf (r);
+                auto keyArea = juce::Rectangle<float> ((float) w - 300.0f, 4.0f, 190.0f, (float) h - 8.0f);
+                g.setColour (k.isValid() ? col::panel2 : col::row);
+                g.fillRoundedRectangle (keyArea, 5.0f);
+                g.setColour (col::line);
+                g.drawRoundedRectangle (keyArea, 5.0f, 1.0f);
+                g.setColour (k.isValid() ? col::text : col::faint);
+                g.setFont (uiFont (14.0f, true));
+                g.drawText (Shortcuts::describe (k), keyArea, juce::Justification::centred);
+                g.setColour (col::dim);
+                g.setFont (uiFont (12.5f));
+                g.drawText ("Modifier", w - 100, 0, 90, h, juce::Justification::centred);
+            }
+
+            void edit (int i)
+            {
+                if (! juce::isPositiveAndBelow (i, (int) rows.size()) || rows[(size_t) i].header) return;
+                auto row = rows[(size_t) i];
+                juce::Component::SafePointer<ShortcutsPage> safe (this);
+                KeyCaptureComponent::launch ([safe, row] (juce::KeyPress k)
+                {
+                    if (row.cue != nullptr) row.cue->hotkey = k.isValid() ? k.getTextDescription() : juce::String();
+                    else Shortcuts::get().setKey (row.id, k);
+                    if (safe != nullptr) { safe->session.markDirty(); safe->list.repaint(); }
+                });
+            }
+
+            void listBoxItemClicked (int i, const juce::MouseEvent& e) override
+            {
+                if (! juce::isPositiveAndBelow (i, (int) rows.size()) || rows[(size_t) i].header) return;
+                auto& r = rows[(size_t) i];
+                if (e.mods.isPopupMenu())
+                {
+                    if (r.cue != nullptr) r.cue->hotkey = {};
+                    else Shortcuts::get().setKey (r.id, juce::KeyPress());
+                    session.markDirty();
+                    list.repaint();
+                }
+                else if (e.x > list.getWidth() - 110) edit (i);
+            }
+            void listBoxItemDoubleClicked (int i, const juce::MouseEvent&) override { edit (i); }
+
+            Session& session;
+            juce::ListBox list;
+            juce::TextButton resetBtn { BAL_TR ("Réinitialiser les raccourcis") };
+            std::vector<Row> rows;
+        };
+
+    }
+
+    //==========================================================================
+    SettingsWindow::SettingsWindow (Session& s, int tab)
+        : DocumentWindow (BAL_TR ("Réglages BAL"), col::bg, DocumentWindow::closeButton)
+    {
+        struct Holder : public juce::Component
+        {
+            std::unique_ptr<juce::TabbedComponent> tabs;
+            void resized() override { tabs->setBounds (getLocalBounds().withTrimmedBottom (22)); }
+            void paint (juce::Graphics& g) override
+            {
+                g.fillAll (col::panel);
+                branding::draw (g, getLocalBounds().removeFromBottom (22).toFloat().reduced (10, 0), juce::Justification::centredRight);
+            }
+        };
+        auto* holder = new Holder();
+        holder->tabs = std::make_unique<juce::TabbedComponent> (juce::TabbedButtonBar::TabsAtTop);
+        auto* tabs = holder->tabs.get();
+        holder->addAndMakeVisible (tabs);
+        tabs->addTab ("Audio", col::bg, new EnginesPage (s), true);
+        tabs->addTab ("Plugins", col::bg, new PluginsPage (s), true);
+        tabs->addTab ("MIDI / OSC", col::bg, new ControlPage (s), true);
+        tabs->addTab ("Timecode", col::bg, new TimecodePage (s), true);
+        tabs->addTab ("Sandbox", col::bg, new SandboxPage(), true);
+        tabs->addTab ("Affichage", col::bg, new DisplayPage(), true);
+        tabs->addTab ("Raccourcis", col::bg, new ShortcutsPage (s), true);
+        tabs->setCurrentTabIndex (tab);
+        holder->setSize (900, 662);
+        setContentOwned (holder, true);
+        setUsingNativeTitleBar (true);
+        setResizable (true, false);
+        centreWithSize (900, 662);
+        setVisible (true);
+    }
+
+    void SettingsWindow::closeButtonPressed()
+    {
+        juce::MessageManager::callAsync ([] { instance().reset(); });
+    }
+
+    void SettingsWindow::closeIfOpen() { instance().reset(); }
+
+    void SettingsWindow::refreshIfOpen (Session& s)
+    {
+        auto& w = instance();
+        if (w == nullptr) return;
+        int tab = 0;
+        if (auto* tc = dynamic_cast<juce::TabbedComponent*> (w->getContentComponent()->getChildComponent (0))) tab = tc->getCurrentTabIndex();
+        const auto bounds = w->getBounds();
+        w.reset();
+        show (s, tab);
+        instance()->setBounds (bounds);
+    }
+
+    void SettingsWindow::show (Session& s, int tab)
+    {
+        instance() = std::make_unique<SettingsWindow> (s, tab);
+        instance()->toFront (true);
+    }
+}
