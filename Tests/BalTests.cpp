@@ -215,6 +215,54 @@ namespace
             session.removeRack (monoRack->getId());
         }
 
+        // Automation enregistrée depuis l'éditeur d'un plugin (mouvement utilisateur, pas BAL)
+        {
+            session.timecode.setSource (bal::TimecodeManager::Source::internal);
+            session.timecode.locate (10.0);
+            session.timecode.play();
+            session.automation->recordArmed.store (true);
+            auto* p = dynamic_cast<bal::InProcessRunner*> (eq->getRunner())->getProcessor().getParameters()[2];
+            p->beginChangeGesture(); p->setValueNotifyingHost (0.3f); p->setValueNotifyingHost (0.6f); p->endChangeGesture();
+            session.pollEditorMovements();
+            session.automation->recordArmed.store (false);
+            session.timecode.stop();
+            const auto last = session.getLastTouchedTarget();
+            bool found = false; float lastVal = -1.0f;
+            {
+                const juce::ScopedLock sl (session.automation->lock);
+                for (auto& l : session.automation->lanes)
+                    if (l.target.type == bal::ControlTarget::Type::slotParam && l.target.slotId == eq->getId() && l.target.param == 2)
+                    { found = ! l.points.empty(); lastVal = l.points.back().value; }
+            }
+            check (found && std::abs (lastVal - 0.6f) < 1.0e-4f && last.param == 2,
+                   BAL_TR ("Automation enregistrée depuis l'éditeur du plugin (« ") + eq->getParameterName (2) + BAL_TR (" »), valeur lisible : ")
+                   + session.describeValue (last, 0.6f));
+            const juce::ScopedLock sl (session.automation->lock);
+            session.automation->lanes.clear();
+        }
+
+        // Presets : rack entier et suite de plugins, avec réglages
+        {
+            auto pf = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("bal_preset_test.balrack");
+            const float before = eq->getParameterValue (2);
+            eq->setParameterValue (2, 0.77f);
+            check (session.saveRackPreset (*rack, pf), BAL_TR ("Preset de rack enregistré"));
+            juce::StringArray errs;
+            auto copy = session.addRackFromPreset (pf, session.getEngines().front()->getId(), errs);
+            check (copy != nullptr && copy->getNumSlots() == rack->getNumSlots() && copy->mute.load()
+                   && std::abs (copy->getSlot (0)->getParameterValue (2) - 0.77f) < 1.0e-3f && copy->getSlot (0)->getId() != eq->getId(),
+                   BAL_TR ("Rack recréé depuis le preset : plugins et réglages identiques, nouveaux identifiants, créé muté"));
+            auto pc = pf.getSiblingFile ("bal_chain_test.balrack");
+            check (session.saveChainPreset (*rack, { eq->getId() }, pc), BAL_TR ("Preset de chaîne enregistré"));
+            const int n0 = copy->getNumSlots();
+            session.insertChainPreset (copy->getId(), 0, pc, errs);
+            check (copy->getNumSlots() == n0 + 1 && std::abs (copy->getSlot (0)->getParameterValue (2) - 0.77f) < 1.0e-3f,
+                   BAL_TR ("Suite de plugins insérée dans un rack existant, avec ses réglages"));
+            session.removeRack (copy->getId());
+            eq->setParameterValue (2, before);
+            pf.deleteFile(); pc.deleteFile();
+        }
+
         // Sorties multiples : un rack mono vers les sorties 1 et 2
         {
             auto mr = session.addRack (session.getEngines().front()->getId(), "Mono multi", 1);

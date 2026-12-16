@@ -205,6 +205,7 @@ namespace bal::ui
         const double msf = 1000.0 / juce::jmax (1.0, sr);
         juce::String extra;
         if (rack->bridgeLatency.load() > 0) extra << BAL_TR (" (dont synchro ") << juce::String (rack->bridgeLatency.load() * msf, 1) << " ms)";
+        if (rack->delayCompensation.load()) extra << BAL_TR (" · Compensation ON");
         info.setText (juce::String (rack->getNumSlots()) + BAL_TR (" plugin(s) · chaîne ") + juce::String (lat * msf, 2) + " ms" + extra + BAL_TR (" · entrée › sortie ")
                       + juce::String ((lat + dev) * msf, 1) + BAL_TR (" ms · CPU ") + juce::String (rack->cpuLoad.load() * 100.0f, 1) + " %",
                       juce::dontSendNotification);
@@ -426,5 +427,25 @@ namespace bal::ui
         for (auto* s : strips) { s->setBounds (x, 0, s->getPreferredWidth(), h); x += s->getPreferredWidth() + 4; }
         if (addButton) { addButton->setBounds (x, 0, 110, h); x += 114; }
         stripHolder.setSize (juce::jmax (x, r.getWidth()), h);
+    }
+}
+
+#include "PresetDialogs.h"
+#include "LiveLock.h"
+namespace bal::ui
+{
+    bool RackView::isInterestedInFileDrag (const juce::StringArray& f)
+    {
+        if (rack == nullptr || liveLocked.load()) return false;
+        for (auto& x : f) if (Session::isPresetFile (juce::File (x))) return true;
+        return false;
+    }
+
+    void RackView::filesDropped (const juce::StringArray& f, int, int)
+    {
+        juce::StringArray errs;
+        for (auto& x : f)
+            if (Session::isPresetFile (juce::File (x))) session.insertChainPreset (rack->getId(), -1, juce::File (x), errs);
+        PresetDialogs::reportErrors (errs);
     }
 }

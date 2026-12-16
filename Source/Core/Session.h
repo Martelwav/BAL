@@ -65,6 +65,18 @@ namespace bal
         std::shared_ptr<Rack> getRackAtPosition (int index) const;
         std::shared_ptr<PluginSlot> findSlot (int slotId, std::shared_ptr<Rack>* rackOut = nullptr) const;
 
+        //======================================================================
+        // Presets (.balrack) : un rack entier ou une suite de plugins, avec tous leurs réglages
+        static juce::File getPresetFolder();
+        static juce::Array<juce::File> listPresets();
+        bool saveRackPreset (const Rack& rack, const juce::File& file);
+        bool saveChainPreset (const Rack& rack, const std::vector<int>& slotIds, const juce::File& file);
+        /** Crée un rack (muté) depuis un preset. */
+        std::shared_ptr<Rack> addRackFromPreset (const juce::File& file, int engineId, juce::StringArray& errors);
+        /** Insère les plugins d'un preset (rack ou chaîne) dans un rack existant, à la position donnée. */
+        int insertChainPreset (int rackId, int index, const juce::File& file, juce::StringArray& errors);
+        static bool isPresetFile (const juce::File& f) { return f.hasFileExtension ("balrack"); }
+
         /** Insère un plugin dans un rack (bloquant le temps du chargement). */
         std::shared_ptr<PluginSlot> insertPlugin (int rackId, int index, const juce::PluginDescription& desc,
                                                   bool sandbox, juce::String& error);
@@ -78,6 +90,13 @@ namespace bal
         float getTargetValue (const ControlTarget& t) const;
         juce::String describeTarget (const ControlTarget& t) const;
         bool wasTouchedRecently (const ControlTarget& t) const;
+        /** Valeur lisible d'une cible pour une valeur normalisée (« -6.0 dB », « 2.50 kHz », « ON »…). */
+        juce::String describeValue (const ControlTarget& t, float normalised) const;
+        /** Dernier paramètre touché dans l'éditeur d'un plugin (cible valide ou type none). */
+        ControlTarget getLastTouchedTarget() const { return lastTouchedTarget; }
+        /** Remplacement d'un plugin : ses pistes d'automation suivent, paramètres retrouvés par leur nom. */
+        void retargetAutomation (const PluginSlot& oldSlot, const PluginSlot& newSlot);
+        void pollEditorMovements();
 
         //======================================================================
         // Snapshots
@@ -131,6 +150,10 @@ namespace bal
         juce::StringArray notifications;
         std::map<int, int> lastCrashCounts;
         int autosaveCounter = 0, healthCounter = 0;
+        ControlTarget lastTouchedTarget;
+        std::map<const void*, juce::uint32> sandboxTouchCounters;
+        class EditorPoller;
+        std::unique_ptr<EditorPoller> editorPoller;
         juce::String bridgeSignature;
         juce::String computeBridgeSignature() const;
         std::map<int, AudioEngine::Health> lastEngineHealth;

@@ -10,18 +10,28 @@ namespace bal
         }
     }
 
+    class Session::EditorPoller : public juce::Timer
+    {
+    public:
+        explicit EditorPoller (Session& s) : session (s) { startTimerHz (40); }
+        void timerCallback() override { session.pollEditorMovements(); }
+        Session& session;
+    };
+
     Session::Session (PluginManager& pm) : pluginManager (pm)
     {
         control = std::make_unique<ControlRouter> (*this);
         automation = std::make_unique<AutomationPlayer> (*this);
         player = std::make_unique<AudioPlayer> (*this);
         multitrack = std::make_unique<MultitrackRecorder> (*this);
+        editorPoller = std::make_unique<EditorPoller> (*this);
         startTimerHz (10);
     }
 
     Session::~Session()
     {
         stopTimer();
+        editorPoller.reset();
         for (auto& e : engines) { e->inputTap.store (nullptr); e->outputSource.store (nullptr); e->inputStage.store (nullptr); }
         multitrack.reset();
         player.reset();
@@ -757,6 +767,190 @@ namespace bal
         loadFromValueTree (v, errors);   // session vide : aucun rack par défaut
         currentFile = juce::File();
         dirty.store (false);
+    }
+
+    void Session::pollEditorMovements()
+    {
+        const double tcNow = timecode.getPositionSeconds();
+        const bool running = timecode.isRunning();
+        const double nowMs = juce::Time::getMillisecondCounterHiRes();
+        auto& fifo = PluginRunner::userEventFifo();
+        const auto rd = fifo.read (fifo.getNumReady());
+        auto handle = [&] (const PluginRunner::UserParamEvent& e)
+        {
+            for (auto& r : getAllRacksOrdered())
+                for (auto& s : r->getSlots())
+                    if (s->getRunner (0) == e.runner)
+                    {
+                        ControlTarget t; t.type = ControlTarget::Type::slotParam; t.slotId = s->getId(); t.param = e.index;
+                        lastTouchedTarget = t;
+                        if (running) automation->targetChangedAt (t, e.value, tcNow - (nowMs - e.timeMs) * 0.001);
+                        return;
+                    }
+        };
+        for (int i = 0; i < rd.blockSize1; ++i) handle (PluginRunner::userEvents()[(size_t) (rd.startIndex1 + i)]);
+        for (int i = 0; i < rd.blockSize2; ++i) handle (PluginRunner::userEvents()[(size_t) (rd.startIndex2 + i)]);
+
+        // plugins en sandbox : leur éditeur est dans un autre process, on suit le « dernier touché »
+        for (auto& r : getAllRacksOrdered())
+            for (auto& s : r->getSlots())
+                if (s->isSandboxed())
+                    if (auto* run = s->getRunner (0))
+                    {
+                        juce::uint32 c = 0;
+                        const int idx = run->getLastTouchedParameter (c);
+                        auto& last = sandboxTouchCounters[run];
+                        if (idx >= 0 && c != last)
+                        {
+                            last = c;
+                            ControlTarget t; t.type = ControlTarget::Type::slotParam; t.slotId = s->getId(); t.param = idx;
+                            lastTouchedTarget = t;
+                            if (running) automation->targetChangedAt (t, run->getParameterValue (idx), tcNow);
+                        }
+                    }
+    }
+
+    juce::String Session::describeValue (const ControlTarget& t, float v) const
+    {
+        using T = ControlTarget::Type;
+        switch (t.type)
+        {
+            case T::slotParam:
+                if (auto s = findSlot (t.slotId)) if (auto* r = s->getRunner()) return r->getParameterTextFor (t.param, v);
+                return juce::String (juce::roundToInt (v * 100.0f)) + " %";
+            case T::slotInGain: case T::slotOutGain: case T::rackInGain: case T::rackOutGain:
+                return juce::String (ControlTarget::normToGainDb (v), 1) + " dB";
+            case T::slotMix: return juce::String (juce::roundToInt (v * 100.0f)) + " %";
+            case T::slotBypass: case T::slotMute: case T::slotSolo: case T::rackMute:
+                return v >= 0.5f ? "ON" : "OFF";
+            default: return juce::String (juce::roundToInt (v * 100.0f)) + " %";
+        }
+    }
+
+    void Session::retargetAutomation (const PluginSlot& oldSlot, const PluginSlot& newSlot)
+    {
+        const juce::ScopedLock sl (automation->lock);
+        for (auto& l : automation->lanes)
+        {
+            if (l.target.slotId != oldSlot.getId()) continue;
+            if (l.target.type == ControlTarget::Type::slotParam)
+            {
+                const auto name = oldSlot.getParameterName (l.target.param);
+                int found = -1;
+                for (int i = 0; i < newSlot.getNumParameters(); ++i) if (newSlot.getParameterName (i) == name) { found = i; break; }
+                if (found < 0) continue;   // paramètre absent du nouveau plugin : la piste reste sur l'ancien (supprimée avec lui)
+                l.target.param = found;
+            }
+            l.target.slotId = newSlot.getId();
+        }
+    }
+
+    //==========================================================================
+    juce::File Session::getPresetFolder()
+    {
+        auto d = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("BAL").getChildFile ("Presets");
+        d.createDirectory();
+        return d;
+    }
+
+    juce::Array<juce::File> Session::listPresets()
+    {
+        auto files = getPresetFolder().findChildFiles (juce::File::findFiles, true, "*.balrack");
+        std::sort (files.begin(), files.end(), [] (const juce::File& a, const juce::File& b) { return a.getFileName().compareNatural (b.getFileName()) < 0; });
+        return files;
+    }
+
+    namespace
+    {
+        // les identifiants internes ne sont pas gardés : chaque chargement crée de nouveaux slots / racks
+        void stripIds (juce::ValueTree v)
+        {
+            v.removeProperty ("id", nullptr);
+            for (auto c : v) stripIds (c);
+        }
+
+        bool writePreset (const juce::ValueTree& content, const juce::String& kind, const juce::File& file)
+        {
+            juce::ValueTree p ("BALPRESET");
+            p.setProperty ("kind", kind, nullptr);
+            p.setProperty ("version", BAL_VERSION_STRING, nullptr);
+            p.appendChild (content, nullptr);
+            if (auto xml = p.createXml()) return xml->writeTo (file);
+            return false;
+        }
+    }
+
+    bool Session::saveRackPreset (const Rack& rack, const juce::File& file)
+    {
+        auto v = rack.toValueTree (true);
+        stripIds (v);
+        return writePreset (v, "rack", file);
+    }
+
+    bool Session::saveChainPreset (const Rack& rack, const std::vector<int>& slotIds, const juce::File& file)
+    {
+        juce::ValueTree chain ("CHAIN");
+        chain.setProperty ("channels", rack.getNumChannels(), nullptr);
+        for (auto& s : rack.getSlots())
+            if (std::find (slotIds.begin(), slotIds.end(), s->getId()) != slotIds.end())
+                chain.appendChild (s->toValueTree (true), nullptr);
+        stripIds (chain);
+        return writePreset (chain, "chain", file);
+    }
+
+    std::shared_ptr<Rack> Session::addRackFromPreset (const juce::File& file, int engineId, juce::StringArray& errors)
+    {
+        auto xml = juce::parseXML (file);
+        if (xml == nullptr) { errors.add (BAL_TR ("Preset illisible : ") + file.getFileName()); return nullptr; }
+        auto p = juce::ValueTree::fromXml (*xml);
+        auto rv = p.getChildWithName ("RACK");
+        if (! rv.isValid())
+        {
+            // preset de chaîne : nouveau rack avec ses plugins
+            auto r = addRack (engineId, file.getFileNameWithoutExtension(), (int) p.getChildWithName ("CHAIN").getProperty ("channels", 2));
+            if (r != nullptr) insertChainPreset (r->getId(), -1, file, errors);
+            return r;
+        }
+        auto* engine = findEngine (engineId);
+        if (engine == nullptr) return nullptr;
+        rv = rv.createCopy();
+        stripIds (rv);
+        auto r = Rack::fromValueTree (rv, pluginManager, engine->getSampleRate(), engine->getBlockSize(), errors);
+        r->name = file.getFileNameWithoutExtension();
+        r->engineId = engine->getId();
+        r->inputEngineId.store (0);
+        r->mute.store (true);              // comme tout nouveau rack : muté (anti-larsen)
+        addExistingRack (r);
+        rebuildBridges();
+        markDirty();
+        sendChangeMessage();
+        return r;
+    }
+
+    int Session::insertChainPreset (int rackId, int index, const juce::File& file, juce::StringArray& errors)
+    {
+        auto rack = findRack (rackId);
+        auto xml = juce::parseXML (file);
+        if (rack == nullptr || xml == nullptr) { errors.add (BAL_TR ("Preset illisible : ") + file.getFileName()); return 0; }
+        auto p = juce::ValueTree::fromXml (*xml);
+        auto src = p.getChildWithName ("CHAIN");
+        if (! src.isValid()) src = p.getChildWithName ("RACK");
+        int n = 0;
+        int at = index < 0 ? rack->getNumSlots() : index;
+        for (auto sv : src)
+        {
+            if (! sv.hasType ("SLOT")) continue;
+            auto copy = sv.createCopy();
+            stripIds (copy);
+            juce::String err;
+            auto slot = PluginSlot::fromValueTree (copy, pluginManager, rack->getNumChannels(), rack->getSampleRate(), rack->getBlockSize(), err);
+            if (err.isNotEmpty()) errors.add (err);
+            rack->insertSlot (at++, slot);
+            ++n;
+        }
+        markDirty();
+        sendChangeMessage();
+        return n;
     }
 
     void Session::setEditorsLocked (bool locked)

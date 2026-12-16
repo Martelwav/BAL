@@ -1,4 +1,5 @@
 #include "../BalBranding.h"
+#include "PresetDialogs.h"
 #include "SlotStrip.h"
 #include "../Plugins/InternalPlugins.h"
 
@@ -628,6 +629,11 @@ namespace bal::ui
         m.addSubMenu (BAL_TR ("Canaux mono / stéréo"), channels, slot->isLoaded());
         m.addSeparator();
         m.addSubMenu ("Remplacer par", replace);
+        juce::PopupMenu savePreset;
+        savePreset.addItem (60, "Ce plugin seul");
+        savePreset.addItem (61, "Ce plugin et les suivants");
+        savePreset.addItem (62, BAL_TR ("Toute la chaîne"));
+        m.addSubMenu (BAL_TR ("Enregistrer comme preset de chaîne"), savePreset);
         m.addItem (30, BAL_TR ("Renommer…"));
         m.addItem (31, BAL_TR ("Insérer un plugin avant…"));
         m.addSeparator();
@@ -645,6 +651,18 @@ namespace bal::ui
             else if (r == 2) self.showParameters();
             else if (r == 3) self.showRoutingEditor();
             else if (r == 4) self.setEmbedded (self.embedded == nullptr);
+            else if (r >= 60 && r <= 62)
+            {
+                std::vector<int> ids;
+                const auto all = self.rack->getSlots();
+                const int me = self.rack->indexOfSlot (self.slot->getId());
+                for (int k = 0; k < (int) all.size(); ++k)
+                    if ((r == 60 && k == me) || (r == 61 && k >= me) || r == 62) ids.push_back (all[(size_t) k]->getId());
+                auto rack = self.rack;
+                auto* sess = &session;
+                PresetDialogs::save (r == 60 ? self.slot->getName() : rack->name + " - chaine",
+                                     [sess, rack, ids] (const juce::File& f) { return sess->saveChainPreset (*rack, ids, f); });
+            }
             else if (r >= 50 && r <= 54) { self.slot->lane.store (r - 50); session.markDirty(); self.resized(); self.repaint(); session.sendChangeMessage(); }
             else if (r == 10)
             {
@@ -678,8 +696,12 @@ namespace bal::ui
                 const int idx = self.rack->indexOfSlot (self.slot->getId());
                 auto rack = self.rack;
                 const int oldId = self.slot->getId();
-                if (session.insertPlugin (rack->getId(), idx, desc, session.pluginManager.shouldSandboxByDefault (desc), err) != nullptr)
+                auto oldSlot = self.slot;
+                if (auto ns = session.insertPlugin (rack->getId(), idx, desc, session.pluginManager.shouldSandboxByDefault (desc), err))
+                {
+                    session.retargetAutomation (*oldSlot, *ns);   // les pistes d'automation suivent (paramètres par nom)
                     session.removePlugin (rack->getId(), oldId);
+                }
                 else juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "BAL", err);
             }
         });
@@ -747,9 +769,20 @@ namespace bal::ui
     {
         juce::Array<juce::PluginDescription> list;
         auto menu = session.pluginManager.buildPluginMenu (1, list);
+        juce::Array<juce::File> presets;
+        menu.addSeparator();
+        menu.addSubMenu (BAL_TR ("Presets de chaîne / rack (avec réglages)"), PresetDialogs::menu (900000, presets));
         branding::addToMenu (menu);
-        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchor), [&session, rack, index, list] (int r)
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchor), [&session, rack, index, list, presets] (int r)
         {
+            auto insertPreset = [&session, rack, index] (const juce::File& f)
+            {
+                juce::StringArray errs;
+                session.insertChainPreset (rack->getId(), index, f, errs);
+                PresetDialogs::reportErrors (errs);
+            };
+            if (r == 899999) { PresetDialogs::browse (insertPreset); return; }
+            if (r >= 900000 && r - 900000 < presets.size()) { insertPreset (presets[r - 900000]); return; }
             if (r <= 0 || r - 1 >= list.size()) return;
             const auto desc = list[r - 1];
             juce::String err;

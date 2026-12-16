@@ -49,6 +49,8 @@ namespace bal
 
         std::atomic<bool> playbackEnabled { true };
         std::atomic<bool> recordArmed { false };
+        /** Enregistre un mouvement à une position timeline donnée (mouvements faits dans les éditeurs). */
+        void targetChangedAt (const ControlTarget& t, float value, double timelineSeconds);
 
         /** Appelé par la session quand une cible change (UI / contrôleur) : enregistrement si armé. */
         void targetChanged (const ControlTarget& t, float value);

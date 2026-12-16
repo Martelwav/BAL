@@ -86,23 +86,35 @@ namespace bal
                 auto r = b.getLocalBounds().toFloat().reduced (1.5f);
                 const bool on = b.getToggleState();
                 const auto c = b.findColour (juce::TextButton::buttonOnColourId);
-                g.setGradientFill (juce::ColourGradient (juce::Colour (on ? 0xff222a36 : 0xff1b212b).brighter (over ? 0.08f : 0.0f), 0, r.getY(),
-                                                         juce::Colour (0xff12161d), 0, r.getBottom(), false));
+                // allumé : fond teinté de la couleur du groupe ; éteint : neutre
+                g.setGradientFill (juce::ColourGradient ((on ? c.withMultipliedBrightness (0.45f).withSaturation (0.6f) : juce::Colour (0xff1b212b)).brighter (over ? 0.08f : 0.0f),
+                                                         0, r.getY(), juce::Colour (on ? 0xff161c25 : 0xff12161d), 0, r.getBottom(), false));
                 g.fillRoundedRectangle (r.translated (0, down ? 1.0f : 0.0f), 5.0f);
                 g.setColour (on ? c : juce::Colour (0xff2a3240));
-                g.drawRoundedRectangle (r, 5.0f, on ? 1.4f : 1.0f);
-                // LED
-                auto led = juce::Rectangle<float> (7.0f, 7.0f).withCentre ({ r.getX() + 10.0f, r.getCentreY() });
-                if (on) { g.setColour (c.withAlpha (0.35f)); g.fillEllipse (led.expanded (3.0f)); }
-                g.setColour (on ? c : juce::Colour (0xff384250));
+                g.drawRoundedRectangle (r, 5.0f, on ? 1.6f : 1.0f);
+                // LED bien visible : verte allumée (avec halo), sombre éteinte
+                const juce::Colour ledOn (0xff3cff7a);
+                auto led = juce::Rectangle<float> (10.0f, 10.0f).withCentre ({ r.getX() + 12.0f, r.getCentreY() });
+                if (on)
+                {
+                    g.setColour (ledOn.withAlpha (0.18f)); g.fillEllipse (led.expanded (6.0f));
+                    g.setColour (ledOn.withAlpha (0.35f)); g.fillEllipse (led.expanded (3.0f));
+                    g.setGradientFill (juce::ColourGradient (juce::Colours::white, led.getCentreX() - 2, led.getCentreY() - 2, ledOn, led.getRight(), led.getBottom(), true));
+                }
+                else g.setColour (juce::Colour (0xff1e2a22));
                 g.fillEllipse (led);
+                g.setColour (juce::Colours::black.withAlpha (0.6f));
+                g.drawEllipse (led, 1.0f);
             }
 
             void drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, bool) override
             {
-                g.setColour (b.getToggleState() ? juce::Colours::white : text.withAlpha (0.75f));
-                g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
-                g.drawFittedText (b.getButtonText().toUpperCase(), b.getLocalBounds().withTrimmedLeft (16), juce::Justification::centred, 1);
+                const bool on = b.getToggleState();
+                auto t = b.getButtonText().toUpperCase();
+                if (t == "ON" || t == "OFF") t = on ? "ON" : "OFF";
+                g.setColour (on ? juce::Colours::white : text.withAlpha (0.55f));
+                g.setFont (juce::FontOptions (12.5f, juce::Font::bold));
+                g.drawFittedText (t, b.getLocalBounds().withTrimmedLeft (20), juce::Justification::centred, 1);
             }
 
             void drawComboBox (juce::Graphics& g, int w, int h, bool, int, int, int, int, juce::ComboBox& cb) override
@@ -186,6 +198,9 @@ namespace bal
                     return n.substring (3);
                 return n;
             }
+
+            bool isOnSwitch() const { return button != nullptr && button->getButtonText().equalsIgnoreCase ("on"); }
+            bool isSwitchOn() const { return button != nullptr && button->getToggleState(); }
 
             void resized() override
             {
@@ -333,6 +348,19 @@ namespace bal
             }
         }
 
+        void paintOverChildren (juce::Graphics& g) override
+        {
+            // groupe dont l'interrupteur ON est coupé : voile sombre, on voit tout de suite ce qui est actif
+            for (auto& grp : groups)
+                for (auto& cell : grp.cells)
+                    if (cell->isOnSwitch() && ! cell->isSwitchOn())
+                    {
+                        auto a = grp.area.toFloat().withTrimmedTop ((float) (cell->getBottom() - grp.area.getY()));
+                        g.setColour (juce::Colour (0xff0f1218).withAlpha (0.55f));
+                        g.fillRoundedRectangle (a, 8.0f);
+                    }
+        }
+
         void resized() override
         {
             auto r = getLocalBounds();
@@ -388,6 +416,11 @@ namespace bal
             grLevel = juce::jmin (gr, grLevel * 0.85f);
             if (display) display->repaint();
             repaint (0, 0, getWidth(), headerH);
+            {
+                int sig = 0;
+                for (auto& grp : groups) for (auto& c : grp.cells) sig = sig * 2 + (c->isOnSwitch() && c->isSwitchOn() ? 1 : 0);
+                if (sig != lastOnSig) { lastOnSig = sig; repaint(); }
+            }
             if (proc.showsGainReduction()) repaint (grArea);
         }
 
@@ -405,6 +438,7 @@ namespace bal
         std::vector<Group> groups;
         juce::Rectangle<int> grArea;
         float inLevel = 0, outLevel = 0, grLevel = 0;
+        int lastOnSig = -1;
     };
 
     juce::AudioProcessorEditor* BalProcessor::createEditor() { return new BalEditor (*this); }

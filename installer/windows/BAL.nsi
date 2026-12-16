@@ -4,7 +4,7 @@ Unicode true
 SetCompressor /SOLID lzma
 
 !ifndef VERSION
-  !define VERSION "1.5.0"
+  !define VERSION "1.6.0"
 !endif
 !ifndef BUILDDIR
   !define BUILDDIR "..\..\build-win\BAL_artefacts\Release"
@@ -24,6 +24,7 @@ VIAddVersionKey /LANG=1036 "CompanyName" "French AV"
 VIAddVersionKey /LANG=1036 "LegalCopyright" "made by French AV · AGPLv3"
 VIAddVersionKey /LANG=1036 "FileDescription" "Installation de BAL"
 VIAddVersionKey /LANG=1036 "FileVersion" "${VERSION}"
+VIAddVersionKey /LANG=1036 "Comments" "Conçu par French AV — développé avec Claude (Anthropic)"
 
 !include "MUI2.nsh"
 !define MUI_ICON "..\..\Resources\icon.ico"

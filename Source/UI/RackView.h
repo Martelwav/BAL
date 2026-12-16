@@ -43,9 +43,12 @@ namespace bal::ui
 
     /** Vue d'un rack : en-tête + tranches des plugins (défilement horizontal, glisser-déposer). */
     class RackView : public juce::Component,
-                     public juce::DragAndDropContainer
+                     public juce::DragAndDropContainer,
+                     public juce::FileDragAndDropTarget
     {
     public:
+        bool isInterestedInFileDrag (const juce::StringArray& f) override;
+        void filesDropped (const juce::StringArray& f, int x, int y) override;
         explicit RackView (Session& s);
         void setRack (std::shared_ptr<Rack> r);
         std::shared_ptr<Rack> getRack() const { return rack; }

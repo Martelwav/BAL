@@ -1,6 +1,7 @@
 #include "MainComponent.h"
 #include "Shortcuts.h"
 #include "AppSettings.h"
+#include "PresetDialogs.h"
 #include "SettingsWindows.h"
 #include "../BalBranding.h"
 
@@ -625,9 +626,22 @@ namespace bal::ui
             m.addSubMenu (e->name, sub);
             ++i;
         }
+        juce::Array<juce::File> presets;
+        m.addSeparator();
+        m.addSubMenu (BAL_TR ("Depuis un preset"), PresetDialogs::menu (5000, presets));
         branding::addToMenu (m);
-        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addRackBtn), [this] (int r)
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addRackBtn), [this, presets] (int r)
         {
+            auto fromPreset = [this] (const juce::File& f)
+            {
+                const auto cur = session.findRack (selectedRackId);
+                const int eid = cur != nullptr ? cur->engineId : session.getEngines().front()->getId();
+                juce::StringArray errs;
+                if (auto rk = session.addRackFromPreset (f, eid, errs)) selectRack (rk->getId());
+                PresetDialogs::reportErrors (errs);
+            };
+            if (r == 4999) { PresetDialogs::browse (fromPreset); return; }
+            if (r >= 5000 && r - 5000 < presets.size()) { fromPreset (presets[r - 5000]); return; }
             if (r < 1000) return;
             auto engines = session.getEngines();
             const int ei = (r - 1000) / 10, ch = (r - 1000) % 10;
@@ -646,6 +660,8 @@ namespace bal::ui
         m.addItem (2, "Monter", row > 0);
         m.addItem (3, "Descendre", row < getNumRows() - 1);
         m.addSeparator();
+        m.addItem (5, BAL_TR ("Enregistrer comme preset de rack…"));
+        m.addSeparator();
         m.addItem (4, "Supprimer le rack");
         branding::addToMenu (m);
         m.showMenuAsync ({}, [this, r, row] (int res)
@@ -653,6 +669,7 @@ namespace bal::ui
             if (res == 1) { ControlTarget t; t.type = ControlTarget::Type::rackMute; t.rackId = r->getId(); session.setTargetValue (t, r->mute.load() ? 0.0f : 1.0f, Session::ChangeSource::ui); }
             if (res == 2) session.moveRack (r->getId(), row - 1);
             if (res == 3) session.moveRack (r->getId(), row + 1);
+            if (res == 5) PresetDialogs::save (r->name, [this, r] (const juce::File& f) { return session.saveRackPreset (*r, f); });
             if (res == 4)
                 juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, "Supprimer", BAL_TR ("Supprimer le rack « ") + r->name + BAL_TR (" » et ses plugins ?"),
                     "Supprimer", "Annuler", nullptr, juce::ModalCallbackFunction::create ([this, r] (int ok) { if (ok == 1) session.removeRack (r->getId()); }));
@@ -717,7 +734,7 @@ namespace bal::ui
         class AboutBox : public juce::Component
         {
         public:
-            AboutBox() { setSize (480, 310); }
+            AboutBox() { setSize (500, 350); }
             void paint (juce::Graphics& g) override
             {
                 g.fillAll (col::bg);
@@ -732,10 +749,11 @@ namespace bal::ui
                 g.setColour (col::dim);
                 g.setFont (juce::FontOptions (13.0f));
                 g.drawFittedText (BAL_TR ("Hôte de plugins pour le spectacle vivant : racks d'effets, sandbox anti-crash, snapshots, "
-                                          "contrôle MIDI / OSC, timecode, lecteur audio avec cue list et pads.\n\n"
+                                          "contrôle MIDI / OSC, timecode, lecteur audio avec cue list et pads, multipiste.\n\n"
+                                          "Conçu par French AV — développé avec Claude (Anthropic).\n\n"
                                           "Logiciel libre sous licence AGPLv3, fourni tel quel : testez-le avant votre premier show.\n"
                                           "Construit avec JUCE. ASIO est une marque de Steinberg Media Technologies GmbH."),
-                                  r.removeFromTop (140), juce::Justification::topLeft, 8);
+                                  r.removeFromTop (180), juce::Justification::topLeft, 10);
                 branding::draw (g, r.removeFromBottom (30).toFloat(), juce::Justification::centredLeft, col::text, 16.0f);
             }
         };

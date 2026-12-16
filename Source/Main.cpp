@@ -1,6 +1,8 @@
 /*  BAL — La Boîte A Live
     Hôte de plugins pour le spectacle vivant : racks de plugins, multi-moteurs audio,
-    sandbox anti-crash, snapshots, contrôle MIDI/OSC, automation sur timecode. */
+    sandbox anti-crash, snapshots, contrôle MIDI/OSC, automation sur timecode.
+
+    Conçu par French AV — développé avec Claude (Anthropic). Licence AGPLv3. */
 
 #include "UI/MainComponent.h"
 #include "UI/BalLookAndFeel.h"

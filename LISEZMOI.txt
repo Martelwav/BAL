@@ -1,4 +1,4 @@
-BAL — La Boîte A Live 1.5.0
+BAL — La Boîte A Live 1.6.0
 made by French AV
 
 Hôte de plugins pour le spectacle vivant, gratuit et open source (AGPLv3).
@@ -7,7 +7,7 @@ Logiciel fourni tel quel : testez-le avant votre premier show.
 
 INSTALLATION
 ------------
-Windows : lancez « Installer BAL 1.5.0.exe ». Aucun droit administrateur n'est nécessaire.
+Windows : lancez « Installer BAL 1.6.0.exe ». Aucun droit administrateur n'est nécessaire.
   Le logiciel n'est pas signé : si Windows affiche « Windows a protégé votre ordinateur »,
   cliquez sur « Informations complémentaires » puis « Exécuter quand même ».
 Mac : ouvrez l'archive, glissez « La Boite A Live » dans Applications.
@@ -18,24 +18,44 @@ Une session de démonstration (racks, snapshots, cue list, pads et sons) est fou
 Windows : Documents\BAL\Exemples\Demo_Concert.bal      Mac : dans l'image disque / l'archive.
 
 
-MULTIPISTE — BALANCE VIRTUELLE (nouveau en 1.5)
------------------------------------------------
+NOUVEAUTÉS 1.6
+--------------
+- Mode LIVE : cadenas dans la barre du haut (clic = verrouiller, maintenir 1 s = déverrouiller,
+  raccourci Ctrl/Cmd+L). Tout reste jouable (GO, pads, snapshots, MIDI/OSC, multipiste, MUTE et
+  BYPASS, volumes des racks) ; l'édition est verrouillée et un message s'affiche en cas de tentative.
+  Les fenêtres des plugins passent en lecture seule. BAL redémarre en LIVE s'il a été quitté verrouillé.
+- Presets (.balrack) : enregistrer un rack entier (clic droit sur le rack > Enregistrer comme preset)
+  ou une suite de plugins (clic droit sur un plugin > Enregistrer comme preset de chaîne), avec tous
+  les réglages. Rappel : « Ajouter un rack > Depuis un preset », « Ajouter un plugin > Presets »,
+  ou glisser un fichier .balrack sur le rack. Dossier : Documents/BAL/Presets.
+- Sorties multiples : un canal de rack (même mono) peut alimenter plusieurs sorties
+  (menu à cases dans l'en-tête du rack, ou plusieurs fils dans la vue Câblage).
+- Automation sur tous les paramètres de tous les plugins : bouton « + Automation » de la timeline
+  (Rack > Plugin > Paramètre), « + Dernier touché », enregistrement des mouvements faits directement
+  dans les interfaces des plugins (REC automation), valeurs lisibles sous la souris.
+- Lecteur : un clic sur un cue l'ouvre dans l'inspecteur ; double-clic ou Entrée = standby.
+- DeFeed : réaction 12 ms et sensibilité 70 % par défaut, détection plus rapide et plus fine
+  (les notes tenues avec vibrato ne sont pas creusées).
+- Plugins BAL : interrupteurs ON avec vraie LED, bandes coupées atténuées.
+- Scan des plugins en arrière-plan avec avertissement ; Réglages qui restent ouverts quand on change
+  la taille du texte ou le thème ; timecode toujours entier dans la barre du haut.
+
+
+MULTIPISTE — BALANCE VIRTUELLE
+------------------------------
 Onglet « Multipiste » (en haut, ou Ctrl/Cmd+3).
 1. Choisissez le moteur audio (la carte son du groupe), le nombre de pistes (1 à 64) et le format
    (WAV 24 bits ou 32 bits flottant).
-2. Donnez un nom à chaque piste (Grosse caisse, Basse DI, Voix lead…) et son entrée. Le nom est inscrit
-   dans chaque fichier WAV (« 01 - Grosse caisse.wav », champ titre INFO/INAM et description BWF) :
-   il réapparaît dans n'importe quel logiciel (Reaper, Pro Tools, Audition…).
+2. Pour chaque piste : son nom (inscrit dans le fichier WAV : « 01 - Grosse caisse.wav », titre INFO/INAM
+   et description BWF), l'ENTRÉE de la carte son enregistrée et la SORTIE de la carte son utilisée en lecture.
 3. Armez les pistes (bouton REC de chaque piste), nommez la prise si vous voulez, puis REC.
    Une prise = un dossier daté dans Documents/BAL/Multipistes (bouton « Dossier » pour changer).
-   L'écriture disque se fait sur un thread à part avec 8 s de tampon : l'audio n'attend jamais le disque.
-4. Balance virtuelle : choisissez la prise dans « Prise à relire », puis LECTURE.
-   « Vers les racks » : chaque piste remplace l'entrée choisie (colonne de droite) à l'entrée des racks,
-   exactement comme si le groupe jouait : réglez vos plugins, snapshots et automations sans musiciens.
-   Les entrées non relues restent en direct (talkback, micro d'ordre…).
-   « Vers les sorties de la carte » : les pistes repartent vers les sorties (retour vers la console).
-   Mute / Solo par piste, barre de position pour se déplacer dans la prise.
-Raccourcis : Ctrl/Cmd+Alt+R enregistrer / arrêter, Ctrl/Cmd+Alt+P lecture / stop.
+4. Balance virtuelle : choisissez la prise dans « Prise à relire », puis LECTURE : chaque piste repart
+   sur sa sortie de carte son (retour vers la console), Mute / Solo par piste.
+5. Timeline : forme d'onde de la prise, clic pour se déplacer, glisser dans la moitié basse pour choisir
+   une portion puis BOUCLE, marqueurs (bouton ou touche M, double-clic pour renommer, clic droit pour
+   supprimer, Alt+flèches pour aller au précédent / suivant). Marqueurs et boucle sont gardés avec la prise.
+Raccourcis : Ctrl/Cmd+Alt+R enregistrer / arrêter, Ctrl/Cmd+Alt+P lecture / stop, Espace dans l'onglet.
 
 
 NOUVEAUTÉS 1.4
@@ -135,3 +155,9 @@ OSC (port 9000)
 
 Code source, compilation et documentation complète : README.md dans l'archive du code source.
 made by French AV
+
+
+CRÉDITS
+-------
+Conçu par French AV — développé avec Claude (Anthropic).
+Construit avec JUCE (AGPLv3). ASIO est une marque de Steinberg Media Technologies GmbH.

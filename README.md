@@ -2,7 +2,7 @@
 
 <img src="Resources/icon.png" width="128" alt="logo BAL">
 
-*made by French AV 🇫🇷 · logiciel libre (AGPLv3) · version 1.5.0*
+*made by French AV 🇫🇷 · logiciel libre (AGPLv3) · version 1.6.0*
 
 Hôte de plugins pour le spectacle vivant (Windows / macOS, Linux en bonus), dans l'esprit de Live Professor :
 chaînes de plugins VST3 / AU / LV2, plusieurs moteurs audio simultanés, sandbox anti-crash,
@@ -20,7 +20,13 @@ une banque de 10 plugins maison à faible latence, et un lecteur audio façon QL
 ### Multipiste (balance virtuelle)
 
 - Enregistrement 1 à 64 pistes en WAV mono 24 / 32 bits, nom de piste inscrit dans chaque fichier (INFO/INAM + BWF), écriture disque sur thread séparé.
-- Relecture vers les entrées des racks (virtual sound check) ou vers les sorties de la carte, mute / solo, déplacement dans la prise.
+- Relecture vers les sorties de la carte (retour console, virtual sound check), mute / solo, timeline avec forme d'onde, boucle et marqueurs.
+
+### Live
+
+- **Mode LIVE** (cadenas) : l'édition est verrouillée, le jeu reste libre (GO, pads, snapshots, MIDI/OSC, mutes, bypass, volumes).
+- **Presets .balrack** : rack entier ou suite de plugins avec tous les réglages.
+- **Automation** de n'importe quel paramètre de n'importe quel plugin, y compris depuis son interface.
 
 ### Moteur audio
 
@@ -130,7 +136,7 @@ une banque de 10 plugins maison à faible latence, et un lecteur audio façon QL
 
 ## Installation
 
-Installeurs fournis : **Windows** `Installer BAL 1.5.0.exe` (sans droits administrateur, ASIO inclus).
+Installeurs fournis : **Windows** `Installer BAL 1.6.0.exe` (sans droits administrateur, ASIO inclus).
 Pour macOS, voir ci-dessous (pipeline GitHub ou compilation sur Mac). Guide rapide : `LISEZMOI.txt`.
 
 ### Installeurs Windows et macOS via GitHub (recommandé)
@@ -216,3 +222,8 @@ puis qui **se bloque** réellement (aucun bloc audio perdu ou corrompu, relance 
 BAL utilise JUCE 8 (AGPLv3 ou licence commerciale) et, sous Windows, le SDK ASIO (GPLv3 ou licence
 propriétaire gratuite de Steinberg). Distribué tel quel, le projet doit donc rester open source (AGPLv3) ;
 pour une distribution propriétaire il faut une licence JUCE commerciale et la licence ASIO propriétaire.
+
+## Crédits
+
+Conçu par **French AV** 🇫🇷 — développé avec **Claude** (Anthropic).
+Construit avec JUCE (AGPLv3). ASIO est une marque de Steinberg Media Technologies GmbH.

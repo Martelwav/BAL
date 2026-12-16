@@ -104,13 +104,21 @@ namespace bal
 
     void AutomationPlayer::targetChanged (const ControlTarget& t, float value)
     {
+        targetChangedAt (t, value, session.timecode.getPositionSeconds());
+    }
+
+    void AutomationPlayer::targetChangedAt (const ControlTarget& t, float value, double now)
+    {
         if (! recordArmed.load() || t.isTrigger() || ! session.timecode.isRunning()) return;
-        const double now = session.timecode.getPositionSeconds();
         const juce::ScopedLock sl (lock);
         auto* lane = findLane (t);
         if (lane == nullptr) { lanes.push_back ({}); lane = &lanes.back(); lane->target = t; }
         auto& last = lastRecordTime[lane->id];
-        if (now - last < 0.02 && ! t.isToggle()) return;   // décimation à 50 points/s
+        if (now - last < 0.02 && ! t.isToggle())   // décimation à 50 points/s : on garde la dernière valeur
+        {
+            if (! lane->points.empty() && std::abs (lane->points.back().time - last) < 1.0e-9) lane->points.back().value = value;
+            return;
+        }
         last = now;
         lane->addPoint (now, value);
         lastApplied[lane->id] = value;

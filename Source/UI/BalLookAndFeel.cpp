@@ -255,10 +255,17 @@ namespace bal::ui
         }
         else
         {
+            const bool lit = getToggleState() && getClickingTogglesState() && style.isEmpty();
+            if (lit)   // interrupteur actif (compensation, câblage, boucle…) : liseré ambre permanent + halo
+            {
+                g.setColour (col::accent.withAlpha (0.25f));
+                g.fillRoundedRectangle (r.expanded (2.5f), 7.0f);
+                base = col::accent.withMultipliedBrightness (0.35f).withSaturation (0.5f);
+            }
             g.setGradientFill (juce::ColourGradient (base.brighter (over ? 0.12f : 0.05f), 0, r.getY(), base.darker (0.06f), 0, r.getBottom(), false));
             g.fillRoundedRectangle (r.translated (0, down ? 1.0f : 0.0f), 5.0f);
-            g.setColour (over ? col::accent : col::line);
-            g.drawRoundedRectangle (r, 5.0f, 1.0f);
+            g.setColour (lit ? col::accent : over ? col::accent : col::line);
+            g.drawRoundedRectangle (r, 5.0f, lit ? 2.0f : 1.0f);
         }
         const auto ink = style == "primary" ? col::amberInk : style == "neon" ? juce::Colour (0xff0b0a1a) : style == "go" ? juce::Colour (0xff06210f) : (iconColour.isTransparent() ? col::text : iconColour);
         auto content = r.reduced (6, 4);

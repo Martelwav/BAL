@@ -190,7 +190,21 @@ namespace bal
 
     juce::String InProcessRunner::getParameterText (int i) const
     {
-        if (auto* p = proc->getParameters()[i]) return p->getCurrentValueAsText() + " " + p->getLabel();
+        if (auto* p = proc->getParameters()[i])
+        {
+            const auto txt = p->getCurrentValueAsText(), lab = p->getLabel();
+            return (lab.isEmpty() || txt.containsIgnoreCase (lab) ? txt : txt + " " + lab).trim();
+        }
+        return {};
+    }
+
+    juce::String InProcessRunner::getParameterTextFor (int i, float v) const
+    {
+        if (auto* p = proc->getParameters()[i])
+        {
+            const auto txt = p->getText (v, 32), lab = p->getLabel();
+            return (lab.isEmpty() || txt.containsIgnoreCase (lab) ? txt : txt + " " + lab).trim();
+        }
         return {};
     }
 
@@ -210,11 +224,12 @@ namespace bal
         return lastTouched.load();
     }
 
-    void InProcessRunner::audioProcessorParameterChanged (juce::AudioProcessor*, int index, float)
+    void InProcessRunner::audioProcessorParameterChanged (juce::AudioProcessor*, int index, float value)
     {
         if (settingFromHost) return;
         lastTouched.store (index);
         touchCounter.fetch_add (1);
+        pushUserEvent (this, index, value);   // enregistrable par l'automation (REC)
     }
 
     void InProcessRunner::audioProcessorParameterChangeGestureBegin (juce::AudioProcessor*, int index)

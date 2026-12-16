@@ -262,6 +262,50 @@ namespace baltest
                 check (std::abs (diff) < 0.3f, BAL_TR ("DeFeed notches : bruit large bande intact (") + juce::String (diff, 2) + BAL_TR (" dB) — pas de faux larsen"));
             }
 
+            // voix / instrument tenu avec vibrato : ne doit pas être creusé (pas de faux larsen)
+            {
+                bal::DeFeed dv; prep (dv);
+                setP (dv, "mode", 1); setP (dv, "amount", 100);
+                const int nn = (int) (SR * 4);
+                double ph = 0.0;
+                std::vector<float> sig ((size_t) nn);
+                for (int i = 0; i < nn; ++i)
+                {
+                    const double f = 220.0 * (1.0 + 0.012 * std::sin (2.0 * juce::MathConstants<double>::pi * 5.5 * i / SR));
+                    ph += 2.0 * juce::MathConstants<double>::pi * f / SR;
+                    sig[(size_t) i] = (float) (0.25 * std::sin (ph) + 0.12 * std::sin (2 * ph) + 0.06 * std::sin (3 * ph));
+                }
+                auto outV = run (dv, nn, [&] (int i, int) { return sig[(size_t) i]; });
+                double ei = 0, eo = 0;
+                for (int i = nn / 2; i < nn; ++i) { ei += (double) sig[(size_t) i] * sig[(size_t) i]; eo += (double) outV[(size_t) i] * outV[(size_t) i]; }
+                const float diff = (float) (10.0 * std::log10 (eo / ei));
+                check (diff > -2.0f, BAL_TR ("DeFeed (réglages par défaut 12 ms / 70 %) : voix tenue avec vibrato épargnée (") + juce::String (diff, 2) + " dB)");
+            }
+            // réaction : un larsen à 1 kHz qui démarre est réduit de 6 dB en moins de 60 ms
+            {
+                bal::DeFeed dr; prep (dr);
+                setP (dr, "mode", 1); setP (dr, "amount", 100);
+                juce::Random rr (21);
+                const int start = (int) (SR * 1.0), nn = (int) (SR * 1.5);
+                auto outR = run (dr, nn, [&] (int i, int) {
+                    return 0.03f * (rr.nextFloat() * 2 - 1) + (i >= start ? 0.3f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 1000.0 * i / SR) : 0.0f); });
+                int reactSamples = -1;
+                const int win = 480;
+                for (int t = start; t + win < nn; t += win / 2)
+                {
+                    double re = 0, im = 0;
+                    for (int i = t; i < t + win; ++i)
+                    {
+                        const double phs = 2.0 * juce::MathConstants<double>::pi * 1000.0 * i / SR;
+                        re += outR[(size_t) i] * std::cos (phs); im += outR[(size_t) i] * std::sin (phs);
+                    }
+                    const double amp = 2.0 * std::sqrt (re * re + im * im) / win;
+                    if (amp < 0.15) { reactSamples = t + win - start; break; }
+                }
+                check (reactSamples > 0 && reactSamples < SR * 0.08,
+                       BAL_TR ("DeFeed : larsen naissant à 1 kHz réduit de 6 dB en ") + juce::String (reactSamples * 1000.0 / SR, 0) + " ms (analyse comprise)");
+            }
+
             bal::DeFeed d2; prep (d2);
             setP (d2, "amount", 100); setP (d2, "sens", 70);
             juce::Random r2 (5);

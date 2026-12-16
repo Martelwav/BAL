@@ -34,9 +34,9 @@ namespace bal
             APVTS::ParameterLayout l;
             auto g = makeGroup ("main", "DeFeed");
             g->addChild (makeFloat ("amount", "Amount", 0.0f, 100.0f, 70.0f, 0.0f, "%"));
-            g->addChild (makeFloat ("sens", "Sensitivity", 0.0f, 100.0f, 50.0f, 0.0f, "%"));
+            g->addChild (makeFloat ("sens", "Sensitivity", 0.0f, 100.0f, 70.0f, 0.0f, "%"));
             g->addChild (makeFloat ("maxred", "Max Reduction", 3.0f, 40.0f, 20.0f, 0.0f, "dB", 0.5f));
-            g->addChild (makeFloat ("react", "Reaction", 10.0f, 500.0f, 80.0f, 80.0f, "ms"));
+            g->addChild (makeFloat ("react", "Reaction", 5.0f, 500.0f, 12.0f, 60.0f, "ms"));
             g->addChild (makeFloat ("recovery", "Recovery", 50.0f, 3000.0f, 600.0f, 500.0f, "ms"));
             l.add (std::move (g));
             auto f = makeGroup ("focus", "Focus");
@@ -89,7 +89,7 @@ namespace bal
             pos = 0;
             // détecteur haute résolution (chemin d'analyse uniquement)
             detN = sr > 70000.0 ? 8192 : 4096;
-            detHop = detN / 4;
+            detHop = detN / 16;          // analyse toutes les ~5 ms : réaction de 12 ms réellement tenue
             detFft = std::make_unique<juce::dsp::FFT> (juce::roundToInt (std::log2 ((double) detN)));
             detWin.assign ((size_t) detN, 0.0f);
             for (int i = 0; i < detN; ++i) detWin[(size_t) i] = 0.5f - 0.5f * std::cos (2.0f * juce::MathConstants<float>::pi * (float) i / (float) detN);
@@ -100,6 +100,10 @@ namespace bal
             detStab.assign ((size_t) detN / 2 + 1, 0.0f);
             detMag.assign ((size_t) detN / 2 + 1, -120.0f);
             detPers.assign ((size_t) detN / 2 + 1, 0.0f);
+            detIfHist.assign ((size_t) (detN / 2 + 1) * ifHistLen, 0.0f);
+            detMagHist.assign ((size_t) (detN / 2 + 1) * ifHistLen, -120.0f);
+            risingUntil.assign ((size_t) detN / 2 + 1, 0);
+            ifHistPos = 0;
             detPos = 0; detCount = 0;
             for (auto& nt : notches) nt = Notch();
             lastMode = -1;
@@ -265,6 +269,7 @@ namespace bal
             const float aAtt = (float) (1.0 - std::exp (-1.0 / (juce::jmax (5.0f, v (pReact)) * 0.001 * frameRate)));
             const float aRel = (float) (1.0 - std::exp (-1.0 / (juce::jmax (20.0f, v (pRec)) * 0.001 * frameRate)));
             const float norm = 4.0f / (float) detN;
+            const float tolHz = 1.0f - 0.4f * sens;      // écart-type toléré de la fréquence (Hz)
 
             for (int i = 0; i < detN; ++i) detSpec[(size_t) i] = detRing[(size_t) ((detPos + i) % detN)] * detWin[(size_t) i];
             std::fill (detSpec.begin() + detN, detSpec.end(), 0.0f);
@@ -283,6 +288,10 @@ namespace bal
                 detPrevDphi[(size_t) k] = dphi;
                 detStab[(size_t) k] = 0.6f * detStab[(size_t) k] + 0.4f * (1.0f - std::abs (ddphi) / juce::MathConstants<float>::pi);
                 mag[(size_t) k] = 20.0f * std::log10 (m * norm + 1.0e-9f);
+                // stabilité de la fréquence instantanée sur ~80 ms : un larsen ne bouge pas d'un hertz,
+                // une voix (vibrato), un instrument joué ou du bruit, si
+                detIfHist[(size_t) k * ifHistLen + (size_t) ifHistPos] = (float) ((k + dphi * detN / (juce::MathConstants<float>::twoPi * detHop)) * binHz);
+                detMagHist[(size_t) k * ifHistLen + (size_t) ifHistPos] = mag[(size_t) k];
             }
 
             // score par case, puis persistance
@@ -298,13 +307,35 @@ namespace bal
                         if (j >= 1 && j < K && std::abs (j - k) > 2) { sum += mag[(size_t) j]; ++cnt; }
                     const float prom = mag[(size_t) k] - (cnt ? (float) (sum / cnt) : mag[(size_t) k]);
                     const float st = juce::jmax (detStab[(size_t) k], juce::jmax (detStab[(size_t) (k - 1)], detStab[(size_t) (k + 1)]));
-                    const float sc = juce::jlimit (0.0f, 1.0f, (st - stabThresh) / juce::jmax (0.02f, 1.0f - stabThresh));
+                    const float phaseScore = juce::jlimit (0.0f, 1.0f, (st - stabThresh) / juce::jmax (0.02f, 1.0f - stabThresh));
+                    // Un larsen naissant MONTE (croissance exponentielle) à fréquence fixe : on le juge sur ~50 ms.
+                    // Un son déjà installé est jugé sur ~210 ms : une voix avec vibrato ou un instrument joué
+                    // bouge forcément sur cette durée, un larsen non.
+                    const float* hst = detIfHist.data() + (size_t) k * ifHistLen;
+                    const float* mh = detMagHist.data() + (size_t) k * ifHistLen;
+                    auto sdOver = [&] (int count)
+                    {
+                        float mean = 0.0f;
+                        for (int j = 0; j < count; ++j) mean += hst[(ifHistPos - j + ifHistLen) % ifHistLen];
+                        mean /= (float) count;
+                        float var = 0.0f;
+                        for (int j = 0; j < count; ++j) { const float d = hst[(ifHistPos - j + ifHistLen) % ifHistLen] - mean; var += d * d; }
+                        return std::sqrt (var / (float) count);
+                    };
+                    const float growth = mh[ifHistPos] - mh[(ifHistPos - shortLen + 1 + ifHistLen) % ifHistLen];   // dB sur ~50 ms
+                    if (growth > 6.0f) risingUntil[(size_t) k] = frameCounter + 60;   // ~320 ms de « fenêtre courte »
+                    const bool rising = frameCounter < risingUntil[(size_t) k];
+                    const float sd = rising ? sdOver (shortLen) : sdOver (ifHistLen);
+                    const float steady = juce::jlimit (0.0f, 1.0f, 1.0f - (sd - 0.3f * tolHz) / tolHz);
+                    const float sc = juce::jmin (phaseScore, steady);
                     const float pc = juce::jlimit (0.0f, 1.0f, (prom - promThresh) / 6.0f);
                     score = sc * pc;
                 }
                 auto& pv = detPers[(size_t) k];
                 pv += (score > pv ? aAtt : aRel) * (score - pv);
             }
+
+            ifHistPos = (ifHistPos + 1) % ifHistLen;
 
             // affectation des coupe-bandes aux pics persistants
             for (auto& nt : notches) if (nt.active) nt.targetDb = 0.0f;
@@ -449,7 +480,11 @@ namespace bal
         int N = 256, hop = 64, order = 8, pos = 0;
         std::atomic<float> *pAmount, *pSens, *pMax, *pReact, *pRec, *pLo, *pHi, *pListen, *pMode, *pXover;
         std::unique_ptr<juce::dsp::FFT> detFft;
-        std::vector<float> detWin, detRing, detSpec, detPrevPhase, detPrevDphi, detStab, detMag, detPers;
+        std::vector<float> detWin, detRing, detSpec, detPrevPhase, detPrevDphi, detStab, detMag, detPers, detIfHist;
+        static constexpr int ifHistLen = 40, shortLen = 6;
+        std::vector<float> detMagHist;
+        std::vector<int> risingUntil;
+        int ifHistPos = 0;
         int detN = 4096, detHop = 1024, detPos = 0, detCount = 0, frameCounter = 0, lastMode = -1;
         std::array<Notch, maxNotches> notches;
     };

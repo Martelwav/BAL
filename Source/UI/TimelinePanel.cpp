@@ -1,5 +1,6 @@
 #include "../BalBranding.h"
 #include "TimelinePanel.h"
+#include "LiveLock.h"
 #include "SnapshotPanel.h"
 
 namespace bal::ui
@@ -38,6 +39,25 @@ namespace bal::ui
             copyBtn.setTooltip ("Copier la portion (Ctrl/Cmd + C)");
             pasteBtn.setTooltip (BAL_TR ("Coller à la tête de lecture ou au dernier clic (Ctrl/Cmd + V)"));
             for (auto* b : std::initializer_list<juce::Component*> { &selectTool, &grid, &copyBtn, &cutBtn, &pasteBtn, &delBtn }) addAndMakeVisible (b);
+
+            // pistes d'automation sur n'importe quel paramètre de n'importe quel plugin
+            addLaneBtn.onClick = [this] { if (! blockedByLiveLock (&addLaneBtn)) showAddLaneMenu(); };
+            addLastBtn.onClick = [this]
+            {
+                if (blockedByLiveLock (&addLastBtn)) return;
+                const auto t = session.getLastTouchedTarget();
+                if (! t.isValid())
+                {
+                    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Automation",
+                        BAL_TR ("Bougez d'abord un réglage dans l'éditeur d'un plugin, puis cliquez ici."));
+                    return;
+                }
+                addLane (t);
+            };
+            addLaneBtn.setTooltip (BAL_TR ("Ajouter une piste d'automation : Rack › Plugin › Paramètre (tous les plugins, BAL et VST3 / AU)"));
+            addLastBtn.setTooltip (BAL_TR ("Créer la piste du dernier réglage touché dans l'éditeur d'un plugin"));
+            addAndMakeVisible (addLaneBtn);
+            addAndMakeVisible (addLastBtn);
             setWantsKeyboardFocus (true);
         }
 
@@ -73,7 +93,10 @@ namespace bal::ui
             bar.removeFromLeft (12);
             selectTool.setBounds (bar.removeFromLeft (92)); bar.removeFromLeft (4);
             grid.setBounds (bar.removeFromLeft (130)); bar.removeFromLeft (4);
-            for (auto* b : { &copyBtn, &cutBtn, &pasteBtn, &delBtn }) { b->setBounds (bar.removeFromLeft (70)); bar.removeFromLeft (3); }
+            for (auto* b : { &copyBtn, &cutBtn, &pasteBtn, &delBtn }) { b->setBounds (bar.removeFromLeft (62)); bar.removeFromLeft (3); }
+            bar.removeFromLeft (10);
+            addLaneBtn.setBounds (bar.removeFromLeft (124)); bar.removeFromLeft (4);
+            addLastBtn.setBounds (bar.removeFromLeft (136));
             zoomOut.setBounds (bar.removeFromRight (70));
             bar.removeFromRight (4);
             zoomIn.setBounds (bar.removeFromRight (70));
@@ -167,6 +190,26 @@ namespace bal::ui
                     g.drawFittedText (BAL_TR ("Aucune automation. Clic droit sur un potard / bouton > « Ajouter un point d'automation », ") +
                                       BAL_TR ("ou armez REC et bougez les commandes pendant que le timecode défile."),
                                       content.withTrimmedLeft (headerW).reduced (10), juce::Justification::topLeft, 3);
+                }
+            }
+
+            // valeur lisible sous la souris
+            if (hoverLane >= 0)
+            {
+                const juce::ScopedLock sl (session.automation->lock);
+                if (hoverLane < (int) session.automation->lanes.size())
+                {
+                    auto& l = session.automation->lanes[(size_t) hoverLane];
+                    const double t = xToTime (hoverPos.x);
+                    const auto txt = TimecodeFrame::fromSeconds (t + session.timecode.offsetSeconds.load(), session.timecode.getFps()).toString()
+                                     + "   " + session.describeValue (l.target, l.points.empty() ? 0.0f : l.valueAt (t));
+                    g.setFont (uiFont (12.0f, true));
+                    const float w = textWidth (g.getCurrentFont(), txt) + 14.0f;
+                    juce::Rectangle<float> box (juce::jmin (hoverPos.x + 12.0f, (float) getWidth() - w - 4.0f), hoverPos.y - 26.0f, w, 20.0f);
+                    g.setColour (col::panel2.withAlpha (0.95f));
+                    g.fillRoundedRectangle (box, 4.0f);
+                    g.setColour (col::text);
+                    g.drawText (txt, box, juce::Justification::centred);
                 }
             }
 
@@ -316,6 +359,13 @@ namespace bal::ui
             dragCue = dragLane = dragPoint = -1;
         }
 
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            const int l = e.x > headerW ? laneAt (e.y) : -1;
+            if (l != hoverLane || l >= 0) { hoverLane = l; hoverPos = e.position; repaint(); }
+        }
+        void mouseExit (const juce::MouseEvent&) override { hoverLane = -1; repaint(); }
+
         void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
         {
             if (e.mods.isCommandDown() || e.mods.isCtrlDown())
@@ -359,6 +409,76 @@ namespace bal::ui
         }
 
     private:
+        void addLane (const ControlTarget& t)
+        {
+            {
+                const juce::ScopedLock sl (session.automation->lock);
+                for (auto& l : session.automation->lanes) if (l.target == t) return;   // déjà présente
+                AutomationLane l; l.target = t;
+                // point de départ = valeur actuelle : la piste ne change rien tant qu'on ne la modifie pas
+                l.addPoint (juce::jmax (0.0, session.timecode.getPositionSeconds()), session.getTargetValue (t));
+                session.automation->lanes.push_back (l);
+            }
+            session.markDirty();
+            repaint();
+        }
+
+        void showAddLaneMenu()
+        {
+            juce::PopupMenu m;
+            std::vector<ControlTarget> targets;
+            auto item = [&] (juce::PopupMenu& menu, const ControlTarget& t, const juce::String& label)
+            {
+                targets.push_back (t);
+                menu.addItem ((int) targets.size(), label);
+            };
+            for (auto& rack : session.getAllRacksOrdered())
+            {
+                juce::PopupMenu rm;
+                ControlTarget rt; rt.rackId = rack->getId();
+                rt.type = ControlTarget::Type::rackInGain;  item (rm, rt, BAL_TR ("Volume d'entrée du rack"));
+                rt.type = ControlTarget::Type::rackOutGain; item (rm, rt, BAL_TR ("Volume de sortie du rack"));
+                rt.type = ControlTarget::Type::rackMute;    item (rm, rt, BAL_TR ("Mute du rack"));
+                for (auto& slot : rack->getSlots())
+                {
+                    juce::PopupMenu sm;
+                    ControlTarget st; st.slotId = slot->getId(); st.rackId = rack->getId();
+                    juce::PopupMenu bal;
+                    st.type = ControlTarget::Type::slotBypass;  item (bal, st, "Bypass");
+                    st.type = ControlTarget::Type::slotMute;    item (bal, st, "Mute");
+                    st.type = ControlTarget::Type::slotInGain;  item (bal, st, BAL_TR ("Gain d'entrée"));
+                    st.type = ControlTarget::Type::slotOutGain; item (bal, st, "Gain de sortie");
+                    st.type = ControlTarget::Type::slotMix;     item (bal, st, "Dry / wet");
+                    sm.addSubMenu (BAL_TR ("Réglages BAL du slot"), bal);
+                    sm.addSeparator();
+                    // tous les paramètres du plugin (sous-menus de 40 si le plugin en a beaucoup)
+                    const int np = slot->getNumParameters();
+                    st.type = ControlTarget::Type::slotParam;
+                    if (np <= 40)
+                        for (int i = 0; i < np; ++i) { st.param = i; item (sm, st, slot->getParameterName (i)); }
+                    else
+                        for (int a = 0; a < np; a += 40)
+                        {
+                            juce::PopupMenu part;
+                            for (int i = a; i < juce::jmin (np, a + 40); ++i) { st.param = i; item (part, st, slot->getParameterName (i)); }
+                            sm.addSubMenu (BAL_TR ("Paramètres ") + juce::String (a + 1) + "–" + juce::String (juce::jmin (np, a + 40)), part);
+                        }
+                    rm.addSubMenu (slot->getName(), sm, slot->isLoaded());
+                }
+                m.addSubMenu (rack->name, rm);
+            }
+            if (targets.empty()) m.addItem (-1, BAL_TR ("(aucun rack)"), false);
+            juce::Component::SafePointer<Timeline> safe (this);
+            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addLaneBtn), [safe, targets] (int r)
+            {
+                if (safe != nullptr && r > 0 && r <= (int) targets.size()) safe->addLane (targets[(size_t) r - 1]);
+            });
+        }
+
+        juce::TextButton addLaneBtn { "+ Automation" }, addLastBtn { BAL_TR ("+ Dernier touché") };
+        int hoverLane = -1;
+        juce::Point<float> hoverPos;
+
         bool hasSelection() const { return selEnd - selStart > 1.0e-3; }
 
         double gridStep() const

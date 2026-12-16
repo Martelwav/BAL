@@ -31,6 +31,18 @@ namespace bal
         virtual juce::String getParameterName (int index) const = 0;
         virtual float getParameterValue (int index) const = 0;
         virtual juce::String getParameterText (int index) const = 0;
+        /** Texte d'une valeur quelconque (pour la timeline d'automation). */
+        virtual juce::String getParameterTextFor (int index, float normalised) const { juce::ignoreUnused (index); return juce::String (juce::roundToInt (normalised * 100.0f)) + " %"; }
+
+        /** Mouvements faits par l'utilisateur dans l'éditeur d'un plugin (file sans verrou, lue par l'automation). */
+        struct UserParamEvent { const PluginRunner* runner; int index; float value; double timeMs; };
+        static juce::AbstractFifo& userEventFifo()            { static juce::AbstractFifo f (2048); return f; }
+        static std::array<UserParamEvent, 2048>& userEvents() { static std::array<UserParamEvent, 2048> e {}; return e; }
+        static void pushUserEvent (const PluginRunner* r, int index, float value)
+        {
+            const auto w = userEventFifo().write (1);
+            if (w.blockSize1 > 0) userEvents()[(size_t) w.startIndex1] = { r, index, value, juce::Time::getMillisecondCounterHiRes() };
+        }
         virtual void setParameterValue (int index, float normalised) = 0;
         /** Dernier paramètre touché dans l'interface du plugin (pour le MIDI learn). */
         virtual int getLastTouchedParameter (uint32_t& changeCounter) const = 0;
@@ -106,6 +118,7 @@ namespace bal
         juce::String getParameterName (int index) const override;
         float getParameterValue (int index) const override;
         juce::String getParameterText (int index) const override;
+        juce::String getParameterTextFor (int index, float normalised) const override;
         void setParameterValue (int index, float normalised) override;
         int getLastTouchedParameter (uint32_t& counter) const override;
 
