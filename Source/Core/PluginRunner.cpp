@@ -22,8 +22,8 @@ namespace bal
             g.fillRect (band);
             g.setColour (juce::Colours::white);
             g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
-            g.drawText (flash > 0 ? juce::String::fromUTF8 ("Mode LIVE : édition verrouillée — déverrouillez avec le cadenas de BAL")
-                                  : juce::String::fromUTF8 ("MODE LIVE — lecture seule"), band, juce::Justification::centred);
+            g.drawText (flash > 0 ? BAL_TR ("Mode LIVE : édition verrouillée — déverrouillez avec le cadenas de BAL")
+                                  : BAL_TR ("MODE LIVE — lecture seule"), band, juce::Justification::centred);
         }
         void mouseDown (const juce::MouseEvent&) override { flash = 12; repaint(); }
         void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override {}
@@ -133,7 +133,7 @@ namespace bal
         if (InternalPlugins::isInternal (desc))
         {
             auto p = InternalPlugins::create (desc.name);
-            if (p == nullptr) error = "Plugin interne inconnu : " + desc.name;
+            if (p == nullptr) error = BAL_TR ("Plugin interne inconnu : ") + desc.name;
             return p;
         }
         auto inst = fm.createPluginInstance (desc, sampleRate, blockSize, error);

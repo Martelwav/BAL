@@ -10,7 +10,7 @@ namespace bal
     {
         std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (f));
         if (reader == nullptr) { error = BAL_TR ("Format non reconnu ou fichier introuvable : ") + f.getFileName(); return {}; }
-        if (reader->lengthInSamples <= 0) { error = "Fichier vide : " + f.getFileName(); return {}; }
+        if (reader->lengthInSamples <= 0) { error = BAL_TR ("Fichier vide : ") + f.getFileName(); return {}; }
 
         auto m = std::make_shared<CueMedia>();
         m->file = f;
@@ -180,7 +180,7 @@ namespace bal
                 if (alive.expired()) return;
                 cue->media = media;
                 cue->loadError = err;
-                if (err.isNotEmpty()) session.notify ("Lecteur : " + err);
+                if (err.isNotEmpty()) session.notify (BAL_TR ("Lecteur : ") + err);
                 sendChangeMessage();
             });
         });

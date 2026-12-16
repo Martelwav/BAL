@@ -4,7 +4,7 @@
 namespace bal::ui
 {
     SnapshotPanel::SnapshotPanel (Session& s)
-        : session (s), prevBtn (s, BAL_TR ("PRÉCÉDENT")), nextBtn (s, "SUIVANT")
+        : session (s), prevBtn (s, BAL_TR ("PRÉCÉDENT")), nextBtn (s, BAL_TR ("SUIVANT"))
     {
         list.setModel (this);
         list.setRowHeight (30);
@@ -22,7 +22,7 @@ namespace bal::ui
             const int i = list.getSelectedRow();
             if (i < 0) return;
             juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, BAL_TR ("Mettre à jour"),
-                BAL_TR ("Remplacer le contenu de « ") + session.snapshots[(size_t) i].name + BAL_TR (" » par l'état actuel ?"), "Remplacer", "Annuler", nullptr,
+                BAL_TR ("Remplacer le contenu de « ") + session.snapshots[(size_t) i].name + BAL_TR (" » par l'état actuel ?"), BAL_TR ("Remplacer"), BAL_TR ("Annuler"), nullptr,
                 juce::ModalCallbackFunction::create ([this, i] (int r) { if (r == 1) session.updateSnapshot (i); }));
         };
         recallBtn.onClick = [this] { session.recallSnapshot (list.getSelectedRow()); };
@@ -31,8 +31,8 @@ namespace bal::ui
         {
             const int i = list.getSelectedRow();
             if (i < 0) return;
-            juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, "Supprimer",
-                BAL_TR ("Supprimer le snapshot « ") + session.snapshots[(size_t) i].name + BAL_TR (" » ?"), "Supprimer", "Annuler", nullptr,
+            juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, BAL_TR ("Supprimer"),
+                BAL_TR ("Supprimer le snapshot « ") + session.snapshots[(size_t) i].name + BAL_TR (" » ?"), BAL_TR ("Supprimer"), BAL_TR ("Annuler"), nullptr,
                 juce::ModalCallbackFunction::create ([this, i] (int r) { if (r == 1) { session.deleteSnapshot (i); refresh(); } }));
         };
         upBtn.onClick = [this]
@@ -63,7 +63,7 @@ namespace bal::ui
         nextBtn.onClick = [this] { session.setTargetValue (nextBtn.target, 1.0f, Session::ChangeSource::ui); };
         setButtonStyle (nextBtn, "go");
         setButtonStyle (storeBtn, "primary");
-        prevBtn.setTooltip ("Clic droit : MIDI/OSC learn");
+        prevBtn.setTooltip (BAL_TR ("Clic droit : MIDI/OSC learn"));
         nextBtn.setTooltip (BAL_TR ("Clic droit : MIDI/OSC learn  ·  clavier : Page suivante / flèche droite"));
 
         for (auto* b : { &storeBtn, &updateBtn, &recallBtn, &renameBtn, &deleteBtn, &upBtn, &downBtn })
@@ -120,10 +120,10 @@ namespace bal::ui
     void SnapshotPanel::rename (int i)
     {
         if (i < 0) return;
-        auto* w = new juce::AlertWindow ("Renommer le snapshot", {}, juce::MessageBoxIconType::NoIcon);
+        auto* w = new juce::AlertWindow (BAL_TR ("Renommer le snapshot"), {}, juce::MessageBoxIconType::NoIcon);
         w->addTextEditor ("name", session.snapshots[(size_t) i].name);
         w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
-        w->addButton ("Annuler", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        w->addButton (BAL_TR ("Annuler"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
         w->enterModalState (true, juce::ModalCallbackFunction::create ([this, w, i] (int r)
         {
             if (r == 1 && i < (int) session.snapshots.size())

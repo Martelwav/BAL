@@ -303,7 +303,7 @@ namespace bal
                                                        bool sandbox, juce::String& error)
     {
         auto r = findRack (rackId);
-        if (r == nullptr) { error = "Rack introuvable"; return nullptr; }
+        if (r == nullptr) { error = BAL_TR ("Rack introuvable"); return nullptr; }
         auto slot = std::make_shared<PluginSlot>();
         if (! slot->load (pluginManager, desc, sandbox, r->getNumChannels(), r->getSampleRate(), r->getBlockSize(), error))
             return nullptr;
@@ -490,15 +490,15 @@ namespace bal
             case T::rackOutGain: return rn + BAL_TR (" › Gain sortie");
             case T::snapshotRecall: return "Snapshot " + juce::String (t.index + 1)
                                            + (juce::isPositiveAndBelow (t.index, (int) snapshots.size()) ? " (" + snapshots[(size_t) t.index].name + ")" : juce::String());
-            case T::snapshotNext: return "Snapshot suivant";
+            case T::snapshotNext: return BAL_TR ("Snapshot suivant");
             case T::snapshotPrev: return BAL_TR ("Snapshot précédent");
-            case T::transportPlay: return "Transport : lecture";
-            case T::transportStop: return "Transport : stop";
-            case T::cueGo:       return "Lecteur : GO";
+            case T::transportPlay: return BAL_TR ("Transport : lecture");
+            case T::transportStop: return BAL_TR ("Transport : stop");
+            case T::cueGo:       return BAL_TR ("Lecteur : GO");
             case T::cueStopAll:  return BAL_TR ("Lecteur : stop tout (fondu)");
             case T::padTrigger:  return "Pad " + juce::String (t.index + 1)
                                         + (juce::isPositiveAndBelow (t.index, AudioPlayer::numPads) && player->pads[(size_t) t.index] ? " (" + player->pads[(size_t) t.index]->name + ")" : juce::String());
-            case T::cuePlay:     return "Cue audio " + juce::String (t.index + 1);
+            case T::cuePlay:     return BAL_TR ("Cue audio ") + juce::String (t.index + 1);
             case T::none: break;
         }
         return BAL_TR ("—");
@@ -672,9 +672,9 @@ namespace bal
     bool Session::loadFromFile (const juce::File& f, juce::StringArray& errors)
     {
         auto xml = juce::parseXML (f);
-        if (xml == nullptr) { errors.add ("Fichier illisible : " + f.getFullPathName()); return false; }
+        if (xml == nullptr) { errors.add (BAL_TR ("Fichier illisible : ") + f.getFullPathName()); return false; }
         auto v = juce::ValueTree::fromXml (*xml);
-        if (! v.hasType ("BALSESSION")) { errors.add ("Ce n'est pas une session BAL"); return false; }
+        if (! v.hasType ("BALSESSION")) { errors.add (BAL_TR ("Ce n'est pas une session BAL")); return false; }
         const auto previous = currentFile;
         currentFile = f; // permet au lecteur de retrouver les fichiers audio à côté de la session
         const bool ok = loadFromValueTree (v, errors);
@@ -971,8 +971,7 @@ namespace bal
             if (h.state != AudioEngine::Health::ok) v.push_back ({ e->getId(), e->name, h.state, h.message, split });
             else if (split)
                 v.push_back ({ e->getId(), e->name, AudioEngine::Health::unstable,
-                               BAL_TR ("entrée et sortie sur deux périphériques différents, sans horloge commune : risque de décrochages. "
-                                       "Cliquez « Synchroniser » : BAL les sépare en deux moteurs reliés par un pont d'horloge."), true });
+                               (BAL_TR ("entrée et sortie sur deux périphériques différents, sans horloge commune : risque de décrochages. ") + BAL_TR ("Cliquez « Synchroniser » : BAL les sépare en deux moteurs reliés par un pont d'horloge.")), true });
         }
         return v;
     }
@@ -1012,7 +1011,7 @@ namespace bal
                     const int c = run->getCrashCount();
                     auto& last = lastCrashCounts[s->getId()];
                     if (c > last)
-                        notify (BAL_TR ("CRASH plugin « ") + s->getName() + BAL_TR (" » (") + r->name + ") : signal en direct, relance automatique");
+                        notify (BAL_TR ("CRASH plugin « ") + s->getName() + BAL_TR (" » (") + r->name + BAL_TR (") : signal en direct, relance automatique"));
                     last = c;
                 }
             }
@@ -1027,8 +1026,8 @@ namespace bal
                 auto& last = lastEngineHealth[e->getId()];
                 if (h.state != last)
                 {
-                    if (h.state == AudioEngine::Health::disconnected) notify ("ALERTE " + e->name + " : " + h.message);
-                    else if (h.state == AudioEngine::Health::unstable) notify ("Attention " + e->name + " : " + h.message);
+                    if (h.state == AudioEngine::Health::disconnected) notify (BAL_TR ("ALERTE ") + e->name + " : " + h.message);
+                    else if (h.state == AudioEngine::Health::unstable) notify (BAL_TR ("Attention ") + e->name + " : " + h.message);
                     else notify (e->name + BAL_TR (" : audio rétabli"));
                     last = h.state;
                     sendChangeMessage();

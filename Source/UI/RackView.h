@@ -33,7 +33,7 @@ namespace bal::ui
         juce::String describeOutputs (int channel) const;
         TargetSlider inGain, outGain;
         BigMuteButton muteBtn;
-        IconButton addPluginBtn { Icon::plus, "Ajouter un plugin" },
+        IconButton addPluginBtn { Icon::plus, BAL_TR ("Ajouter un plugin") },
                    editorsBtn { Icon::editors, {}, BAL_TR ("Ouvrir d'un coup les fenêtres de tous les plugins de la chaîne") },
                    wireBtn { Icon::wires, {}, BAL_TR ("Vue câblage : entrées, chaîne (série / parallèle) et sorties reliées par des fils") },
                    pdcBtn { Icon::parallel, {}, BAL_TR ("Compensation de latence (désactivée par défaut) : aligne les branches parallèles et le dry/wet sur la latence des plugins") };

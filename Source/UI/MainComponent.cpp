@@ -35,8 +35,8 @@ namespace bal::ui
         newBtn.onClick = [this] { if (! blockedByLiveLock (&newBtn)) newSession(); };
         openBtn.onClick = [this] { if (! blockedByLiveLock (&openBtn)) openSession(); };
         saveBtn.onClick = [this] { saveSession (false); };
-        newBtn.setTooltip ("Nouvelle session (Ctrl/Cmd+N)");
-        openBtn.setTooltip ("Ouvrir une session (Ctrl/Cmd+O)");
+        newBtn.setTooltip (BAL_TR ("Nouvelle session (Ctrl/Cmd+N)"));
+        openBtn.setTooltip (BAL_TR ("Ouvrir une session (Ctrl/Cmd+O)"));
         saveBtn.setTooltip (BAL_TR ("Enregistrer (Ctrl/Cmd+S) · Enregistrer sous : Menu ou Ctrl/Cmd+Maj+S"));
         settingsBtn.onClick = [this] { if (! blockedByLiveLock (&settingsBtn)) SettingsWindow::show (session); };
         addAndMakeVisible (lockBtn);
@@ -114,6 +114,18 @@ namespace bal::ui
         topArea.addAndMakeVisible (snapshots);
 
         footerLeft.setText ("BAL " + juce::String (BAL_VERSION_STRING) + BAL_TR ("  ·  La Boîte A Live  ·  logiciel libre (AGPLv3)"), juce::dontSendNotification);
+        langBtn.setButtonText (bal::isEnglish() ? juce::String (juce::CharPointer_UTF8 ("FR · Français")) : juce::String ("EN · English"));
+        langBtn.setTooltip (bal::isEnglish() ? juce::String ("Switch the interface to French")
+                                              : juce::String (juce::CharPointer_UTF8 ("Passer l'interface en anglais (English)")));
+        langBtn.onClick = []
+        {
+            const bool en = ! bal::isEnglish();
+            AppSettings::get().setValue ("language", en ? "en" : "fr");
+            AppSettings::get().saveIfNeeded();
+            bal::setLanguage (en);
+            juce::MessageManager::callAsync ([] { if (rebuildUi) rebuildUi(); });
+        };
+        addAndMakeVisible (langBtn);
         for (auto* l : { &footerLeft, &footerCentre })
         {
             l->setFont (uiFont (12.0f));
@@ -259,6 +271,7 @@ namespace bal::ui
         footerArea = r.removeFromBottom (24);
         footerLeft.setBounds (footerArea.withWidth (380).withTrimmedLeft (8));
         footerCentre.setBounds (footerArea.reduced (380, 0));
+        langBtn.setBounds (footerArea.getRight() - 180 - 104, footerArea.getY() + 3, 100, footerArea.getHeight() - 6);
         auto top = r.removeFromTop (topH).reduced (10, 10);
         if (alertBar.isVisible()) alertBar.setBounds (r.removeFromTop (40));
         sessionName.setBounds (62, 34, 170, 18);
@@ -416,7 +429,7 @@ namespace bal::ui
         auto& tc = session.timecode;
         tcLabel.setText (tc.getDisplayString(), juce::dontSendNotification);
         const auto src = tc.getSource();
-        juce::String srcTxt = src == TimecodeManager::Source::internal ? "INTERNE" : src == TimecodeManager::Source::ltc ? "LTC" : "MTC";
+        juce::String srcTxt = src == TimecodeManager::Source::internal ? BAL_TR ("INTERNE") : src == TimecodeManager::Source::ltc ? "LTC" : "MTC";
         if (src != TimecodeManager::Source::internal)
             srcTxt << (tc.isRunning() ? BAL_TR (" · LOCK ") + juce::String (tc.getFps(), tc.getFps() == 29.97 ? 2 : 0) + " i/s" : tc.hasSignal() ? BAL_TR (" · ARRÊT") : BAL_TR (" · PAS DE SIGNAL"));
         tcSource.setText (srcTxt, juce::dontSendNotification);
@@ -462,7 +475,7 @@ namespace bal::ui
             for (auto* e : session.getEngines()) pl += session.player->getCpuLoad (e->getId());
             footerCentre.setText (BAL_TR ("CPU chaînes ") + juce::String (chains * 100.0f, 1) + BAL_TR (" %  ·  lecteur ") + juce::String (pl * 100.0f, 1)
                                   + BAL_TR (" %  ·  latence max entrée › sortie ") + juce::String (worst * 1000.0 / sr, 1) + " ms"
-                                  + (session.player->getNumPlaying() > 0 ? BAL_TR ("  ·  lecture : ") + juce::String (session.player->getNumPlaying()) + " son(s)" : juce::String()),
+                                  + (session.player->getNumPlaying() > 0 ? BAL_TR ("  ·  lecture : ") + juce::String (session.player->getNumPlaying()) + BAL_TR (" son(s)") : juce::String()),
                                   juce::dontSendNotification);
         }
 
@@ -498,7 +511,7 @@ namespace bal::ui
             if (! session.control->isLearning() && session.control->lastLearnMessage.isNotEmpty())
             {
                 bottom.log ("Learn : " + session.control->lastLearnMessage);
-                banner.setText ("Appris : " + session.control->lastLearnMessage, juce::dontSendNotification);
+                banner.setText (BAL_TR ("Appris : ") + session.control->lastLearnMessage, juce::dontSendNotification);
                 banner.setColour (juce::Label::textColourId, col::learn);
                 bannerTicks = 120;
                 session.control->lastLearnMessage = {};
@@ -519,9 +532,9 @@ namespace bal::ui
 
     void MainComponent::updateTitle()
     {
-        const auto t = (session.currentFile.existsAsFile() ? session.currentFile.getFileNameWithoutExtension() : juce::String ("Sans titre"))
+        const auto t = (session.currentFile.existsAsFile() ? session.currentFile.getFileNameWithoutExtension() : juce::String (BAL_TR ("Sans titre")))
                      + (session.dirty.load() ? " *" : "") + BAL_TR (" — La Boîte A Live");
-        sessionName.setText ((session.currentFile.existsAsFile() ? session.currentFile.getFileNameWithoutExtension() : juce::String ("Session sans titre"))
+        sessionName.setText ((session.currentFile.existsAsFile() ? session.currentFile.getFileNameWithoutExtension() : juce::String (BAL_TR ("Session sans titre")))
                              + (session.dirty.load() ? BAL_TR ("  · modifiée") : juce::String()), juce::dontSendNotification);
         if (t != lastTitle)
         {
@@ -621,8 +634,8 @@ namespace bal::ui
             juce::PopupMenu sub;
             sub.addItem (1000 + i * 10 + 1, "Mono");
             sub.addItem (1000 + i * 10 + 2, BAL_TR ("Stéréo"));
-            sub.addItem (1000 + i * 10 + 4, "4 canaux");
-            sub.addItem (1000 + i * 10 + 8, "8 canaux");
+            sub.addItem (1000 + i * 10 + 4, BAL_TR ("4 canaux"));
+            sub.addItem (1000 + i * 10 + 8, BAL_TR ("8 canaux"));
             m.addSubMenu (e->name, sub);
             ++i;
         }
@@ -657,12 +670,12 @@ namespace bal::ui
         if (r == nullptr) return;
         juce::PopupMenu m;
         m.addItem (1, "Mute", true, r->mute.load());
-        m.addItem (2, "Monter", row > 0);
-        m.addItem (3, "Descendre", row < getNumRows() - 1);
+        m.addItem (2, BAL_TR ("Monter"), row > 0);
+        m.addItem (3, BAL_TR ("Descendre"), row < getNumRows() - 1);
         m.addSeparator();
         m.addItem (5, BAL_TR ("Enregistrer comme preset de rack…"));
         m.addSeparator();
-        m.addItem (4, "Supprimer le rack");
+        m.addItem (4, BAL_TR ("Supprimer le rack"));
         branding::addToMenu (m);
         m.showMenuAsync ({}, [this, r, row] (int res)
         {
@@ -671,8 +684,8 @@ namespace bal::ui
             if (res == 3) session.moveRack (r->getId(), row + 1);
             if (res == 5) PresetDialogs::save (r->name, [this, r] (const juce::File& f) { return session.saveRackPreset (*r, f); });
             if (res == 4)
-                juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, "Supprimer", BAL_TR ("Supprimer le rack « ") + r->name + BAL_TR (" » et ses plugins ?"),
-                    "Supprimer", "Annuler", nullptr, juce::ModalCallbackFunction::create ([this, r] (int ok) { if (ok == 1) session.removeRack (r->getId()); }));
+                juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, BAL_TR ("Supprimer"), BAL_TR ("Supprimer le rack « ") + r->name + BAL_TR (" » et ses plugins ?"),
+                    BAL_TR ("Supprimer"), BAL_TR ("Annuler"), nullptr, juce::ModalCallbackFunction::create ([this, r] (int ok) { if (ok == 1) session.removeRack (r->getId()); }));
             rackList.updateContent();
             rackList.repaint();
             selectRack (selectedRackId);
@@ -683,9 +696,9 @@ namespace bal::ui
     void MainComponent::showMainMenu()
     {
         juce::PopupMenu m, help;
-        m.addItem (1, "Nouvelle session");
+        m.addItem (1, BAL_TR ("Nouvelle session"));
         m.addItem (2, BAL_TR ("Ouvrir une session…"));
-        m.addItem (3, "Enregistrer");
+        m.addItem (3, BAL_TR ("Enregistrer"));
         m.addItem (4, BAL_TR ("Enregistrer sous…"));
         m.addSeparator();
         m.addItem (10, BAL_TR ("Réglages audio (moteurs, drivers)…"));
@@ -694,15 +707,15 @@ namespace bal::ui
         m.addItem (13, BAL_TR ("Timecode…"));
         m.addItem (14, BAL_TR ("Sandbox…"));
         m.addSeparator();
-        m.addItem (20, "Lecteur audio : GO");
-        m.addItem (21, "Lecteur audio : stop tout (fondu)");
+        m.addItem (20, BAL_TR ("Lecteur audio : GO"));
+        m.addItem (21, BAL_TR ("Lecteur audio : stop tout (fondu)"));
         m.addSeparator();
         help.addItem (30, BAL_TR ("Ouvrir le dossier des réglages"));
-        help.addItem (31, "Afficher le fichier de la session", session.currentFile.existsAsFile());
-        m.addSubMenu ("Aide", help);
+        help.addItem (31, BAL_TR ("Afficher le fichier de la session"), session.currentFile.existsAsFile());
+        m.addSubMenu (BAL_TR ("Aide"), help);
         m.addItem (40, BAL_TR ("À propos de BAL…"));
         m.addSeparator();
-        m.addItem (50, "Quitter");
+        m.addItem (50, BAL_TR ("Quitter"));
         branding::addToMenu (m);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&menuBtn), [this] (int r)
         {
@@ -748,11 +761,7 @@ namespace bal::ui
                 r.removeFromTop (10);
                 g.setColour (col::dim);
                 g.setFont (juce::FontOptions (13.0f));
-                g.drawFittedText (BAL_TR ("Hôte de plugins pour le spectacle vivant : racks d'effets, sandbox anti-crash, snapshots, "
-                                          "contrôle MIDI / OSC, timecode, lecteur audio avec cue list et pads, multipiste.\n\n"
-                                          "Conçu par French AV — développé avec Claude (Anthropic).\n\n"
-                                          "Logiciel libre sous licence AGPLv3, fourni tel quel : testez-le avant votre premier show.\n"
-                                          "Construit avec JUCE. ASIO est une marque de Steinberg Media Technologies GmbH."),
+                g.drawFittedText ((BAL_TR ("Hôte de plugins pour le spectacle vivant : racks d'effets, sandbox anti-crash, snapshots, ") + BAL_TR ("contrôle MIDI / OSC, timecode, lecteur audio avec cue list et pads, multipiste.\n\n") + BAL_TR ("Conçu par French AV — développé avec Claude (Anthropic).\n\n") + BAL_TR ("Logiciel libre sous licence AGPLv3, fourni tel quel : testez-le avant votre premier show.\n") + BAL_TR ("Construit avec JUCE. ASIO est une marque de Steinberg Media Technologies GmbH.")),
                                   r.removeFromTop (180), juce::Justification::topLeft, 10);
                 branding::draw (g, r.removeFromBottom (30).toFloat(), juce::Justification::centredLeft, col::text, 16.0f);
             }
@@ -774,7 +783,7 @@ namespace bal::ui
     {
         if (! session.dirty.load()) { then(); return; }
         juce::AlertWindow::showYesNoCancelBox (juce::MessageBoxIconType::QuestionIcon, BAL_TR ("Session modifiée"),
-            "Enregistrer les modifications avant de continuer ?", "Enregistrer", "Ne pas enregistrer", "Annuler", nullptr,
+            BAL_TR ("Enregistrer les modifications avant de continuer ?"), BAL_TR ("Enregistrer"), BAL_TR ("Ne pas enregistrer"), BAL_TR ("Annuler"), nullptr,
             juce::ModalCallbackFunction::create ([this, then] (int r)
             {
                 if (r == 1) saveSession (false, then);
@@ -811,7 +820,7 @@ namespace bal::ui
     {
         confirmDiscard ([this]
         {
-            chooser = std::make_unique<juce::FileChooser> ("Ouvrir une session BAL", session.currentFile, "*.bal");
+            chooser = std::make_unique<juce::FileChooser> (BAL_TR ("Ouvrir une session BAL"), session.currentFile, "*.bal");
             chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
             {
                 const auto f = fc.getResult();
@@ -822,7 +831,7 @@ namespace bal::ui
                 juce::MouseCursor::hideWaitCursor();
                 for (auto& e : errors) session.notify (e);
                 if (! errors.isEmpty())
-                    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Chargement", errors.joinIntoString ("\n"));
+                    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, BAL_TR ("Chargement"), errors.joinIntoString ("\n"));
                 if (auto r = session.getRackAtPosition (0)) selectRack (r->getId());
                 updateTitle();
             });
@@ -834,12 +843,12 @@ namespace bal::ui
         if (! saveAs && session.currentFile != juce::File())
         {
             if (! session.saveToFile (session.currentFile))
-                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Erreur", "Impossible d'enregistrer la session.");
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, BAL_TR ("Erreur"), BAL_TR ("Impossible d'enregistrer la session."));
             updateTitle();
             if (then) then();
             return;
         }
-        chooser = std::make_unique<juce::FileChooser> ("Enregistrer la session",
+        chooser = std::make_unique<juce::FileChooser> (BAL_TR ("Enregistrer la session"),
                                                        session.currentFile == juce::File() ? juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Session.bal")
                                                                                            : session.currentFile, "*.bal");
         chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting, [this, then] (const juce::FileChooser& fc)
@@ -848,7 +857,7 @@ namespace bal::ui
             if (f == juce::File()) return;
             if (! f.hasFileExtension ("bal")) f = f.withFileExtension ("bal");
             if (! session.saveToFile (f))
-                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Erreur", "Impossible d'enregistrer la session.");
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, BAL_TR ("Erreur"), BAL_TR ("Impossible d'enregistrer la session."));
             updateTitle();
             if (then) then();
         });

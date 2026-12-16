@@ -174,7 +174,7 @@ namespace bal
         }
 
         auto proc = std::make_shared<SandboxProcess>();
-        if (! proc->launch()) { error = "Lancement du process sandbox impossible"; return false; }
+        if (! proc->launch()) { error = BAL_TR ("Lancement du process sandbox impossible"); return false; }
 
         proc->onUnsolicited = [flags = editorFlags] (const juce::ValueTree& v)
         {

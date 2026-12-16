@@ -599,11 +599,11 @@ namespace bal::ui
             if (mm.target == t) m.addItem (-1, "   MIDI : " + mm.describeSource(), false);
         for (auto& om : session.control->oscMappings)
             if (om.target == t) m.addItem (-1, "   OSC : " + om.address, false);
-        m.addItem (2, "Supprimer les mappings", isTargetMapped (session, t));
+        m.addItem (2, BAL_TR ("Supprimer les mappings"), isTargetMapped (session, t));
         if (! t.isTrigger())
         {
             m.addSeparator();
-            m.addItem (3, "Ajouter un point d'automation (position timecode actuelle)");
+            m.addItem (3, BAL_TR ("Ajouter un point d'automation (position timecode actuelle)"));
         }
 
         juce::Component::SafePointer<juce::Component> safe (anchor);

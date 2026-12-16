@@ -35,7 +35,7 @@ namespace bal::ui
             styleToggle (mute, col::red); styleToggle (solo, col::yellow);
             mute.onClick = [this] { track().mute = mute.getToggleState(); };
             solo.onClick = [this] { track().solo = solo.getToggleState(); };
-            mute.setTooltip ("Mute en lecture"); solo.setTooltip ("Solo en lecture");
+            mute.setTooltip (BAL_TR ("Mute en lecture")); solo.setTooltip (BAL_TR ("Solo en lecture"));
             input.onChange = [this] { track().input = input.getSelectedId() - 1; owner.session.markDirty(); };
             output.onChange = [this] { track().output = output.getSelectedId() - 1; owner.session.markDirty(); };
             input.setTooltip (BAL_TR ("Entrée de la carte son enregistrée sur cette piste"));
@@ -239,8 +239,8 @@ namespace bal::ui
                 const int i = dragMarker; dragMarker = -1;
                 juce::PopupMenu m;
                 m.addSectionHeader (mt.markers[(size_t) i].name);
-                m.addItem (1, "Renommer…");
-                m.addItem (2, "Supprimer");
+                m.addItem (1, BAL_TR ("Renommer…"));
+                m.addItem (2, BAL_TR ("Supprimer"));
                 m.showMenuAsync ({}, [this, i] (int r)
                 {
                     if (! juce::isPositiveAndBelow (i, (int) mt.markers.size())) return;
@@ -321,10 +321,10 @@ namespace bal::ui
         }
         void rename (int i)
         {
-            auto* w = new juce::AlertWindow ("Marqueur", "Nom du marqueur", juce::MessageBoxIconType::NoIcon);
+            auto* w = new juce::AlertWindow (BAL_TR ("Marqueur"), BAL_TR ("Nom du marqueur"), juce::MessageBoxIconType::NoIcon);
             w->addTextEditor ("name", mt.markers[(size_t) i].name);
             w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
-            w->addButton ("Annuler", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+            w->addButton (BAL_TR ("Annuler"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
             w->enterModalState (true, juce::ModalCallbackFunction::create ([this, w, i] (int r)
             {
                 if (r == 1 && juce::isPositiveAndBelow (i, (int) mt.markers.size())) { mt.markers[(size_t) i].name = w->getTextEditorContents ("name"); mt.saveMarkers(); repaint(); }
@@ -368,7 +368,7 @@ namespace bal::ui
         diskLabel.setJustificationType (juce::Justification::centredRight);
         addAndMakeVisible (diskLabel);
 
-        styleCaption (cEngine, "MOTEUR AUDIO"); styleCaption (cTracks, "NOMBRE DE PISTES"); styleCaption (cFormat, "FORMAT WAV");
+        styleCaption (cEngine, BAL_TR ("MOTEUR AUDIO")); styleCaption (cTracks, BAL_TR ("NOMBRE DE PISTES")); styleCaption (cFormat, "FORMAT WAV");
         styleCaption (cTake, BAL_TR ("NOM DE LA PRISE")); styleCaption (cTakes, BAL_TR ("PRISE À RELIRE"));
         styleCaption (listCaption, BAL_TR ("PISTES"));
         styleCaption (hdrName, BAL_TR ("NOM (inscrit dans le WAV)"));
@@ -384,7 +384,7 @@ namespace bal::ui
             if (mt.getLoopEnd() <= mt.getLoopStart())
             {
                 loopBtn.setToggleState (false, juce::dontSendNotification);
-                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Boucle", BAL_TR ("Glissez dans la moitié basse de la timeline pour choisir la portion à boucler."));
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, BAL_TR ("Boucle"), BAL_TR ("Glissez dans la moitié basse de la timeline pour choisir la portion à boucler."));
                 return;
             }
             mt.setLoop (mt.getLoopStart(), mt.getLoopEnd(), loopBtn.getToggleState());
@@ -397,10 +397,10 @@ namespace bal::ui
         for (auto* b : { &loopBtn, &markerBtn, &prevMarkerBtn, &nextMarkerBtn, &toStartBtn }) addAndMakeVisible (b);
         setWantsKeyboardFocus (true);
 
-        for (int n = 1; n <= MultitrackRecorder::maxTracks; ++n) tracksBox.addItem (juce::String (n) + (n == 1 ? " piste" : " pistes"), n);
+        for (int n = 1; n <= MultitrackRecorder::maxTracks; ++n) tracksBox.addItem (juce::String (n) + (n == 1 ? BAL_TR (" piste") : BAL_TR (" pistes")), n);
         tracksBox.setSelectedId (mt.getNumTracks(), juce::dontSendNotification);
         tracksBox.onChange = [this] { mt.setNumTracks (tracksBox.getSelectedId()); session.markDirty(); rebuildRows(); };
-        formatBox.addItem ("WAV 24 bits", 24);
+        formatBox.addItem (BAL_TR ("WAV 24 bits"), 24);
         formatBox.addItem (BAL_TR ("WAV 32 bits flottant"), 32);
         formatBox.setSelectedId (mt.bitDepth, juce::dontSendNotification);
         formatBox.onChange = [this] { mt.bitDepth = formatBox.getSelectedId(); session.markDirty(); };
@@ -418,7 +418,7 @@ namespace bal::ui
         {
             const int i = takesBox.getSelectedItemIndex();
             if (juce::isPositiveAndBelow (i, takes.size()) && mt.getState() == MultitrackRecorder::State::stopped)
-                takeInfo.setText (BAL_TR ("Prise : ") + takes[i].getFileName() + "  ·  " + juce::String (MultitrackRecorder::takeFiles (takes[i]).size()) + " pistes",
+                takeInfo.setText (BAL_TR ("Prise : ") + takes[i].getFileName() + "  ·  " + juce::String (MultitrackRecorder::takeFiles (takes[i]).size()) + BAL_TR (" pistes"),
                                   juce::dontSendNotification);
         };
         for (auto* c : std::initializer_list<juce::Component*> { &engineBox, &tracksBox, &formatBox, &takeName, &takesBox }) addAndMakeVisible (c);
@@ -511,7 +511,7 @@ namespace bal::ui
         if (mt.getState() == MultitrackRecorder::State::recording) { stop(); return; }
         juce::String err;
         if (! mt.startRecording (err))
-            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Multipiste", err);
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, BAL_TR ("Multipiste"), err);
         updateTransport();
     }
 
@@ -521,12 +521,12 @@ namespace bal::ui
         const int i = takesBox.getSelectedItemIndex();
         if (! juce::isPositiveAndBelow (i, takes.size()))
         {
-            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Multipiste", BAL_TR ("Enregistrez d'abord une prise, ou choisissez le dossier des prises."));
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, BAL_TR ("Multipiste"), BAL_TR ("Enregistrez d'abord une prise, ou choisissez le dossier des prises."));
             return;
         }
         juce::String err;
         if (! mt.startPlayback (takes[i], err))
-            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Multipiste", err);
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, BAL_TR ("Multipiste"), err);
         rebuildRows();   // noms relus depuis les fichiers
         updateTransport();
     }
@@ -594,7 +594,7 @@ namespace bal::ui
             const double bytesPerSec = juce::jmax (1, armed) * sr * (mt.bitDepth / 8.0);
             const double freeBytes = (double) mt.getFreeDiskBytes();
             diskLabel.setText (juce::String (freeBytes / 1.0e9, 1) + BAL_TR (" Go libres  ·  env. ") + juce::String ((int) (freeBytes / bytesPerSec / 60.0))
-                               + " min avec " + juce::String (armed) + BAL_TR (" pistes armées  ·  ") + mt.folder.getFullPathName(), juce::dontSendNotification);
+                               + BAL_TR (" min avec ") + juce::String (armed) + BAL_TR (" pistes armées  ·  ") + mt.folder.getFullPathName(), juce::dontSendNotification);
         }
     }
 

@@ -207,7 +207,7 @@ namespace bal
                 juce::PluginDescription desc;
                 if (auto xml = juce::parseXML (v[ids::desc].toString()))
                     desc.loadFromXml (*xml);
-                else { error = "Description de plugin invalide"; return false; }
+                else { error = BAL_TR ("Description de plugin invalide"); return false; }
 
                 sampleRate = (double) v[ids::sr];
                 blockSize = (int) v[ids::block];
@@ -227,7 +227,7 @@ namespace bal
                         p->setStateInformation (mb->getData(), (int) mb->getSize());
 
                 const int ch = juce::jmax (p->getTotalNumInputChannels(), p->getTotalNumOutputChannels());
-                if (ch > maxPluginChannels) { error = "Trop de canaux"; return false; }
+                if (ch > maxPluginChannels) { error = BAL_TR ("Trop de canaux"); return false; }
 
                 plugin = std::move (p);
                 plugin->addListener (this);

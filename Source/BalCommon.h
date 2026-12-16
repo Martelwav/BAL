@@ -30,8 +30,51 @@
 #include <array>
 #include <functional>
 
-/** Littéral UTF-8 -> juce::String (JUCE interprète les const char* comme de l'ASCII). */
-#define BAL_TR(literal) juce::String (juce::CharPointer_UTF8 (literal))
+/** Littéral UTF-8 -> juce::String traduit dans la langue de l'interface (français par défaut).
+    JUCE interprète les const char* comme de l'ASCII : tout texte affiché passe par BAL_TR. */
+#define BAL_TR(literal) ::bal::tr (literal)
+
+#include "Translations.h"
+#include <unordered_map>
+#include <string>
+#include <cstdlib>
+
+namespace bal
+{
+    /** Langue de l'interface : 0 = français, 1 = anglais. Héritée par les process sandbox via BAL_LANG. */
+    inline std::atomic<int>& uiLanguage()
+    {
+        static std::atomic<int> l { [] { const char* e = std::getenv ("BAL_LANG"); return (e != nullptr && e[0] == 'e' && e[1] == 'n') ? 1 : 0; }() };
+        return l;
+    }
+
+    inline bool isEnglish() noexcept { return uiLanguage().load (std::memory_order_relaxed) == 1; }
+
+    inline void setLanguage (bool english)
+    {
+        uiLanguage().store (english ? 1 : 0);
+       #if JUCE_WINDOWS
+        _putenv_s ("BAL_LANG", english ? "en" : "fr");
+       #else
+        setenv ("BAL_LANG", english ? "en" : "fr", 1);
+       #endif
+    }
+
+    inline juce::String tr (const char* utf8)
+    {
+        if (isEnglish())
+        {
+            static const std::unordered_map<std::string, const char*> table = []
+            {
+                std::unordered_map<std::string, const char*> m;
+                for (auto& p : i18n::englishTable) m.emplace (p.fr, p.en);
+                return m;
+            }();
+            if (auto it = table.find (utf8); it != table.end()) return juce::String (juce::CharPointer_UTF8 (it->second));
+        }
+        return juce::String (juce::CharPointer_UTF8 (utf8));
+    }
+}
 
 #ifndef BAL_VERSION_STRING
  #define BAL_VERSION_STRING "1.0.0"

@@ -14,7 +14,7 @@ namespace bal::ui
         addAndMakeVisible (nameEdit);
 
         for (int c = 1; c <= maxRackChannels; ++c)
-            channels.addItem (c == 1 ? "Mono" : c == 2 ? BAL_TR ("Stéréo") : juce::String (c) + " canaux", c);
+            channels.addItem (c == 1 ? "Mono" : c == 2 ? BAL_TR ("Stéréo") : juce::String (c) + BAL_TR (" canaux"), c);
         channels.setSelectedId (rack->getNumChannels(), juce::dontSendNotification);
         channels.onChange = [this]
         {
@@ -63,8 +63,7 @@ namespace bal::ui
             session.setRackInputEngine (rack->getId(), sel >= 1000 ? sel - 1000 : 0);
             rebuildIo();
         };
-        inEngineBox.setTooltip (BAL_TR ("Moteur qui fournit les entrées physiques du rack. S'il s'agit d'un autre périphérique, BAL synchronise "
-                                        "les deux horloges (rééchantillonnage adaptatif) : plus de clics ni de décrochages."));
+        inEngineBox.setTooltip ((BAL_TR ("Moteur qui fournit les entrées physiques du rack. S'il s'agit d'un autre périphérique, BAL synchronise ") + BAL_TR ("les deux horloges (rééchantillonnage adaptatif) : plus de clics ni de décrochages.")));
         addAndMakeVisible (inEngineBox);
 
         for (auto* k : { &inGain, &outGain })
@@ -108,17 +107,17 @@ namespace bal::ui
         pdcBtn.onClick = [this] { rack->delayCompensation.store (pdcBtn.getToggleState()); session.markDirty(); };
         for (auto* b : { &editorsBtn, &wireBtn, &pdcBtn }) addAndMakeVisible (b);
         styleCaption (cIn, BAL_TR ("ENTRÉES"));
-        styleCaption (cOut, "SORTIES");
+        styleCaption (cOut, BAL_TR ("SORTIES"));
         styleCaption (cInGain, BAL_TR ("VOL. ENTRÉE"));
-        styleCaption (cOutGain, "VOL. SORTIE");
+        styleCaption (cOutGain, BAL_TR ("VOL. SORTIE"));
         styleCaption (cMeterIn, BAL_TR ("ENT."), juce::Justification::centred);
-        styleCaption (cMeterOut, "SORT.", juce::Justification::centred);
+        styleCaption (cMeterOut, BAL_TR ("SORT."), juce::Justification::centred);
         styleCaption (cFormat, BAL_TR ("CANAUX  ·  MOTEUR  ·  ENTRÉES DE"));
         for (auto* l : { &cIn, &cOut, &cInGain, &cOutGain, &cMeterIn, &cMeterOut, &cFormat }) addAndMakeVisible (l);
         muteBtn.setTooltip (BAL_TR ("Coupe la sortie du rack (fondu 20 ms). Un nouveau rack démarre muté (anti-larsen)  ·  clic droit : MIDI / OSC learn"));
         inGain.setTooltip (BAL_TR ("Volume d'entrée du rack  ·  double-clic : 0 dB  ·  clic droit : learn"));
         outGain.setTooltip (BAL_TR ("Volume de sortie du rack  ·  double-clic : 0 dB  ·  clic droit : learn"));
-        nameEdit.setTooltip ("Double-clic pour renommer le rack");
+        nameEdit.setTooltip (BAL_TR ("Double-clic pour renommer le rack"));
 
         for (int c = 0; c < 2; ++c)
         {
@@ -404,8 +403,7 @@ namespace bal::ui
         if (rack == nullptr)
             g.drawText (BAL_TR ("Aucun rack. Ajoutez-en un avec « Ajouter un rack »."), getLocalBounds(), juce::Justification::centred);
         else if (strips.isEmpty())
-            g.drawFittedText (BAL_TR ("Chaîne vide : cliquez sur « Ajouter un plugin » (en haut) ou sur la case + ci-dessous.\n"
-                                      "Vos plugins VST3 / AU : Menu > Plugins : scanner, puis ils apparaissent dans la liste."),
+            g.drawFittedText ((BAL_TR ("Chaîne vide : cliquez sur « Ajouter un plugin » (en haut) ou sur la case + ci-dessous.\n") + BAL_TR ("Vos plugins VST3 / AU : Menu > Plugins : scanner, puis ils apparaissent dans la liste.")),
                               getLocalBounds().withTrimmedTop (headerH + 10).withTrimmedLeft (130).reduced (20), juce::Justification::centredLeft, 3);
     }
 

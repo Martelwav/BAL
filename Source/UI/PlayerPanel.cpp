@@ -68,7 +68,7 @@ namespace bal::ui
             {
                 g.setColour (col::faint);
                 g.setFont (uiFont (13.0f));
-                g.drawText (cue == nullptr ? juce::String ("Forme d'onde") : BAL_TR ("Analyse du fichier…"), r, juce::Justification::centred);
+                g.drawText (cue == nullptr ? juce::String (BAL_TR ("Forme d'onde")) : BAL_TR ("Analyse du fichier…"), r, juce::Justification::centred);
                 return;
             }
             g.setColour (cue->colour.withAlpha (0.85f));
@@ -245,7 +245,7 @@ namespace bal::ui
             };
             if (c.follow == AudioCue::Follow::autoContinue) badge (Icon::cont, "auto-continue");
             if (c.follow == AudioCue::Follow::autoFollow) badge (Icon::follow, "auto-follow");
-            if (c.loop) badge (Icon::loop, "boucle");
+            if (c.loop) badge (Icon::loop, BAL_TR ("boucle"));
             g.setFont (uiFont (13.0f));
             g.setColour (col::dim);
             if (c.snapshotId != 0) g.drawText ("SNAP", (int) bx, 0, 40, h, juce::Justification::centredLeft);
@@ -298,13 +298,13 @@ namespace bal::ui
             auto cue = player().cues[(size_t) row];
             juce::PopupMenu m;
             m.addSectionHeader (cue->name);
-            m.addItem (1, "Lancer");
-            m.addItem (2, "Stop (avec fondu)", player().isPlaying (cue->id));
-            m.addItem (3, "Mettre en standby (prochain GO)");
+            m.addItem (1, BAL_TR ("Lancer"));
+            m.addItem (2, BAL_TR ("Stop (avec fondu)"), player().isPlaying (cue->id));
+            m.addItem (3, BAL_TR ("Mettre en standby (prochain GO)"));
             m.addItem (4, BAL_TR ("Recharger le fichier"));
             m.addSeparator();
-            m.addItem (5, "MIDI / OSC Learn : lancer ce cue");
-            m.addItem (6, "Supprimer");
+            m.addItem (5, BAL_TR ("MIDI / OSC Learn : lancer ce cue"));
+            m.addItem (6, BAL_TR ("Supprimer"));
             branding::addToMenu (m);
             m.showMenuAsync ({}, [this, cue, row] (int r)
             {
@@ -346,18 +346,18 @@ namespace bal::ui
                 addAndMakeVisible (l);
             };
             auto& f = cue->fx;
-            knob (hpf, lHpf, "PASSE-HAUT", 20, 400, f.hpfHz, 80, " Hz", [this] (float x) { cue->fx.hpfHz = x; });
-            knob (low, lLow, "GRAVES", -15, 15, f.lowDb, 0, " dB", [this] (float x) { cue->fx.lowDb = x; });
+            knob (hpf, lHpf, BAL_TR ("PASSE-HAUT"), 20, 400, f.hpfHz, 80, " Hz", [this] (float x) { cue->fx.hpfHz = x; });
+            knob (low, lLow, BAL_TR ("GRAVES"), -15, 15, f.lowDb, 0, " dB", [this] (float x) { cue->fx.lowDb = x; });
             knob (midF, lMidF, BAL_TR ("MÉDIUM FRÉQ."), 200, 8000, f.midHz, 1200, " Hz", [this] (float x) { cue->fx.midHz = x; });
             knob (mid, lMid, BAL_TR ("MÉDIUM"), -15, 15, f.midDb, 0, " dB", [this] (float x) { cue->fx.midDb = x; });
-            knob (high, lHigh, "AIGUS", -15, 15, f.highDb, 0, " dB", [this] (float x) { cue->fx.highDb = x; });
-            knob (thr, lThr, "SEUIL", -50, 0, f.threshDb, 0, " dB", [this] (float x) { cue->fx.threshDb = x; });
+            knob (high, lHigh, BAL_TR ("AIGUS"), -15, 15, f.highDb, 0, " dB", [this] (float x) { cue->fx.highDb = x; });
+            knob (thr, lThr, BAL_TR ("SEUIL"), -50, 0, f.threshDb, 0, " dB", [this] (float x) { cue->fx.threshDb = x; });
             knob (ratio, lRatio, "RATIO", 1, 20, f.ratio, 4, ":1", [this] (float x) { cue->fx.ratio = x; });
-            knob (att, lAtt, "ATTAQUE", 0.1, 100, f.attackMs, 10, " ms", [this] (float x) { cue->fx.attackMs = x; });
+            knob (att, lAtt, BAL_TR ("ATTAQUE"), 0.1, 100, f.attackMs, 10, " ms", [this] (float x) { cue->fx.attackMs = x; });
             knob (rel, lRel, BAL_TR ("RELÂCHE"), 10, 1000, f.releaseMs, 150, " ms", [this] (float x) { cue->fx.releaseMs = x; });
             knob (mk, lMk, "GAIN", 0, 24, f.makeupDb, 0, " dB", [this] (float x) { cue->fx.makeupDb = x; });
             for (auto* k : { &low, &mid, &high }) k->setDoubleClickReturnValue (true, 0.0);
-            eqOn.setButtonText ("EQ"); compOn.setButtonText ("COMPRESSEUR");
+            eqOn.setButtonText ("EQ"); compOn.setButtonText (BAL_TR ("COMPRESSEUR"));
             styleToggle (eqOn, col::green); styleToggle (compOn, col::green);
             eqOn.setToggleState (f.eqOn, juce::dontSendNotification);
             compOn.setToggleState (f.compOn, juce::dontSendNotification);
@@ -398,9 +398,9 @@ namespace bal::ui
     public:
         explicit Inspector (PlayerPanel& o) : owner (o), wave (o)
         {
-            styleCaption (lName, "NOM"); styleCaption (lEngine, "MOTEUR AUDIO"); styleCaption (lOut, "SORTIE");
-            styleCaption (lGain, "VOLUME"); styleCaption (lFadeIn, BAL_TR ("FONDU D'ENTRÉE")); styleCaption (lFadeOut, "FONDU DE SORTIE");
-            styleCaption (lFollow, BAL_TR ("ENCHAÎNEMENT")); styleCaption (lSnap, "SNAPSHOT AU GO"); styleCaption (lWave, BAL_TR ("FORME D'ONDE · POINTS D'ENTRÉE / SORTIE"));
+            styleCaption (lName, BAL_TR ("NOM")); styleCaption (lEngine, BAL_TR ("MOTEUR AUDIO")); styleCaption (lOut, BAL_TR ("SORTIE"));
+            styleCaption (lGain, "VOLUME"); styleCaption (lFadeIn, BAL_TR ("FONDU D'ENTRÉE")); styleCaption (lFadeOut, BAL_TR ("FONDU DE SORTIE"));
+            styleCaption (lFollow, BAL_TR ("ENCHAÎNEMENT")); styleCaption (lSnap, BAL_TR ("SNAPSHOT AU GO")); styleCaption (lWave, BAL_TR ("FORME D'ONDE · POINTS D'ENTRÉE / SORTIE"));
             for (auto* l : { &lName, &lEngine, &lOut, &lGain, &lFadeIn, &lFadeOut, &lFollow, &lSnap, &lWave }) addAndMakeVisible (l);
             title.setFont (titleFont (18.0f));
             addAndMakeVisible (title);
@@ -488,7 +488,7 @@ namespace bal::ui
             for (auto* comp : getChildren()) if (comp != &title && comp != &fileLabel) comp->setEnabled (en);
             if (! en)
             {
-                title.setText ("INSPECTEUR", juce::dontSendNotification);
+                title.setText (BAL_TR ("INSPECTEUR"), juce::dontSendNotification);
                 name.setText ({}, false);
                 fileLabel.setText (BAL_TR ("Sélectionnez un cue ou un pad (clic droit sur un pad > Réglages)"), juce::dontSendNotification);
                 times.setText ({}, juce::dontSendNotification);
@@ -511,7 +511,7 @@ namespace bal::ui
             follow.clear (juce::dontSendNotification);
             if (c->padIndex >= 0)
             {
-                lFollow.setText ("MODE DU PAD", juce::dontSendNotification);
+                lFollow.setText (BAL_TR ("MODE DU PAD"), juce::dontSendNotification);
                 follow.addItemList ({ BAL_TR ("Bascule (appui = lecture / stop)"), BAL_TR ("One-shot (joue jusqu'au bout)"), BAL_TR ("Relance (repart du début)") }, 1);
                 follow.setSelectedItemIndex ((int) c->padMode, juce::dontSendNotification);
             }
@@ -522,7 +522,7 @@ namespace bal::ui
                 follow.setSelectedItemIndex ((int) c->follow, juce::dontSendNotification);
             }
             snapshot.clear (juce::dontSendNotification);
-            snapshot.addItem ("(aucun)", 1);
+            snapshot.addItem (BAL_TR ("(aucun)"), 1);
             snapshot.setSelectedId (1, juce::dontSendNotification);
             for (size_t k = 0; k < owner.session.snapshots.size(); ++k)
             {
@@ -667,7 +667,7 @@ namespace bal::ui
         void chooseFile()
         {
             if (! cue) return;
-            chooser = std::make_unique<juce::FileChooser> ("Fichier audio", cue->file, audioWildcard);
+            chooser = std::make_unique<juce::FileChooser> (BAL_TR ("Fichier audio"), cue->file, audioWildcard);
             chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this, c = cue] (const juce::FileChooser& fc)
             {
                 const auto f = fc.getResult();
@@ -687,9 +687,9 @@ namespace bal::ui
         juce::Label title, times, lName, lEngine, lOut, lGain, lFadeIn, lFadeOut, lFollow, lSnap, lWave, fileLabel;
         Waveform wave;
         juce::TextEditor name;
-        juce::TextButton fileBtn { BAL_TR ("Fichier…") }, colourBtn { "Couleur" }, playBtn { BAL_TR ("Écouter") }, stopBtn { "Stop" },
-                         resetBtn { "Tout le fichier" }, loop { "Boucle" };
-        IconButton assignBtn { Icon::assign, "Assigner", BAL_TR ("Déclencher ce cue / pad avec une touche du clavier, un contrôleur MIDI ou une commande OSC") },
+        juce::TextButton fileBtn { BAL_TR ("Fichier…") }, colourBtn { BAL_TR ("Couleur") }, playBtn { BAL_TR ("Écouter") }, stopBtn { "Stop" },
+                         resetBtn { BAL_TR ("Tout le fichier") }, loop { BAL_TR ("Boucle") };
+        IconButton assignBtn { Icon::assign, BAL_TR ("Assigner"), BAL_TR ("Déclencher ce cue / pad avec une touche du clavier, un contrôleur MIDI ou une commande OSC") },
                    fxBtn { Icon::grid, BAL_TR ("EQ · Comp"), BAL_TR ("Égaliseur 3 bandes + passe-haut et compresseur de ce cue") };
         juce::ComboBox engine, outputs, follow, snapshot;
         juce::Slider gain, fadeIn, fadeOut;
@@ -751,10 +751,10 @@ namespace bal::ui
             g.drawText (juce::String (index + 1), r.reduced (10, 12), juce::Justification::topLeft);
             g.setColour (c ? ink : col::faint);
             g.setFont (uiFont (15.0f, true));
-            g.drawFittedText (c ? c->name : juce::String ("vide"), r.reduced (10, 22).toNearestInt(), juce::Justification::centred, 3);
+            g.drawFittedText (c ? c->name : BAL_TR ("vide"), r.reduced (10, 22).toNearestInt(), juce::Justification::centred, 3);
             if (c)
             {
-                static const char* modes[] = { "BASCULE", "ONE-SHOT", "RELANCE" };
+                const juce::String modes[] = { BAL_TR ("BASCULE"), "ONE-SHOT", BAL_TR ("RELANCE") };
                 g.setFont (uiFont (11.0f, true));
                 g.setColour (playing ? ink : col::dim);
                 g.drawText (modes[(int) c->padMode], r.reduced (10, 8), juce::Justification::bottomLeft);
@@ -782,7 +782,7 @@ namespace bal::ui
     private:
         void assignFile()
         {
-            chooser = std::make_unique<juce::FileChooser> ("Fichier pour le pad " + juce::String (index + 1), juce::File(), audioWildcard);
+            chooser = std::make_unique<juce::FileChooser> (BAL_TR ("Fichier pour le pad ") + juce::String (index + 1), juce::File(), audioWildcard);
             chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
             {
                 if (fc.getResult().existsAsFile()) owner.select (owner.session.player->assignPad (index, fc.getResult()));
@@ -798,8 +798,8 @@ namespace bal::ui
             m.addItem (1, BAL_TR ("Assigner un fichier audio…"));
             m.addSeparator();
             m.addItem (3, "MIDI / OSC Learn");
-            m.addItem (4, "Supprimer le mapping", c != nullptr);
-            m.addItem (5, "Vider le pad", c != nullptr);
+            m.addItem (4, BAL_TR ("Supprimer le mapping"), c != nullptr);
+            m.addItem (5, BAL_TR ("Vider le pad"), c != nullptr);
             branding::addToMenu (m);
             m.showMenuAsync ({}, [this, c] (int r)
             {
@@ -819,7 +819,7 @@ namespace bal::ui
     };
 
     //==========================================================================
-    PlayerPanel::PlayerPanel (Session& s) : session (s), goBtn (s, "GO"), stopAllBtn (s, "STOP TOUT")
+    PlayerPanel::PlayerPanel (Session& s) : session (s), goBtn (s, "GO"), stopAllBtn (s, BAL_TR ("STOP TOUT"))
     {
         setWantsKeyboardFocus (true);
         goBtn.target.type = ControlTarget::Type::cueGo;
@@ -848,7 +848,7 @@ namespace bal::ui
         detachBtn.onClick = [this] { if (onToggleDetach) onToggleDetach(); };
         for (auto* b : std::initializer_list<juce::Component*> { &goBtn, &stopAllBtn, &addBtn, &removeBtn, &upBtn, &downBtn, &detachBtn }) addAndMakeVisible (b);
 
-        styleCaption (standbyCaption, "PROCHAIN CUE (STANDBY)");
+        styleCaption (standbyCaption, BAL_TR ("PROCHAIN CUE (STANDBY)"));
         standbyLabel.setFont (titleFont (24.0f));
         standbyLabel.setColour (juce::Label::textColourId, col::text);
         styleCaption (listCaption, "CUE LIST");
@@ -893,7 +893,7 @@ namespace bal::ui
 
     void PlayerPanel::addFiles()
     {
-        chooser = std::make_unique<juce::FileChooser> ("Ajouter des fichiers audio", juce::File(), audioWildcard);
+        chooser = std::make_unique<juce::FileChooser> (BAL_TR ("Ajouter des fichiers audio"), juce::File(), audioWildcard);
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
                               | juce::FileBrowserComponent::canSelectMultipleItems, [this] (const juce::FileChooser& fc)
         {

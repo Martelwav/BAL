@@ -39,16 +39,16 @@ namespace bal::ui
         MultitrackRecorder& mt;
 
         IconButton recBtn { Icon::none, "REC", BAL_TR ("Enregistrer toutes les pistes armées (un WAV par piste)") },
-                   playBtn { Icon::play, "LECTURE", BAL_TR ("Relire la prise sélectionnée") },
+                   playBtn { Icon::play, BAL_TR ("LECTURE"), BAL_TR ("Relire la prise sélectionnée") },
                    stopBtn { Icon::stop, "STOP" },
-                   folderBtn { Icon::attach, "Dossier", BAL_TR ("Choisir le dossier des prises") },
-                   revealBtn { Icon::window, "Ouvrir", BAL_TR ("Ouvrir le dossier de la prise dans l'explorateur") };
+                   folderBtn { Icon::attach, BAL_TR ("Dossier"), BAL_TR ("Choisir le dossier des prises") },
+                   revealBtn { Icon::window, BAL_TR ("Ouvrir"), BAL_TR ("Ouvrir le dossier de la prise dans l'explorateur") };
         juce::Label counter, takeInfo, cEngine, cTracks, cFormat, cTake, cTakes, diskLabel, listCaption, hdrName, hdrIn, hdrOut, hdrLevel;
         juce::ComboBox engineBox, tracksBox, formatBox, takesBox;
         juce::TextEditor takeName;
         std::unique_ptr<TakeTimeline> timeline;
-        IconButton loopBtn { Icon::loop, "Boucle", BAL_TR ("Boucler la portion sélectionnée sur la timeline (glisser pour la choisir)") },
-                   markerBtn { Icon::plus, "Marqueur", BAL_TR ("Ajouter un marqueur à la position actuelle (touche M)") },
+        IconButton loopBtn { Icon::loop, BAL_TR ("Boucle"), BAL_TR ("Boucler la portion sélectionnée sur la timeline (glisser pour la choisir)") },
+                   markerBtn { Icon::plus, BAL_TR ("Marqueur"), BAL_TR ("Ajouter un marqueur à la position actuelle (touche M)") },
                    prevMarkerBtn { Icon::prev, {}, BAL_TR ("Marqueur précédent") },
                    nextMarkerBtn { Icon::next, {}, BAL_TR ("Marqueur suivant") },
                    toStartBtn { Icon::toStart, {}, BAL_TR ("Retour au début") };

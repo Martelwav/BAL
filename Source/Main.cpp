@@ -83,7 +83,8 @@ namespace bal
             // Mode process sandbox : pas d'interface, le worker héberge un plugin.
             if (startSandboxWorkerIfNeeded (commandLine)) return;
 
-            // préférences d'affichage
+            // préférences d'affichage (la langue d'abord : tous les textes en dépendent)
+            bal::setLanguage (AppSettings::get().getValue ("language", "fr") == "en");
             ui::applyTheme (AppSettings::daylight());
             ui::textScale = AppSettings::textScale();
             lookAndFeel.applyColours();

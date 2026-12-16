@@ -37,6 +37,8 @@ NOUVEAUTÉS 1.6
 - DeFeed : réaction 12 ms et sensibilité 70 % par défaut, détection plus rapide et plus fine
   (les notes tenues avec vibrato ne sont pas creusées).
 - Plugins BAL : interrupteurs ON avec vraie LED, bandes coupées atténuées.
+- Interface en anglais : bouton « EN · English » en bas à droite (ou Réglages > Affichage > Langue),
+  bascule immédiate sans redémarrer, sans couper l'audio ; même bouton pour revenir en français.
 - Scan des plugins en arrière-plan avec avertissement ; Réglages qui restent ouverts quand on change
   la taille du texte ou le thème ; timecode toujours entier dans la barre du haut.
 

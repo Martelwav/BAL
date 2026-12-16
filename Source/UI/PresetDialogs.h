@@ -22,7 +22,7 @@ namespace bal::ui
                 if (f == juce::File()) return;
                 f = f.withFileExtension ("balrack");
                 const bool ok = writer (f);
-                juce::AlertWindow::showMessageBoxAsync (ok ? juce::MessageBoxIconType::InfoIcon : juce::MessageBoxIconType::WarningIcon, "Preset",
+                juce::AlertWindow::showMessageBoxAsync (ok ? juce::MessageBoxIconType::InfoIcon : juce::MessageBoxIconType::WarningIcon, BAL_TR ("Preset"),
                     ok ? BAL_TR ("Preset enregistré avec tous les réglages :\n") + f.getFullPathName()
                        : BAL_TR ("Impossible d'écrire ") + f.getFullPathName());
             });
@@ -55,7 +55,7 @@ namespace bal::ui
         static void reportErrors (const juce::StringArray& errors)
         {
             if (! errors.isEmpty())
-                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Preset",
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, BAL_TR ("Preset"),
                     BAL_TR ("Chargé avec des avertissements (plugins introuvables gardés en place) :\n") + errors.joinIntoString ("\n"));
         }
     };

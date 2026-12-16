@@ -40,7 +40,7 @@ namespace bal::ui
             g.fillAll (col::bg);
             g.setColour (col::text);
             g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
-            g.drawText ("Routing : " + slot->getName() + (slot->routingMode == PluginSlot::RoutingMode::automatic ? "  (auto)" : BAL_TR ("  (personnalisé)")),
+            g.drawText ("Routing : " + slot->getName() + (slot->routingMode == PluginSlot::RoutingMode::automatic ? BAL_TR ("  (auto)") : BAL_TR ("  (personnalisé)")),
                         10, 8, getWidth() - 20, 20, juce::Justification::left);
             g.setFont (11.0f);
             const int R = rack->getNumChannels();
@@ -70,7 +70,7 @@ namespace bal::ui
                 for (int j = 0; j < out; ++j, y += cell)
                 {
                     g.setColour (col::dim);
-                    g.drawText ("Sortie plugin " + juce::String (j + 1) + " ->", 10, y, 140, cell, juce::Justification::left);
+                    g.drawText (BAL_TR ("Sortie plugin ") + juce::String (j + 1) + " ->", 10, y, 140, cell, juce::Justification::left);
                     for (int c = 0; c < R; ++c)
                     {
                         drawCell (g, { 150 + c * cell, y, cell, cell }, (routing[k].outMask[(size_t) j] >> c) & 1u);
@@ -124,7 +124,7 @@ namespace bal::ui
         std::shared_ptr<PluginSlot> slot;
         std::vector<PluginSlot::Routing> routing;
         std::vector<Cell> cells;
-        juce::TextButton autoBtn { "Auto" }, applyBtn { "Appliquer" };
+        juce::TextButton autoBtn { "Auto" }, applyBtn { BAL_TR ("Appliquer") };
     };
 
     //==========================================================================
@@ -304,7 +304,7 @@ namespace bal::ui
             addAndMakeVisible (l);
         };
         setupKnob (inGain, inLbl, BAL_TR ("GAIN ENTRÉE"), ControlTarget::Type::slotInGain, -60, 12, 0, " dB");
-        setupKnob (outGain, outLbl, "GAIN SORTIE", ControlTarget::Type::slotOutGain, -60, 12, 0, " dB");
+        setupKnob (outGain, outLbl, BAL_TR ("GAIN SORTIE"), ControlTarget::Type::slotOutGain, -60, 12, 0, " dB");
         setupKnob (mix, mixLbl, "DRY / WET", ControlTarget::Type::slotMix, 0, 100, 100, " %");
         inGain.setTooltip (BAL_TR ("Gain avant le plugin  ·  double-clic : 0 dB  ·  clic droit : MIDI / OSC learn"));
         outGain.setTooltip (BAL_TR ("Gain après le plugin  ·  double-clic : 0 dB  ·  clic droit : learn"));
@@ -312,7 +312,7 @@ namespace bal::ui
         bypassBtn.setTooltip (BAL_TR ("Bypass : le plugin est contourné (les gains restent actifs)  ·  clic droit : learn"));
         muteBtn.setTooltip (BAL_TR ("Mute : coupe le signal en sortie de ce plugin  ·  clic droit : learn"));
         soloBtn.setTooltip (BAL_TR ("Solo / isolement : seul ce plugin reste actif dans la chaîne  ·  clic droit : learn"));
-        editBtn.setTooltip ("Ouvrir l'interface du plugin");
+        editBtn.setTooltip (BAL_TR ("Ouvrir l'interface du plugin"));
         inGain.setSkewFactorFromMidPoint (-12.0);
         outGain.setSkewFactorFromMidPoint (-12.0);
 
@@ -352,7 +352,7 @@ namespace bal::ui
         auto rack = this->rack; auto slot = this->slot; auto* sess = &session;
         juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, BAL_TR ("Retirer le plugin"),
                                             BAL_TR ("Retirer « ") + slot->getName() + BAL_TR (" » du rack « ") + rack->name + BAL_TR (" » ?\nSes réglages seront perdus (sauf dans les snapshots)."),
-                                            "Retirer", "Annuler", nullptr,
+                                            BAL_TR ("Retirer"), BAL_TR ("Annuler"), nullptr,
                                             juce::ModalCallbackFunction::create ([safe, rack, slot, sess] (int res)
                                             {
                                                 if (res == 0) return;
@@ -417,10 +417,10 @@ namespace bal::ui
         const auto st = slot->getStatus();
         juce::String txt;
         juce::Colour c = col::green;
-        if (! slot->isLoaded()) { txt = "INTROUVABLE"; c = col::red; }
+        if (! slot->isLoaded()) { txt = BAL_TR ("INTROUVABLE"); c = col::red; }
         else if (st == RunnerStatus::crashed || st == RunnerStatus::restarting) { txt = BAL_TR ("CRASH · relance"); c = col::red; }
-        else if (st == RunnerStatus::failed) { txt = "HORS SERVICE"; c = col::red; }
-        else if (strapTicks > 0) { txt = "STRAP (signal sec)"; c = col::orange; --strapTicks; }
+        else if (st == RunnerStatus::failed) { txt = BAL_TR ("HORS SERVICE"); c = col::red; }
+        else if (strapTicks > 0) { txt = BAL_TR ("STRAP (signal sec)"); c = col::orange; --strapTicks; }
         else
         {
             txt = slot->isSandboxed() ? "SANDBOX" : (InternalPlugins::isInternal (slot->getDescription()) ? "BAL" : "IN-PROCESS");
@@ -480,8 +480,8 @@ namespace bal::ui
 
         g.setColour (col::dim);
         g.setFont (uiFont (10.0f, true));
-        g.drawText ("E", inMeter.getBounds().translated (0, inMeter.getHeight() + 1).withHeight (11), juce::Justification::centred);
-        g.drawText ("S", outMeter.getBounds().translated (0, outMeter.getHeight() + 1).withHeight (11), juce::Justification::centred);
+        g.drawText (BAL_TR ("E"), inMeter.getBounds().translated (0, inMeter.getHeight() + 1).withHeight (11), juce::Justification::centred);
+        g.drawText (BAL_TR ("S"), outMeter.getBounds().translated (0, outMeter.getHeight() + 1).withHeight (11), juce::Justification::centred);
 
         // poignée du bord droit : tirer pour intégrer l'éditeur
         auto grip = juce::Rectangle<float> ((float) getWidth() - 14.0f, full.getCentreY() - 22.0f, 4.0f, 44.0f);
@@ -623,21 +623,21 @@ namespace bal::ui
         m.addSubMenu (BAL_TR ("Traitement parallèle"), lanes);
         m.addSeparator();
         m.addItem (10, BAL_TR ("Sandbox : isoler ce plugin dans un process séparé (protégé des crashs, +CPU, +latence)"), slot->isLoaded(), slot->isSandboxed());
-        channels.addItem (20, "Automatique", true, slot->channelMode == PluginSlot::ChannelMode::automatic);
+        channels.addItem (20, BAL_TR ("Automatique"), true, slot->channelMode == PluginSlot::ChannelMode::automatic);
         channels.addItem (21, BAL_TR ("Stéréo forcé"), true, slot->channelMode == PluginSlot::ChannelMode::forceStereo);
         channels.addItem (22, BAL_TR ("Dual mono (2 instances liées)"), rack->getNumChannels() == 2, slot->channelMode == PluginSlot::ChannelMode::dualMono);
         m.addSubMenu (BAL_TR ("Canaux mono / stéréo"), channels, slot->isLoaded());
         m.addSeparator();
-        m.addSubMenu ("Remplacer par", replace);
+        m.addSubMenu (BAL_TR ("Remplacer par"), replace);
         juce::PopupMenu savePreset;
-        savePreset.addItem (60, "Ce plugin seul");
-        savePreset.addItem (61, "Ce plugin et les suivants");
+        savePreset.addItem (60, BAL_TR ("Ce plugin seul"));
+        savePreset.addItem (61, BAL_TR ("Ce plugin et les suivants"));
         savePreset.addItem (62, BAL_TR ("Toute la chaîne"));
         m.addSubMenu (BAL_TR ("Enregistrer comme preset de chaîne"), savePreset);
         m.addItem (30, BAL_TR ("Renommer…"));
         m.addItem (31, BAL_TR ("Insérer un plugin avant…"));
         m.addSeparator();
-        m.addItem (40, "Supprimer");
+        m.addItem (40, BAL_TR ("Supprimer"));
 
         juce::Component::SafePointer<SlotStrip> safe (this);
         branding::addToMenu (m);
@@ -677,10 +677,10 @@ namespace bal::ui
             }
             else if (r == 30)
             {
-                auto* w = new juce::AlertWindow ("Renommer", BAL_TR ("Nom affiché du slot (vide = nom du plugin)"), juce::MessageBoxIconType::NoIcon);
+                auto* w = new juce::AlertWindow (BAL_TR ("Renommer"), BAL_TR ("Nom affiché du slot (vide = nom du plugin)"), juce::MessageBoxIconType::NoIcon);
                 w->addTextEditor ("name", self.slot->userLabel);
                 w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
-                w->addButton ("Annuler", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+                w->addButton (BAL_TR ("Annuler"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
                 auto slot = self.slot;
                 w->enterModalState (true, juce::ModalCallbackFunction::create ([w, slot, &session] (int res)
                 {
@@ -750,7 +750,7 @@ namespace bal::ui
         g.fillPath (plus);
         g.setColour (col::text);
         g.setFont (uiFont (14.0f, true));
-        g.drawFittedText ("Ajouter\nun plugin", r.withTrimmedTop (r.getHeight() / 2 + 10).toNearestInt(), juce::Justification::centredTop, 2);
+        g.drawFittedText (BAL_TR ("Ajouter\nun plugin"), r.withTrimmedTop (r.getHeight() / 2 + 10).toNearestInt(), juce::Justification::centredTop, 2);
     }
 
     void AddSlotButton::mouseUp (const juce::MouseEvent&)
@@ -790,7 +790,7 @@ namespace bal::ui
             auto slot = session.insertPlugin (rack->getId(), index, desc, session.pluginManager.shouldSandboxByDefault (desc), err);
             juce::MouseCursor::hideWaitCursor();
             if (slot == nullptr)
-                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Chargement impossible", desc.name + "\n" + err);
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, BAL_TR ("Chargement impossible"), desc.name + "\n" + err);
         });
     }
 }

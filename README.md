@@ -28,6 +28,8 @@ une banque de 10 plugins maison à faible latence, et un lecteur audio façon QL
 - **Presets .balrack** : rack entier ou suite de plugins avec tous les réglages.
 - **Automation** de n'importe quel paramètre de n'importe quel plugin, y compris depuis son interface.
 
+- **Interface français / anglais** : bouton « EN · English » dans le pied de page ou Réglages > Affichage.
+
 ### Moteur audio
 
 - **Zéro verrou audio** : les listes de racks / plugins / voix sont publiées par lecture-copie-mise à jour (RCU) ; le thread audio ne saute jamais un bloc.

@@ -21,7 +21,7 @@ namespace bal::ui
             {
                 addBtn.onClick = [this]
                 {
-                    const auto name = "Moteur " + juce::String::charToString ((juce::juce_wchar) ('A' + (int) session.getEngines().size()));
+                    const auto name = BAL_TR ("Moteur ") + juce::String::charToString ((juce::juce_wchar) ('A' + (int) session.getEngines().size()));
                     session.addEngine (name);
                     rebuild();
                 };
@@ -97,7 +97,7 @@ namespace bal::ui
             Session& session;
             juce::ComboBox selector;
             juce::TextEditor nameEdit;
-            juce::TextButton addBtn { "+ Ajouter un moteur" }, removeBtn { "Supprimer ce moteur" };
+            juce::TextButton addBtn { BAL_TR ("+ Ajouter un moteur") }, removeBtn { BAL_TR ("Supprimer ce moteur") };
             juce::Label info;
             std::unique_ptr<juce::AudioDeviceSelectorComponent> deviceSelector;
         };
@@ -151,7 +151,7 @@ namespace bal::ui
                     + BAL_TR ("Pendant le scan, une fenêtre de progression reste au premier plan et les fenêtres de BAL ")
                     + BAL_TR ("ne répondent plus aux clics (l'audio, lui, continue normalement). Ne fermez pas BAL.\n\n")
                     + BAL_TR ("À éviter en plein spectacle. Lancer le scan maintenant ?"),
-                    "Scanner", "Annuler", nullptr,
+                    BAL_TR ("Scanner"), BAL_TR ("Annuler"), nullptr,
                     juce::ModalCallbackFunction::create ([safe] (int r)
                     {
                         if (r == 0 || safe == nullptr) return;
@@ -184,7 +184,7 @@ namespace bal::ui
                     t->onClick = [this] { applyMidi(); };
                     addAndMakeVisible (t);
                 }
-                feedbackOut.addItem ("(aucune)", 1);
+                feedbackOut.addItem (BAL_TR ("(aucune)"), 1);
                 int i = 2;
                 for (auto& d : juce::MidiOutput::getAvailableDevices())
                 {
@@ -208,7 +208,7 @@ namespace bal::ui
                 oscPort.onReturnKey = oscPort.onFocusLost = [this]
                 {
                     if (! session.control->setOscReceivePort (oscPort.getText().getIntValue()))
-                        status.setText ("Port OSC indisponible", juce::dontSendNotification);
+                        status.setText (BAL_TR ("Port OSC indisponible"), juce::dontSendNotification);
                     else status.setText (BAL_TR ("Écoute OSC sur le port ") + oscPort.getText(), juce::dontSendNotification);
                     session.markDirty();
                 };
@@ -229,14 +229,9 @@ namespace bal::ui
                 help.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 12.0f, juce::Font::plain));
                 help.setText (
                     BAL_TR ("Schéma OSC intégré (index à partir de 1) :\n") +
-                    "  /bal/snapshot/recall <n | \"nom\">     /bal/snapshot/next     /bal/snapshot/prev\n"
-                    "  /bal/rack/<r>/mute <0|1>   /bal/rack/<r>/ingain <dB>   /bal/rack/<r>/outgain <dB>\n"
-                    "  /bal/rack/<r>/slot/<s>/bypass|mute|solo <0|1>\n"
-                    "  /bal/rack/<r>/slot/<s>/ingain|outgain <dB>   /bal/rack/<r>/slot/<s>/mix <0..1>\n"
-                    "  /bal/rack/<r>/slot/<s>/param/<p> <0..1>\n"
-                    "  /bal/transport/play   /bal/transport/stop   /bal/transport/locate <\"hh:mm:ss:ff\" | secondes>\n\n" +
+                    (BAL_TR ("  /bal/snapshot/recall <n | \"nom\">     /bal/snapshot/next     /bal/snapshot/prev\n") + BAL_TR ("  /bal/rack/<r>/mute <0|1>   /bal/rack/<r>/ingain <dB>   /bal/rack/<r>/outgain <dB>\n") + BAL_TR ("  /bal/rack/<r>/slot/<s>/bypass|mute|solo <0|1>\n") + BAL_TR ("  /bal/rack/<r>/slot/<s>/ingain|outgain <dB>   /bal/rack/<r>/slot/<s>/mix <0..1>\n") + BAL_TR ("  /bal/rack/<r>/slot/<s>/param/<p> <0..1>\n") + BAL_TR ("  /bal/transport/play   /bal/transport/stop   /bal/transport/locate <\"hh:mm:ss:ff\" | secondes>\n\n")) +
                     BAL_TR ("Toute autre adresse peut être apprise : clic droit sur une commande > MIDI / OSC Learn.\n") +
-                    "MIDI : CC, notes (bascule pour les interrupteurs), pitch bend ; Program Change n = snapshot n.\n" +
+                    BAL_TR ("MIDI : CC, notes (bascule pour les interrupteurs), pitch bend ; Program Change n = snapshot n.\n") +
                     BAL_TR ("Le retour (feedback) renvoie l'état des commandes mappées vers la sortie MIDI / l'hôte OSC."));
 
                 for (auto* comp : std::initializer_list<juce::Component*> { &feedbackOut, &pcToggle, &oscPort, &fbHost, &fbPort, &fbEnable, &help, &status })
@@ -261,7 +256,7 @@ namespace bal::ui
                 g.setFont (12.0f);
                 g.setColour (col::dim);
                 g.drawText (BAL_TR ("Port de réception"), 360, 120, 120, 24, juce::Justification::left);
-                g.drawText ("Retour vers", 360, 150, 120, 24, juce::Justification::left);
+                g.drawText (BAL_TR ("Retour vers"), 360, 150, 120, 24, juce::Justification::left);
             }
 
             void resized() override
@@ -283,7 +278,7 @@ namespace bal::ui
             juce::OwnedArray<juce::ToggleButton> midiToggles;
             juce::ComboBox feedbackOut;
             juce::StringArray outIds;
-            juce::ToggleButton pcToggle { "Program Change = rappel de snapshot" }, fbEnable { "Actif" };
+            juce::ToggleButton pcToggle { BAL_TR ("Program Change = rappel de snapshot") }, fbEnable { BAL_TR ("Actif") };
             juce::TextEditor oscPort, fbHost, fbPort, help;
             juce::Label status;
         };
@@ -295,7 +290,7 @@ namespace bal::ui
             explicit TimecodePage (Session& s) : session (s)
             {
                 auto& tc = session.timecode;
-                source.addItemList ({ "Horloge interne", BAL_TR ("LTC (entrée audio)"), "MTC (MIDI)" }, 1);
+                source.addItemList ({ BAL_TR ("Horloge interne"), BAL_TR ("LTC (entrée audio)"), "MTC (MIDI)" }, 1);
                 source.setSelectedItemIndex ((int) tc.getSource(), juce::dontSendNotification);
                 source.onChange = [this] { session.timecode.setSource ((TimecodeManager::Source) source.getSelectedItemIndex()); session.markDirty(); };
 
@@ -311,7 +306,7 @@ namespace bal::ui
                 channel.onChange = [this] { session.timecode.ltcChannel.store (channel.getSelectedId() - 1); session.markDirty(); };
                 fillChannels();
 
-                mtc.addItem ("(aucune)", 1);
+                mtc.addItem (BAL_TR ("(aucune)"), 1);
                 i = 2;
                 for (auto& d : juce::MidiInput::getAvailableDevices())
                 {
@@ -325,7 +320,7 @@ namespace bal::ui
 
                 freewheel.setRange (0, 100, 1);
                 freewheel.setValue (tc.freewheelFrames.load(), juce::dontSendNotification);
-                freewheel.setTextValueSuffix (" images");
+                freewheel.setTextValueSuffix (BAL_TR (" images"));
                 freewheel.setSliderStyle (juce::Slider::LinearHorizontal);
                 freewheel.setTextBoxStyle (juce::Slider::TextBoxRight, false, 90, 20);
                 freewheel.onValueChange = [this] { session.timecode.freewheelFrames.store ((int) freewheel.getValue()); session.markDirty(); };
@@ -361,8 +356,8 @@ namespace bal::ui
             {
                 g.setColour (col::dim);
                 g.setFont (13.0f);
-                const juce::String labels[] = { "Source", "LTC : moteur", BAL_TR ("LTC : entrée"), BAL_TR ("MTC : entrée MIDI"), "Roue libre (perte de signal)",
-                                         BAL_TR ("Offset (début du spectacle)"), "Cadence horloge interne" };
+                const juce::String labels[] = { "Source", BAL_TR ("LTC : moteur"), BAL_TR ("LTC : entrée"), BAL_TR ("MTC : entrée MIDI"), BAL_TR ("Roue libre (perte de signal)"),
+                                         BAL_TR ("Offset (début du spectacle)"), BAL_TR ("Cadence horloge interne") };
                 for (int i = 0; i < 7; ++i) g.drawText (labels[i], 10, 14 + i * 36, 220, 24, juce::Justification::left);
                 g.drawFittedText (BAL_TR ("Les automations et les cues utilisent le temps « timecode - offset ». En LTC, BAL détecte ") +
                                   BAL_TR ("automatiquement 24/25/29.97/30 i/s ; en cas de coupure du signal, la position continue pendant la durée ") +
@@ -470,6 +465,16 @@ namespace bal::ui
                 };
                 addAndMakeVisible (themeSel);
 
+                langSel.setSelected (bal::isEnglish() ? 1 : 0);
+                langSel.onChange = [] (int i)
+                {
+                    AppSettings::get().setValue ("language", i == 1 ? "en" : "fr");
+                    AppSettings::get().saveIfNeeded();
+                    bal::setLanguage (i == 1);
+                    juce::MessageManager::callAsync ([] { if (rebuildUi) rebuildUi(); });
+                };
+                addAndMakeVisible (langSel);
+
                 onTop.setButtonText (BAL_TR ("Fenêtres des plugins toujours au-dessus de BAL"));
                 onTop.setToggleState (AppSettings::pluginsOnTop(), juce::dontSendNotification);
                 onTop.onClick = [this]
@@ -486,16 +491,17 @@ namespace bal::ui
                 g.setColour (col::text);
                 g.setFont (uiFont (15.0f, true));
                 g.drawText (BAL_TR ("Taille de l'interface"), 20, 24, 260, 24, juce::Justification::centredLeft);
-                g.drawText ("Taille du texte", 20, 70, 260, 24, juce::Justification::centredLeft);
-                g.drawText ("Affichage", 20, 116, 260, 24, juce::Justification::centredLeft);
+                g.drawText (BAL_TR ("Taille du texte"), 20, 70, 260, 24, juce::Justification::centredLeft);
+                g.drawText (BAL_TR ("Affichage"), 20, 116, 260, 24, juce::Justification::centredLeft);
                 g.drawText (BAL_TR ("Fenêtres des plugins"), 20, 166, 260, 24, juce::Justification::centredLeft);
+                g.drawText (BAL_TR ("Langue"), 20, 214, 260, 24, juce::Justification::centredLeft);
                 g.setColour (col::dim);
                 g.setFont (uiFont (13.0f));
                 g.drawFittedText (BAL_TR ("La taille de l'interface agrandit tout (pratique sur un écran 4K ou de loin en régie). ")
                                   + BAL_TR ("La taille du texte n'agrandit que les écritures. ")
                                   + BAL_TR ("Le mode « daylight » passe en affichage clair, lisible en plein jour ou sous les projecteurs ; ")
                                   + BAL_TR ("raccourci par défaut : Ctrl/Cmd + Maj + L. L'audio n'est jamais interrompu par ces changements."),
-                                  20, 220, getWidth() - 40, 80, juce::Justification::topLeft, 5);
+                                  20, 268, getWidth() - 40, 80, juce::Justification::topLeft, 5);
             }
 
             void resized() override
@@ -504,11 +510,13 @@ namespace bal::ui
                 textSize.setBounds (290, 70, 360, 26);
                 themeSel.setBounds (290, 112, 300, 34);
                 onTop.setBounds (290, 164, 420, 28);
+                langSel.setBounds (290, 208, 300, 34);
             }
 
         private:
             juce::Slider uiScale, textSize;
-            Segmented themeSel { { "Sombre", BAL_TR ("Daylight (clair)") } };
+            Segmented themeSel { { BAL_TR ("Sombre"), BAL_TR ("Daylight (clair)") } };
+            Segmented langSel { { juce::String (juce::CharPointer_UTF8 ("Français")), juce::String ("English") } };
             juce::ToggleButton onTop;
         };
 
@@ -605,7 +613,7 @@ namespace bal::ui
                 g.drawText (Shortcuts::describe (k), keyArea, juce::Justification::centred);
                 g.setColour (col::dim);
                 g.setFont (uiFont (12.5f));
-                g.drawText ("Modifier", w - 100, 0, 90, h, juce::Justification::centred);
+                g.drawText (BAL_TR ("Modifier"), w - 100, 0, 90, h, juce::Justification::centred);
             }
 
             void edit (int i)
@@ -667,8 +675,8 @@ namespace bal::ui
         tabs->addTab ("MIDI / OSC", col::bg, new ControlPage (s), true);
         tabs->addTab ("Timecode", col::bg, new TimecodePage (s), true);
         tabs->addTab ("Sandbox", col::bg, new SandboxPage(), true);
-        tabs->addTab ("Affichage", col::bg, new DisplayPage(), true);
-        tabs->addTab ("Raccourcis", col::bg, new ShortcutsPage (s), true);
+        tabs->addTab (BAL_TR ("Affichage"), col::bg, new DisplayPage(), true);
+        tabs->addTab (BAL_TR ("Raccourcis"), col::bg, new ShortcutsPage (s), true);
         tabs->setCurrentTabIndex (tab);
         holder->setSize (900, 662);
         setContentOwned (holder, true);

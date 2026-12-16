@@ -236,7 +236,7 @@ namespace bal
                 rtaBtn.setToggleState (proc.isAnalyzerOn(), juce::dontSendNotification);
                 rtaBtn.setColour (juce::TextButton::buttonOnColourId, accent);
                 rtaBtn.onClick = [this] { proc.setAnalyzerOn (rtaBtn.getToggleState()); };
-                rtaBtn.setTooltip (juce::String::fromUTF8 ("Analyseur de spectre temps réel (n'ajoute aucune latence)"));
+                rtaBtn.setTooltip (BAL_TR ("Analyseur de spectre temps réel (n'ajoute aucune latence)"));
                 addAndMakeVisible (rtaBtn);
             }
             if (proc.getDisplayHeight() > 0)
@@ -299,7 +299,7 @@ namespace bal
             g.drawText (nm.toUpperCase(), juce::Rectangle<float> (62.0f, 4.0f, 300.0f, 26.0f), juce::Justification::centredLeft);
             g.setColour (text.withAlpha (0.45f));
             g.setFont (juce::FontOptions (11.0f));
-            g.drawText (juce::String::fromUTF8 ("La Boîte A Live  ·  faible latence"), juce::Rectangle<float> (63.0f, 28.0f, 300.0f, 14.0f), juce::Justification::centredLeft);
+            g.drawText (BAL_TR ("La Boîte A Live  ·  faible latence"), juce::Rectangle<float> (63.0f, 28.0f, 300.0f, 14.0f), juce::Justification::centredLeft);
 
             auto mr = getLocalBounds().removeFromTop (headerH).removeFromRight (150).reduced (12, 12);
             drawHMeter (g, mr.removeFromTop (mr.getHeight() / 2).reduced (0, 2), inLevel, "IN");

@@ -46,7 +46,7 @@ namespace bal::ui
         {
             if (! k.isValid()) return BAL_TR ("—");
             auto t = k.getTextDescriptionWithIcons();
-            return t.replace ("spacebar", "Espace").replace ("escape", BAL_TR ("Échap")).replace ("page down", "Page suiv.")
+            return t.replace ("spacebar", BAL_TR ("Espace")).replace ("escape", BAL_TR ("Échap")).replace ("page down", BAL_TR ("Page suiv."))
                     .replace ("page up", BAL_TR ("Page préc.")).replace ("cursor right", BAL_TR ("Flèche droite"))
                     .replace ("cursor left", BAL_TR ("Flèche gauche")).replace ("return", BAL_TR ("Entrée"));
         }
@@ -56,33 +56,33 @@ namespace bal::ui
         {
             const auto cmd = juce::ModifierKeys::commandModifier, shift = juce::ModifierKeys::shiftModifier;
             auto add = [this] (const char* id, const juce::String& name, const juce::String& cat, juce::KeyPress k) { actions.push_back ({ id, name, cat, k }); };
-            const juce::String file = "Fichier", show = BAL_TR ("Spectacle"), view = "Affichage", rack = "Rack", player = "Lecteur";
+            const juce::String file = BAL_TR ("Fichier"), show = BAL_TR ("Spectacle"), view = BAL_TR ("Affichage"), rack = "Rack", player = BAL_TR ("Lecteur");
             add ("file.new",  BAL_TR ("Nouvelle session"), file, juce::KeyPress ('n', cmd, 0));
-            add ("file.open", "Ouvrir une session", file, juce::KeyPress ('o', cmd, 0));
-            add ("file.save", "Enregistrer", file, juce::KeyPress ('s', cmd, 0));
-            add ("file.saveAs", "Enregistrer sous", file, juce::KeyPress ('s', cmd | shift, 0));
+            add ("file.open", BAL_TR ("Ouvrir une session"), file, juce::KeyPress ('o', cmd, 0));
+            add ("file.save", BAL_TR ("Enregistrer"), file, juce::KeyPress ('s', cmd, 0));
+            add ("file.saveAs", BAL_TR ("Enregistrer sous"), file, juce::KeyPress ('s', cmd | shift, 0));
             add ("app.settings", BAL_TR ("Réglages"), file, juce::KeyPress (',', cmd, 0));
-            add ("snap.store", "Stocker un snapshot", show, juce::KeyPress ('t', cmd, 0));
-            add ("snap.next", "Snapshot suivant", show, juce::KeyPress (juce::KeyPress::pageDownKey));
-            add ("snap.next2", "Snapshot suivant (2)", show, juce::KeyPress (juce::KeyPress::rightKey));
+            add ("snap.store", BAL_TR ("Stocker un snapshot"), show, juce::KeyPress ('t', cmd, 0));
+            add ("snap.next", BAL_TR ("Snapshot suivant"), show, juce::KeyPress (juce::KeyPress::pageDownKey));
+            add ("snap.next2", BAL_TR ("Snapshot suivant (2)"), show, juce::KeyPress (juce::KeyPress::rightKey));
             add ("snap.prev", BAL_TR ("Snapshot précédent"), show, juce::KeyPress (juce::KeyPress::pageUpKey));
             add ("snap.prev2", BAL_TR ("Snapshot précédent (2)"), show, juce::KeyPress (juce::KeyPress::leftKey));
-            add ("tc.playStop", "Horloge interne : lecture / stop", show, juce::KeyPress (juce::KeyPress::spaceKey, shift, 0));
-            add ("learn.cancel", "Annuler le learn / stop tout", show, juce::KeyPress (juce::KeyPress::escapeKey));
-            add ("view.racks", "Vue racks d'effets", view, juce::KeyPress ('1', cmd, 0));
-            add ("view.player", "Vue lecteur audio", view, juce::KeyPress ('2', cmd, 0));
-            add ("view.multitrack", "Vue multipiste", view, juce::KeyPress ('3', cmd, 0));
+            add ("tc.playStop", BAL_TR ("Horloge interne : lecture / stop"), show, juce::KeyPress (juce::KeyPress::spaceKey, shift, 0));
+            add ("learn.cancel", BAL_TR ("Annuler le learn / stop tout"), show, juce::KeyPress (juce::KeyPress::escapeKey));
+            add ("view.racks", BAL_TR ("Vue racks d'effets"), view, juce::KeyPress ('1', cmd, 0));
+            add ("view.player", BAL_TR ("Vue lecteur audio"), view, juce::KeyPress ('2', cmd, 0));
+            add ("view.multitrack", BAL_TR ("Vue multipiste"), view, juce::KeyPress ('3', cmd, 0));
             add ("mt.rec", BAL_TR ("Multipiste : enregistrer / arrêter"), view, juce::KeyPress ('r', cmd | juce::ModifierKeys::altModifier, 0));
-            add ("mt.play", "Multipiste : lecture / stop", view, juce::KeyPress ('p', cmd | juce::ModifierKeys::altModifier, 0));
+            add ("mt.play", BAL_TR ("Multipiste : lecture / stop"), view, juce::KeyPress ('p', cmd | juce::ModifierKeys::altModifier, 0));
             add ("view.wires", BAL_TR ("Vue câblage du rack (on / off)"), view, juce::KeyPress ('w', cmd, 0));
             add ("live.lock", BAL_TR ("Mode LIVE : verrouiller (déverrouiller = maintenir le cadenas)"), show, juce::KeyPress ('l', cmd, 0));
-            add ("view.daylight", "Mode clair / sombre", view, juce::KeyPress ('l', cmd | shift, 0));
-            add ("rack.add", "Ajouter un rack", rack, juce::KeyPress ('r', cmd | shift, 0));
+            add ("view.daylight", BAL_TR ("Mode clair / sombre"), view, juce::KeyPress ('l', cmd | shift, 0));
+            add ("rack.add", BAL_TR ("Ajouter un rack"), rack, juce::KeyPress ('r', cmd | shift, 0));
             add ("rack.mute", BAL_TR ("Mute du rack affiché"), rack, juce::KeyPress ('m', cmd, 0));
             add ("rack.editors", BAL_TR ("Ouvrir tous les éditeurs du rack"), rack, juce::KeyPress ('e', cmd, 0));
-            add ("rack.addPlugin", "Ajouter un plugin au rack", rack, juce::KeyPress ('p', cmd | shift, 0));
-            add ("player.go", "GO (cue en standby)", player, juce::KeyPress (juce::KeyPress::spaceKey));
-            add ("player.stopAll", "STOP TOUT (lecteur)", player, juce::KeyPress (juce::KeyPress::escapeKey, shift, 0));
+            add ("rack.addPlugin", BAL_TR ("Ajouter un plugin au rack"), rack, juce::KeyPress ('p', cmd | shift, 0));
+            add ("player.go", BAL_TR ("GO (cue en standby)"), player, juce::KeyPress (juce::KeyPress::spaceKey));
+            add ("player.stopAll", BAL_TR ("STOP TOUT (lecteur)"), player, juce::KeyPress (juce::KeyPress::escapeKey, shift, 0));
             load();
         }
 
@@ -140,7 +140,7 @@ namespace bal::ui
         {
             juce::DialogWindow::LaunchOptions o;
             o.content.setOwned (new KeyCaptureComponent (std::move (done)));
-            o.dialogTitle = "Raccourci clavier";
+            o.dialogTitle = BAL_TR ("Raccourci clavier");
             o.dialogBackgroundColour = juce::Colour (0xff1a2029);
             o.useNativeTitleBar = true;
             o.resizable = false;

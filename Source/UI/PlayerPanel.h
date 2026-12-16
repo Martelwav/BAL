@@ -45,8 +45,8 @@ namespace bal::ui
         void addFiles();
 
         TargetButton goBtn, stopAllBtn;
-        IconButton addBtn { Icon::plus, "Ajouter des sons" }, removeBtn { Icon::none, "Supprimer" },
-                   upBtn { Icon::up, {}, "Monter le cue" }, downBtn { Icon::down, {}, "Descendre le cue" },
+        IconButton addBtn { Icon::plus, BAL_TR ("Ajouter des sons") }, removeBtn { Icon::none, BAL_TR ("Supprimer") },
+                   upBtn { Icon::up, {}, BAL_TR ("Monter le cue") }, downBtn { Icon::down, {}, BAL_TR ("Descendre le cue") },
                    detachBtn { Icon::window, BAL_TR ("Fenêtre séparée") };
         std::unique_ptr<CueList> list;
         std::unique_ptr<Inspector> inspector;

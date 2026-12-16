@@ -152,7 +152,7 @@ namespace bal::ui
         g.drawText ("RACK", 220, (int) capY, 80, 14, juce::Justification::centred);
         g.drawText (BAL_TR ("CHAÎNE (série · branches parallèles)"), (int) chainIn.x, (int) capY, (int) (chainOut.x - chainIn.x), 14, juce::Justification::centred);
         g.drawText ("RACK", (int) chainOut.x + 10, (int) capY, 80, 14, juce::Justification::centred);
-        g.drawText ("SORTIES PHYSIQUES", (int) chainOut.x + 120, (int) capY, 170, 14, juce::Justification::centred);
+        g.drawText (BAL_TR ("SORTIES PHYSIQUES"), (int) chainOut.x + 120, (int) capY, 170, 14, juce::Justification::centred);
 
         // fils de patch
         for (auto& n : nodes)

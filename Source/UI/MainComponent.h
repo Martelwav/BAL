@@ -76,7 +76,7 @@ namespace bal::ui
             r.removeFromRight (6);
             if (syncBtn.isVisible()) syncBtn.setBounds (r.removeFromRight (150));
         }
-        juce::TextButton settingsBtn { BAL_TR ("Réglages audio") }, hideBtn { "Masquer" }, syncBtn { "Synchroniser" };
+        juce::TextButton settingsBtn { BAL_TR ("Réglages audio") }, hideBtn { BAL_TR ("Masquer") }, syncBtn { BAL_TR ("Synchroniser") };
         int splitEngine = 0;
         bool dismissed = false;
     private:
@@ -127,13 +127,13 @@ namespace bal::ui
         bool playerVisibleForKeys() const;
 
         Session& session;
-        juce::TextButton newBtn { "Nouveau" }, openBtn { "Ouvrir" }, saveBtn { "Enregistrer" },
-                         settingsBtn { BAL_TR ("Réglages") }, cancelLearnBtn { "Annuler le learn" };
-        IconButton playBtn { Icon::play, "LECTURE", BAL_TR ("Horloge interne : lecture (barre d'espace)") },
-                   stopBtn { Icon::stop, "STOP", "Horloge interne : stop" },
+        juce::TextButton newBtn { BAL_TR ("Nouveau") }, openBtn { BAL_TR ("Ouvrir") }, saveBtn { BAL_TR ("Enregistrer") },
+                         settingsBtn { BAL_TR ("Réglages") }, cancelLearnBtn { BAL_TR ("Annuler le learn") };
+        IconButton playBtn { Icon::play, BAL_TR ("LECTURE"), BAL_TR ("Horloge interne : lecture (barre d'espace)") },
+                   stopBtn { Icon::stop, "STOP", BAL_TR ("Horloge interne : stop") },
                    rewindBtn { Icon::toStart, BAL_TR ("DÉBUT"), BAL_TR ("Horloge interne : retour à 00:00:00:00") },
-                   addRackBtn { Icon::plus, "Ajouter un rack" }, menuBtn { Icon::menu, "Menu" };
-        Segmented viewSel { { BAL_TR ("Racks d'effets"), "Lecteur audio", "Multipiste" } };
+                   addRackBtn { Icon::plus, BAL_TR ("Ajouter un rack") }, menuBtn { Icon::menu, "Menu" };
+        Segmented viewSel { { BAL_TR ("Racks d'effets"), BAL_TR ("Lecteur audio"), BAL_TR ("Multipiste") } };
         std::unique_ptr<MultitrackPanel> multitrackPanel;
         LockButton lockBtn;
         std::unique_ptr<LockShield> rackShield, playerShield, timelineShield, snapshotShield, multitrackShield;
@@ -157,6 +157,7 @@ namespace bal::ui
         juce::TextButton reattachBtn { BAL_TR ("Rattacher le lecteur ici") };
         int view = 0;
         juce::Label footerLeft, footerCentre;
+        juce::TextButton langBtn;
         juce::Rectangle<int> footerArea;
         juce::TooltipWindow tooltips { this, 600 };
         std::unique_ptr<juce::FileChooser> chooser;

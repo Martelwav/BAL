@@ -29,14 +29,14 @@ namespace bal::ui
             // sélection temporelle + grille + copier / coller
             selectTool.setClickingTogglesState (true);
             selectTool.setTooltip (BAL_TR ("Outil sélection : glisser pour choisir une portion (aussi : Maj + glisser). Ctrl/Cmd+C / X / V, Suppr"));
-            grid.addItemList ({ "Grille : off", "Grille : 1 image", "Grille : 0,1 s", "Grille : 0,5 s", "Grille : 1 s", "Grille : 5 s", "Grille : 10 s" }, 1);
+            grid.addItemList ({ BAL_TR ("Grille : off"), BAL_TR ("Grille : 1 image"), BAL_TR ("Grille : 0,1 s"), BAL_TR ("Grille : 0,5 s"), BAL_TR ("Grille : 1 s"), BAL_TR ("Grille : 5 s"), BAL_TR ("Grille : 10 s") }, 1);
             grid.setSelectedId (5, juce::dontSendNotification);
             grid.onChange = [this] { repaint(); };
             copyBtn.onClick = [this] { copySelection (false); };
             cutBtn.onClick = [this] { copySelection (true); };
             pasteBtn.onClick = [this] { paste(); };
             delBtn.onClick = [this] { deleteSelection(); };
-            copyBtn.setTooltip ("Copier la portion (Ctrl/Cmd + C)");
+            copyBtn.setTooltip (BAL_TR ("Copier la portion (Ctrl/Cmd + C)"));
             pasteBtn.setTooltip (BAL_TR ("Coller à la tête de lecture ou au dernier clic (Ctrl/Cmd + V)"));
             for (auto* b : std::initializer_list<juce::Component*> { &selectTool, &grid, &copyBtn, &cutBtn, &pasteBtn, &delBtn }) addAndMakeVisible (b);
 
@@ -447,7 +447,7 @@ namespace bal::ui
                     st.type = ControlTarget::Type::slotBypass;  item (bal, st, "Bypass");
                     st.type = ControlTarget::Type::slotMute;    item (bal, st, "Mute");
                     st.type = ControlTarget::Type::slotInGain;  item (bal, st, BAL_TR ("Gain d'entrée"));
-                    st.type = ControlTarget::Type::slotOutGain; item (bal, st, "Gain de sortie");
+                    st.type = ControlTarget::Type::slotOutGain; item (bal, st, BAL_TR ("Gain de sortie"));
                     st.type = ControlTarget::Type::slotMix;     item (bal, st, "Dry / wet");
                     sm.addSubMenu (BAL_TR ("Réglages BAL du slot"), bal);
                     sm.addSeparator();
@@ -595,7 +595,7 @@ namespace bal::ui
         bool selecting = false, selFromCues = false;
         IconButton selectTool { Icon::grid, BAL_TR ("Sélection") };
         juce::ComboBox grid;
-        juce::TextButton copyBtn { "Copier" }, cutBtn { "Couper" }, pasteBtn { "Coller" }, delBtn { "Effacer" };
+        juce::TextButton copyBtn { BAL_TR ("Copier") }, cutBtn { BAL_TR ("Couper") }, pasteBtn { BAL_TR ("Coller") }, delBtn { BAL_TR ("Effacer") };
 
         void cueMenu (int i)
         {
@@ -606,9 +606,9 @@ namespace bal::ui
                 c = session.automation->cues[(size_t) i];
             }
             m.addSectionHeader (TimecodeFrame::fromSeconds (c.time + session.timecode.offsetSeconds.load(), session.timecode.getFps()).toString());
-            m.addItem (1, "Actif", true, c.enabled);
+            m.addItem (1, BAL_TR ("Actif"), true, c.enabled);
             m.addItem (2, BAL_TR ("Modifier…"));
-            m.addItem (3, "Supprimer");
+            m.addItem (3, BAL_TR ("Supprimer"));
             branding::addToMenu (m);
             m.showMenuAsync ({}, [this, i] (int r)
             {
@@ -631,15 +631,15 @@ namespace bal::ui
                 if (i >= (int) session.automation->cues.size()) return;
                 c = session.automation->cues[(size_t) i];
             }
-            auto* w = new juce::AlertWindow ("Modifier le cue", "Timecode (hh:mm:ss:ff) et nom", juce::MessageBoxIconType::NoIcon);
+            auto* w = new juce::AlertWindow (BAL_TR ("Modifier le cue"), BAL_TR ("Timecode (hh:mm:ss:ff) et nom"), juce::MessageBoxIconType::NoIcon);
             w->addTextEditor ("tc", TimecodeFrame::fromSeconds (c.time + session.timecode.offsetSeconds.load(), session.timecode.getFps()).toString(), "Timecode");
-            w->addTextEditor ("name", c.name, "Nom");
+            w->addTextEditor ("name", c.name, BAL_TR ("Nom"));
             juce::StringArray snapNames;
             for (auto& s : session.snapshots) snapNames.add (s.name);
             w->addComboBox ("snap", snapNames, "Snapshot");
             if (auto* cb = w->getComboBoxComponent ("snap")) cb->setSelectedItemIndex (juce::jmax (0, session.indexOfSnapshotId (c.snapshotId)));
             w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
-            w->addButton ("Annuler", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+            w->addButton (BAL_TR ("Annuler"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
             w->enterModalState (true, juce::ModalCallbackFunction::create ([this, w, i] (int r)
             {
                 if (r != 1) return;
@@ -668,8 +668,8 @@ namespace bal::ui
                 enabled = session.automation->lanes[(size_t) lane].enabled;
             }
             m.addItem (1, "Active", true, enabled);
-            m.addItem (2, "Effacer tous les points");
-            m.addItem (3, "Supprimer la piste");
+            m.addItem (2, BAL_TR ("Effacer tous les points"));
+            m.addItem (3, BAL_TR ("Supprimer la piste"));
             branding::addToMenu (m);
             m.showMenuAsync ({}, [this, lane] (int r)
             {
@@ -712,7 +712,7 @@ namespace bal::ui
         SnapshotPanel& snaps;
         double viewStart = 0.0, viewLength = 120.0;
         int dragLane = -1, dragPoint = -1, dragCue = -1;
-        juce::TextButton recBtn { "REC automation" }, playBtn { "Lecture automation" }, followBtn { "Suivre" },
+        juce::TextButton recBtn { "REC automation" }, playBtn { BAL_TR ("Lecture automation") }, followBtn { BAL_TR ("Suivre") },
                          addCueBtn { BAL_TR ("+ Cue (snapshot sélect.)") }, zoomIn { "Zoom +" }, zoomOut { "Zoom -" };
     };
 
@@ -727,8 +727,8 @@ namespace bal::ui
             addAndMakeVisible (list);
             clearBtn.onClick = [this]
             {
-                juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, "Mappings", "Supprimer tous les mappings MIDI et OSC ?",
-                    "Supprimer", "Annuler", nullptr, juce::ModalCallbackFunction::create ([this] (int r)
+                juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, "Mappings", BAL_TR ("Supprimer tous les mappings MIDI et OSC ?"),
+                    BAL_TR ("Supprimer"), BAL_TR ("Annuler"), nullptr, juce::ModalCallbackFunction::create ([this] (int r)
                     {
                         if (r != 1) return;
                         session.control->midiMappings.clear();
@@ -738,7 +738,7 @@ namespace bal::ui
                     }));
             };
             addAndMakeVisible (clearBtn);
-            help.setText ("Clic droit sur n'importe quel bouton ou potard > MIDI / OSC Learn. Clic droit sur une ligne pour la supprimer.",
+            help.setText (BAL_TR ("Clic droit sur n'importe quel bouton ou potard > MIDI / OSC Learn. Clic droit sur une ligne pour la supprimer."),
                           juce::dontSendNotification);
             help.setColour (juce::Label::textColourId, col::dim);
             addAndMakeVisible (help);
@@ -768,7 +768,7 @@ namespace bal::ui
             if (sel) g.fillAll (col::accent.withAlpha (0.2f));
             juce::String src, dst;
             const int nm = (int) session.control->midiMappings.size();
-            if (row < nm) { auto& m = session.control->midiMappings[(size_t) row]; src = "MIDI  " + m.describeSource() + (m.toggle ? "  [bascule]" : ""); dst = session.describeTarget (m.target); }
+            if (row < nm) { auto& m = session.control->midiMappings[(size_t) row]; src = "MIDI  " + m.describeSource() + (m.toggle ? BAL_TR ("  [bascule]") : ""); dst = session.describeTarget (m.target); }
             else if (row - nm < (int) session.control->oscMappings.size()) { auto& m = session.control->oscMappings[(size_t) (row - nm)]; src = "OSC  " + m.address; dst = session.describeTarget (m.target); }
             g.setColour (col::learn);
             g.setFont (12.0f);
@@ -781,7 +781,7 @@ namespace bal::ui
         {
             if (! e.mods.isPopupMenu()) return;
             juce::PopupMenu m;
-            m.addItem (1, "Supprimer ce mapping");
+            m.addItem (1, BAL_TR ("Supprimer ce mapping"));
             branding::addToMenu (m);
             m.showMenuAsync ({}, [this, row] (int r)
             {
@@ -796,7 +796,7 @@ namespace bal::ui
 
         Session& session;
         juce::ListBox list;
-        juce::TextButton clearBtn { "Tout supprimer" };
+        juce::TextButton clearBtn { BAL_TR ("Tout supprimer") };
         juce::Label help;
         int lastCount = -1;
     };
@@ -820,7 +820,7 @@ namespace bal::ui
             g.setColour (col::dim);
             g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
             int x = header.getX();
-            for (auto [w, t] : { std::pair<int, juce::String> { cName, BAL_TR ("CHAÎNE") }, { cEng, "MOTEUR" }, { cLat, BAL_TR ("LATENCE CHAÎNE") },
+            for (auto [w, t] : { std::pair<int, juce::String> { cName, BAL_TR ("CHAÎNE") }, { cEng, BAL_TR ("MOTEUR") }, { cLat, BAL_TR ("LATENCE CHAÎNE") },
                                  { cTot, BAL_TR ("LATENCE ENTRÉE › SORTIE") }, { cCpu, BAL_TR ("CHARGE CPU (TEMPS RÉEL)") } })
             {
                 g.drawText (t, x, header.getY(), w, rowH, juce::Justification::centredLeft);
@@ -879,8 +879,7 @@ namespace bal::ui
                         tot, juce::Justification::centredLeft);
             g.setColour (col::dim);
             g.setFont (juce::FontOptions (11.0f));
-            g.drawFittedText (BAL_TR ("Charge = temps de traitement / durée d'un bloc audio (100 % = décrochage). Pour un plugin en sandbox, c'est le temps "
-                                      "d'aller-retour vers son process. Latence E›S = latence du périphérique (entrée + sortie, buffers compris) + latence de la chaîne."),
+            g.drawFittedText ((BAL_TR ("Charge = temps de traitement / durée d'un bloc audio (100 % = décrochage). Pour un plugin en sandbox, c'est le temps ") + BAL_TR ("d'aller-retour vers son process. Latence E›S = latence du périphérique (entrée + sortie, buffers compris) + latence de la chaîne.")),
                               r.removeFromTop (34), juce::Justification::topLeft, 2);
         }
 
@@ -906,10 +905,10 @@ namespace bal::ui
         logView->setReadOnly (true);
         logView->setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 12.0f, juce::Font::plain));
         tabs.addTab ("Timeline & cues", col::bg, timeline, true);
-        tabs.addTab ("Mappings MIDI / OSC", col::bg, mappings, true);
+        tabs.addTab (BAL_TR ("Mappings MIDI / OSC"), col::bg, mappings, true);
         performance = new Performance (s);
-        tabs.addTab ("Performances (latence / CPU)", col::bg, performance, true);
-        tabs.addTab ("Journal", col::bg, logView, true);
+        tabs.addTab (BAL_TR ("Performances (latence / CPU)"), col::bg, performance, true);
+        tabs.addTab (BAL_TR ("Journal"), col::bg, logView, true);
         tabs.setTabBarDepth (26);
         addAndMakeVisible (tabs);
     }

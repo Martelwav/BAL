@@ -101,7 +101,7 @@ namespace bal
             outList.add (InternalPlugins::makeDescription (n));
             bal.addItem (firstId + outList.size() - 1, n + BAL_TR ("   —   ") + InternalPlugins::getDescription (n));
         }
-        menu.addSubMenu ("Banque BAL (faible latence)", bal);
+        menu.addSubMenu (BAL_TR ("Banque BAL (faible latence)"), bal);
 
         std::map<juce::String, juce::PopupMenu> makers;
         auto types = knownPlugins.getTypes();
@@ -109,7 +109,7 @@ namespace bal
         for (auto& t : types)
         {
             outList.add (t);
-            const auto maker = t.manufacturerName.isEmpty() ? juce::String ("Autres") : t.manufacturerName;
+            const auto maker = t.manufacturerName.isEmpty() ? juce::String (BAL_TR ("Autres")) : t.manufacturerName;
             makers[maker].addItem (firstId + outList.size() - 1, t.name + "  (" + t.pluginFormatName + ")");
         }
         if (! makers.empty())

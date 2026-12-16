@@ -16,7 +16,7 @@ namespace bal
     juce::String PluginSlot::getName() const
     {
         if (userLabel.isNotEmpty()) return userLabel;
-        if (runners.empty()) return description.name.isEmpty() ? juce::String ("(vide)") : description.name + " (manquant)";
+        if (runners.empty()) return description.name.isEmpty() ? juce::String (BAL_TR ("(vide)")) : description.name + BAL_TR (" (manquant)");
         return runners.front()->getName();
     }
 
@@ -272,7 +272,7 @@ namespace bal
 
     juce::String PluginSlot::getStatusText() const
     {
-        if (runners.empty()) return description.name.isNotEmpty() ? "Plugin introuvable" : juce::String();
+        if (runners.empty()) return description.name.isNotEmpty() ? BAL_TR ("Plugin introuvable") : juce::String();
         return runners.front()->getStatusText();
     }
 
@@ -433,7 +433,7 @@ namespace bal
             slot->applyPluginState (v);
         }
         else if (error.isEmpty())
-            error = "Plugin introuvable : " + desc.name;
+            error = BAL_TR ("Plugin introuvable : ") + desc.name;
 
         slot->prepare (sr, block, rackChannels);
         return slot;

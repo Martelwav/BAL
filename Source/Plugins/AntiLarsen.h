@@ -292,7 +292,7 @@ namespace bal
                     g.drawText (juce::String (juce::roundToInt (f)), juce::Rectangle<float> (x - 25, r.getY() + h + 2, 50, 12), juce::Justification::centred);
                 }
             g.setColour (juce::Colours::white.withAlpha (0.7f));
-            g.drawText ("Notches actifs : " + juce::String (activeNotches.load()), r.reduced (6).removeFromTop (14), juce::Justification::topRight);
+            g.drawText (BAL_TR ("Notches actifs : ") + juce::String (activeNotches.load()), r.reduced (6).removeFromTop (14), juce::Justification::topRight);
         }
 
         std::atomic<int> activeNotches { 0 };

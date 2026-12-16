@@ -114,7 +114,7 @@ namespace bal
             os.release();   // appartient maintenant au writer
             r->writers.push_back (std::make_unique<juce::AudioFormatWriter::ThreadedWriter> (w.release(), diskThread, (int) (sr * 8)));
             r->inputs.push_back (t.input < numIn ? t.input : -1);
-            info << juce::String (i + 1).paddedLeft ('0', 2) << "  " << nm << "  <-  entrée " << (t.input + 1) << "\r\n";
+            info << juce::String (i + 1).paddedLeft ('0', 2) << "  " << nm << BAL_TR ("  <-  entrée ") << (t.input + 1) << "\r\n";
         }
         if (armed == 0) { error = BAL_TR ("Aucune piste armée (bouton REC des pistes)."); currentTake.deleteRecursively(); return false; }
         currentTake.getChildFile ("BAL - prise.txt").replaceWithText (info);

@@ -59,7 +59,7 @@ namespace bal
 
         int getNumTracks() const                   { return numTracks; }
         void setNumTracks (int n);
-        juce::String defaultTrackName (int i) const { return "Piste " + juce::String (i + 1); }
+        juce::String defaultTrackName (int i) const { return BAL_TR ("Piste ") + juce::String (i + 1); }
 
         //======================================================================
         // Transport
