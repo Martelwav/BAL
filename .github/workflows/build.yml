@@ -158,3 +158,41 @@ jobs:
         with:
           files: artifacts/**/*
           generate_release_notes: true
+
+  # Téléchargements du site (liens fixes) : release « bal » mise à jour à chaque build de main
+  site:
+    name: Release du site (tag bal)
+    if: github.ref == 'refs/heads/main'
+    needs: [ windows, macos, linux ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: artifacts }
+      - name: Noms fixes pour le site
+        id: v
+        run: |
+          mkdir site
+          cp "$(find artifacts -iname '*setup*.exe' -o -iname '*installer*.exe' | head -1)" site/BAL-Windows-Setup.exe
+          cp "$(find artifacts -name '*.dmg' | head -1)" site/BAL-Mac.dmg
+          cp "$(find artifacts -name '*.pkg' | head -1)" site/BAL-Mac.pkg
+          Z=$(find artifacts -name '*portable*.zip' | head -1); [ -n "$Z" ] && cp "$Z" site/BAL-Windows-Portable.zip
+          ls -la site
+          echo "version=$(grep -Eo 'project\(BAL VERSION [0-9.]+' CMakeLists.txt | awk '{print $3}')" >> "$GITHUB_OUTPUT"
+      - name: Déplacer le tag bal sur ce commit
+        run: |
+          git tag -f bal
+          git push -f origin refs/tags/bal
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: bal
+          name: BAL ${{ steps.v.outputs.version }}
+          make_latest: true
+          overwrite_files: true
+          files: site/*
+          body: |
+            BAL — La Boîte A Live ${{ steps.v.outputs.version }} — made by French AV, développé avec Claude (Anthropic).
+            Windows : BAL-Windows-Setup.exe · macOS (Apple Silicon + Intel) : BAL-Mac.dmg ou BAL-Mac.pkg.
+            Mac non signé : au premier lancement, clic droit sur l'app > Ouvrir.
