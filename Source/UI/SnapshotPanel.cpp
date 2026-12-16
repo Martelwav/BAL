@@ -113,7 +113,7 @@ namespace bal::ui
         g.drawText (sn.name, 34, 0, w - 60, h, juce::Justification::centredLeft);
         if (sn.notes.isNotEmpty())
         {
-            const int nameW = juce::roundToInt (juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), sn.name)) + 12;
+            const int nameW = juce::roundToInt (textWidth (g.getCurrentFont(), sn.name)) + 12;
             g.setColour (col::yellow.withAlpha (0.85f));
             g.setFont (juce::FontOptions (12.0f));
             g.drawText (juce::String (juce::CharPointer_UTF8 ("\xe2\x9c\x8e ")) + sn.notes.replaceCharacters ("\r\n", "  "),

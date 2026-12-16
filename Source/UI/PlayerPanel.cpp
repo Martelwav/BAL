@@ -236,7 +236,7 @@ namespace bal::ui
             g.drawText (shownName, 60, 0, w - 400, h, juce::Justification::centredLeft);
             if (c.notes.isNotEmpty())   // note du cue, à la suite du nom
             {
-                const int nameW = juce::roundToInt (juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), shownName)) + 18;
+                const int nameW = juce::roundToInt (textWidth (g.getCurrentFont(), shownName)) + 18;
                 if (nameW < w - 420)
                 {
                     g.setColour (col::yellow.withAlpha (0.85f));
