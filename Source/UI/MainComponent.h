@@ -123,6 +123,8 @@ namespace bal::ui
         void showMainMenu();
         void showAbout();
         void setView (int v);
+        void revertToSaved();
+        void recoverAutosave();
         void detachPlayer (bool detach);
         bool playerVisibleForKeys() const;
 

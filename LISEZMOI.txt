@@ -1,4 +1,4 @@
-BAL — La Boîte A Live 1.6.0
+BAL — La Boîte A Live 1.6.1
 made by French AV
 
 Hôte de plugins pour le spectacle vivant, gratuit et open source (AGPLv3).
@@ -7,7 +7,7 @@ Logiciel fourni tel quel : testez-le avant votre premier show.
 
 INSTALLATION
 ------------
-Windows : lancez « Installer BAL 1.6.0.exe ». Aucun droit administrateur n'est nécessaire.
+Windows : lancez « Installer BAL 1.6.1.exe ». Aucun droit administrateur n'est nécessaire.
   Le logiciel n'est pas signé : si Windows affiche « Windows a protégé votre ordinateur »,
   cliquez sur « Informations complémentaires » puis « Exécuter quand même ».
 Mac : ouvrez l'archive, glissez « La Boite A Live » dans Applications.
@@ -17,6 +17,18 @@ Mac : ouvrez l'archive, glissez « La Boite A Live » dans Applications.
 Une session de démonstration (racks, snapshots, cue list, pads et sons) est fournie :
 Windows : Documents\BAL\Exemples\Demo_Concert.bal      Mac : dans l'image disque / l'archive.
 
+
+NOUVEAUTÉS 1.6.1
+----------------
+- Reprise automatique : BAL redémarre exactement là où il en était (racks, réglages des plugins,
+  mutes, snapshot en cours, cue en standby, onglet et rack affichés), même après un plantage ou une
+  coupure de courant, modifications non enregistrées comprises. Sauvegarde automatique 3 s après chaque
+  changement et toutes les 30 s, sans jamais écraser votre fichier .bal (seule la commande Enregistrer
+  le fait). Rien ne se relance tout seul : lecteur à l'arrêt, horloge à l'arrêt, multipiste à l'arrêt.
+  Si vous quittez en choisissant « Ne pas enregistrer », BAL rouvre la dernière version enregistrée.
+- Menu > Revenir à la version enregistrée, et Menu > Récupérer la sauvegarde automatique
+  (la dernière ou la précédente).
+- À propos : crédits avec le logo French AV.
 
 NOUVEAUTÉS 1.6
 --------------

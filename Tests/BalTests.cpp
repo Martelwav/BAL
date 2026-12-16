@@ -911,6 +911,50 @@ static void playerTests (bal::PluginManager& pm)
 }
 
 //==============================================================================
+static void autosaveTests (bal::PluginManager& pm)
+{
+    std::cout << "\n--- Sauvegarde automatique / reprise ---\n";
+    const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("bal-autosave-test");
+    dir.deleteRecursively(); dir.createDirectory();
+    const auto sessionFile = dir.getChildFile ("Concert.bal");
+    const auto snap = dir.getChildFile ("copie.bal");
+    bal::Session::autosaveDirOverride = dir.getChildFile ("reglages");
+    juce::String err;
+    {
+        bal::Session s (pm);
+        s.newSession();
+        auto r = s.addRack (s.getEngines().front()->getId(), "Voix", 2);
+        s.insertPlugin (r->getId(), -1, bal::InternalPlugins::makeDescription ("BAL EQ8"), false, err);
+        s.saveToFile (sessionFile);
+        // modifications NON enregistrées : rack démuté, 2e rack, vue lecteur
+        r->mute.store (false);
+        s.addRack (s.getEngines().front()->getId(), "Retours", 2);
+        s.markDirty();
+        s.uiState.setProperty ("view", 1, nullptr);
+        check (s.autosaveNow (true), BAL_TR ("Sauvegarde automatique écrite"));
+        bal::Session::getAutosaveFile().copyFileTo (snap);
+    }
+    {
+        bal::Session s (pm);
+        s.newSession();
+        juce::StringArray errors; juce::String info;
+        const bool ok = s.restoreAutosave (snap, errors, info);
+        const auto racks = s.getAllRacksOrdered();
+        check (ok && racks.size() == 2, BAL_TR ("Reprise : les 2 racks reviennent (dont le non enregistré)"));
+        check (ok && ! racks.empty() && ! racks[0]->mute.load(), BAL_TR ("Reprise : état MUTE conservé tel quel"));
+        check (ok && racks.size() == 2 && racks[0]->getSlots().size() == 1, BAL_TR ("Reprise : plugin et réglages présents"));
+        check (s.currentFile == sessionFile && s.dirty.load(), BAL_TR ("Reprise : fichier d'origine gardé, session marquée modifiée"));
+        check ((int) s.uiState["view"] == 1, BAL_TR ("Reprise : vue (onglet) restaurée"));
+        check (sessionFile.existsAsFile() && juce::parseXML (sessionFile) != nullptr
+               && juce::parseXML (sessionFile)->getChildByName ("RACKS") != nullptr
+               && juce::parseXML (sessionFile)->getChildByName ("RACKS")->getNumChildElements() == 1,
+               BAL_TR ("Le fichier de session n'est jamais écrasé par la sauvegarde automatique"));
+    }
+    bal::Session::autosaveDirOverride = juce::File();
+    dir.deleteRecursively();
+}
+
+//==============================================================================
 static void makeDemoSession (const juce::File& f)
 {
     bal::PluginManager pm;
@@ -1050,6 +1094,7 @@ int main (int argc, char* argv[])
         sessionTests (pm);
         playerTests (pm);
         multitrackTests (pm);
+        autosaveTests (pm);
         sandboxTests (pm);
     }
     std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n");

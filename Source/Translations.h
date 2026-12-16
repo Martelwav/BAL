@@ -599,5 +599,18 @@ namespace bal::i18n
         { "Langue", "Language" },
         { "Interface en anglais", "English interface" },
         { "Interface en français", "French interface" },
+        { "Session reprise telle qu'elle était (sauvegarde automatique du ", "Session restored exactly as it was (autosave of " },
+        { " — modifications non enregistrées restaurées", " — unsaved changes restored" },
+        { "BAL ne s'était pas fermé normalement. ", "BAL did not close normally. " },
+        { "Revenir à la version enregistrée", "Revert to saved version" },
+        { "Récupérer la sauvegarde automatique…", "Recover autosave…" },
+        { "Abandonner les modifications et recharger « ", "Discard changes and reload « " },
+        { " » ?", " »?" },
+        { "Recharger", "Reload" },
+        { "Dernière sauvegarde automatique", "Latest autosave" },
+        { "Sauvegarde précédente", "Previous autosave" },
+        { "CRÉDITS", "CREDITS" },
+        { "Conçu par French AV", "Designed by French AV" },
+        { "Idée, cahier des charges et tests terrain : French AV.\nDéveloppé avec Claude (Anthropic).", "Idea, specifications and field testing: French AV.\nDeveloped with Claude (Anthropic)." },
     };
 }

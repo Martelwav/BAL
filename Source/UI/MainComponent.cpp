@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include <BalFonts.h>
 #include "Shortcuts.h"
 #include "AppSettings.h"
 #include "PresetDialogs.h"
@@ -162,6 +163,15 @@ namespace bal::ui
         multitrackShield = std::make_unique<LockShield> (*multitrackPanel);
         multitrackShield->allowWhere ([this] (juce::Point<int> p) { return multitrackPanel->isLiveAllowedAt (p); });
         if (AppSettings::get().getBoolValue ("liveLocked", false)) lockBtn.set (true);
+
+        // vue reprise telle quelle (onglet, rack affiché, lecteur détaché)
+        {
+            auto& u = session.uiState;
+            if (u.hasProperty ("rack") && session.findRack ((int) u["rack"]) != nullptr) selectRack ((int) u["rack"]);
+            if (u.hasProperty ("view")) setView (juce::jlimit (0, 2, (int) u["view"]));
+            if ((bool) u["playerDetached"]) juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<MainComponent> (this)]
+                                                                          { if (sp != nullptr) sp->detachPlayer (true); });
+        }
         updateTitle();
     }
 
@@ -421,6 +431,12 @@ namespace bal::ui
     //==========================================================================
     void MainComponent::timerCallback()
     {
+        {
+            auto& u = session.uiState;   // l'état de la vue part avec la sauvegarde automatique
+            u.setProperty ("view", view, nullptr);
+            u.setProperty ("rack", selectedRackId, nullptr);
+            u.setProperty ("playerDetached", playerWindow != nullptr, nullptr);
+        }
         rackView.refresh();
         snapshots.refresh();
         bottom.refresh();
@@ -700,6 +716,8 @@ namespace bal::ui
         m.addItem (2, BAL_TR ("Ouvrir une session…"));
         m.addItem (3, BAL_TR ("Enregistrer"));
         m.addItem (4, BAL_TR ("Enregistrer sous…"));
+        m.addItem (5, BAL_TR ("Revenir à la version enregistrée"), session.currentFile.existsAsFile() && session.dirty.load());
+        m.addItem (6, BAL_TR ("Récupérer la sauvegarde automatique…"), Session::getAutosaveFile().existsAsFile() || Session::getAutosavePreviousFile().existsAsFile());
         m.addSeparator();
         m.addItem (10, BAL_TR ("Réglages audio (moteurs, drivers)…"));
         m.addItem (11, BAL_TR ("Plugins : scanner / gérer…"));
@@ -719,13 +737,15 @@ namespace bal::ui
         branding::addToMenu (m);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&menuBtn), [this] (int r)
         {
-            if (((r >= 1 && r <= 2) || (r >= 10 && r <= 14)) && blockedByLiveLock (&menuBtn)) return;
+            if (((r >= 1 && r <= 2) || (r >= 5 && r <= 6) || (r >= 10 && r <= 14)) && blockedByLiveLock (&menuBtn)) return;
             switch (r)
             {
                 case 1: newSession(); break;
                 case 2: openSession(); break;
                 case 3: saveSession (false); break;
                 case 4: saveSession (true); break;
+                case 5: revertToSaved(); break;
+                case 6: recoverAutosave(); break;
                 case 10: SettingsWindow::show (session, 0); break;
                 case 11: SettingsWindow::show (session, 1); break;
                 case 12: SettingsWindow::show (session, 2); break;
@@ -747,24 +767,64 @@ namespace bal::ui
         class AboutBox : public juce::Component
         {
         public:
-            AboutBox() { setSize (500, 350); }
+            AboutBox()
+            {
+                setSize (540, 470);
+                balLogo = juce::ImageCache::getFromMemory (BalFonts::logo_128_png, BalFonts::logo_128_pngSize);
+                favLogo = juce::ImageCache::getFromMemory (BalFonts::fav_logo_png, BalFonts::fav_logo_pngSize);
+            }
             void paint (juce::Graphics& g) override
             {
                 g.fillAll (col::bg);
                 auto r = getLocalBounds().reduced (24);
+                auto head = r.removeFromTop (64);
+                if (balLogo.isValid())
+                    g.drawImage (balLogo, head.removeFromLeft (64).toFloat(), juce::RectanglePlacement::centred);
+                head.removeFromLeft (14);
                 g.setColour (col::accent);
                 g.setFont (juce::FontOptions (34.0f, juce::Font::bold));
-                g.drawText ("BAL", r.removeFromTop (44), juce::Justification::centredLeft);
+                g.drawText ("BAL", head.removeFromTop (38), juce::Justification::centredLeft);
                 g.setColour (col::text);
                 g.setFont (juce::FontOptions (16.0f));
-                g.drawText (BAL_TR ("La Boîte A Live  ·  version ") + juce::String (BAL_VERSION_STRING), r.removeFromTop (24), juce::Justification::centredLeft);
-                r.removeFromTop (10);
+                g.drawText (BAL_TR ("La Boîte A Live  ·  version ") + juce::String (BAL_VERSION_STRING), head, juce::Justification::centredLeft);
+                r.removeFromTop (14);
                 g.setColour (col::dim);
                 g.setFont (juce::FontOptions (13.0f));
-                g.drawFittedText ((BAL_TR ("Hôte de plugins pour le spectacle vivant : racks d'effets, sandbox anti-crash, snapshots, ") + BAL_TR ("contrôle MIDI / OSC, timecode, lecteur audio avec cue list et pads, multipiste.\n\n") + BAL_TR ("Conçu par French AV — développé avec Claude (Anthropic).\n\n") + BAL_TR ("Logiciel libre sous licence AGPLv3, fourni tel quel : testez-le avant votre premier show.\n") + BAL_TR ("Construit avec JUCE. ASIO est une marque de Steinberg Media Technologies GmbH.")),
-                                  r.removeFromTop (180), juce::Justification::topLeft, 10);
+                g.drawFittedText ((BAL_TR ("Hôte de plugins pour le spectacle vivant : racks d'effets, sandbox anti-crash, snapshots, ") + BAL_TR ("contrôle MIDI / OSC, timecode, lecteur audio avec cue list et pads, multipiste.\n\n") + BAL_TR ("Logiciel libre sous licence AGPLv3, fourni tel quel : testez-le avant votre premier show.\n") + BAL_TR ("Construit avec JUCE. ASIO est une marque de Steinberg Media Technologies GmbH.")),
+                                  r.removeFromTop (110), juce::Justification::topLeft, 8);
+
+                // Crédits
+                g.setColour (col::line);
+                g.fillRect (r.removeFromTop (1));
+                r.removeFromTop (12);
+                g.setColour (col::accent);
+                g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+                g.drawText (BAL_TR ("CRÉDITS"), r.removeFromTop (20), juce::Justification::centredLeft);
+                r.removeFromTop (8);
+                auto credits = r.removeFromTop (130);
+                if (favLogo.isValid())
+                {
+                    auto logoArea = credits.removeFromLeft (200).toFloat();
+                    // le logo est noir / blanc / bleu : posé sur une carte claire pour rester lisible en thème sombre
+                    auto card = logoArea.withSizeKeepingCentre (200.0f, 200.0f * favLogo.getHeight() / favLogo.getWidth() + 16.0f);
+                    g.setColour (juce::Colours::white);
+                    g.fillRoundedRectangle (card, 8.0f);
+                    g.drawImage (favLogo, card.reduced (8.0f), juce::RectanglePlacement::centred);
+                }
+                credits.removeFromLeft (20);
+                g.setColour (col::text);
+                g.setFont (juce::FontOptions (15.0f, juce::Font::bold));
+                g.drawText (BAL_TR ("Conçu par French AV"), credits.removeFromTop (24), juce::Justification::centredLeft);
+                g.setColour (col::dim);
+                g.setFont (juce::FontOptions (13.0f));
+                g.drawFittedText (BAL_TR ("Idée, cahier des charges et tests terrain : French AV.\nDéveloppé avec Claude (Anthropic)."),
+                                  credits.removeFromTop (60), juce::Justification::topLeft, 4);
+                g.setColour (col::accent);
+                g.drawText ("martelwav.github.io/french-av", credits.removeFromTop (20), juce::Justification::centredLeft);
                 branding::draw (g, r.removeFromBottom (30).toFloat(), juce::Justification::centredLeft, col::text, 16.0f);
             }
+        private:
+            juce::Image balLogo, favLogo;
         };
     }
 
@@ -789,6 +849,49 @@ namespace bal::ui
                 if (r == 1) saveSession (false, then);
                 else if (r == 2) then();
             }));
+    }
+
+    void MainComponent::revertToSaved()
+    {
+        const auto f = session.currentFile;
+        juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, BAL_TR ("Revenir à la version enregistrée"),
+            BAL_TR ("Abandonner les modifications et recharger « ") + f.getFileName() + BAL_TR (" » ?"), BAL_TR ("Recharger"), BAL_TR ("Annuler"), nullptr,
+            juce::ModalCallbackFunction::create ([this, f] (int r)
+            {
+                if (r == 0) return;
+                juce::StringArray errors;
+                session.loadFromFile (f, errors);
+                for (auto& e : errors) session.notify (e);
+                if (rebuildUi) juce::MessageManager::callAsync ([] { if (rebuildUi) rebuildUi(); });
+            }));
+    }
+
+    void MainComponent::recoverAutosave()
+    {
+        juce::PopupMenu m;
+        int id = 1;
+        for (auto& f : { Session::getAutosaveFile(), Session::getAutosavePreviousFile() })
+        {
+            if (f.existsAsFile())
+                m.addItem (id, (id == 1 ? BAL_TR ("Dernière sauvegarde automatique") : BAL_TR ("Sauvegarde précédente"))
+                                 + "  (" + f.getLastModificationTime().toString (true, true, false, true) + ")");
+            ++id;
+        }
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&menuBtn), [this] (int r)
+        {
+            if (r <= 0) return;
+            const auto src = r == 1 ? Session::getAutosaveFile() : Session::getAutosavePreviousFile();
+            // copie : la sauvegarde automatique suivante ne doit pas écraser ce qu'on est en train de relire
+            const auto copy = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("BAL-recuperation.bal");
+            if (! src.copyFileTo (copy)) return;
+            confirmDiscard ([this, copy]
+            {
+                juce::StringArray errors; juce::String info;
+                if (session.restoreAutosave (copy, errors, info)) session.notify (info);
+                for (auto& e : errors) session.notify (e);
+                if (rebuildUi) juce::MessageManager::callAsync ([] { if (rebuildUi) rebuildUi(); });
+            });
+        });
     }
 
     void MainComponent::newSession()

@@ -96,17 +96,33 @@ namespace bal
             pluginManager->sandboxThirdPartyByDefault = AppSettings::sandboxDefault();
             session = std::make_unique<Session> (*pluginManager);
 
-            // Reprise : dernière session ouverte, sinon session neuve
+            // Reprise : la session revient telle qu'elle était à la fermeture (ou au plantage / coupure de courant),
+            // y compris les modifications non enregistrées, grâce à la sauvegarde automatique.
+            // Exceptions : un .bal ouvert explicitement, ou « Ne pas enregistrer » choisi en quittant.
             juce::StringArray errors;
-            const auto last = juce::File (MainWindow::getProperties()->getValue ("lastSession"));
+            auto* props = MainWindow::getProperties();
+            const bool crashed   = props->getBoolValue ("running", false);
+            const bool discarded = props->getBoolValue ("discardOnQuit", false);
+            props->setValue ("running", true);
+            props->setValue ("discardOnQuit", false);
+            props->saveIfNeeded();
+
+            const auto last = juce::File (props->getValue ("lastSession"));
             auto fileArg = juce::File::getCurrentWorkingDirectory().getChildFile (commandLine.unquoted().trim());
+            juce::String info;
+            bool loaded = false;
             if (commandLine.trim().isNotEmpty() && fileArg.existsAsFile() && fileArg.hasFileExtension ("bal"))
-                session->loadFromFile (fileArg, errors);
-            else if (last.existsAsFile())
-                session->loadFromFile (last, errors);
-            else
-                session->newSession();
-            if (session->getEngines().empty()) session->newSession();
+                loaded = session->loadFromFile (fileArg, errors);
+            if (! loaded && (crashed || ! discarded))
+                for (auto& f : { Session::getAutosaveFile(), Session::getAutosavePreviousFile() })
+                    if (! loaded && f.existsAsFile())
+                        loaded = session->restoreAutosave (f, errors, info);
+            if (! loaded && last.existsAsFile())
+                loaded = session->loadFromFile (last, errors);
+            if (! loaded || session->getEngines().empty()) session->newSession();
+            if (crashed && info.isNotEmpty())
+                info = BAL_TR ("BAL ne s'était pas fermé normalement. ") + info;
+            if (info.isNotEmpty()) session->notify (info);
             for (auto& e : errors) session->notify (e);
 
             mainWindow = std::make_unique<MainWindow> (*session);
@@ -121,8 +137,14 @@ namespace bal
         void shutdown() override
         {
             if (isSandboxWorkerProcess()) { shutdownSandboxWorker(); return; }
-            if (session != nullptr && session->currentFile.existsAsFile())
-                MainWindow::getProperties()->setValue ("lastSession", session->currentFile.getFullPathName());
+            if (session != nullptr)
+            {
+                if (session->currentFile.existsAsFile())
+                    MainWindow::getProperties()->setValue ("lastSession", session->currentFile.getFullPathName());
+                if (! discardOnQuit) session->autosaveNow (true);   // état exact à la fermeture
+            }
+            MainWindow::getProperties()->setValue ("discardOnQuit", discardOnQuit);
+            MainWindow::getProperties()->setValue ("running", false);
             MainWindow::getProperties()->saveIfNeeded();
             ui::SettingsWindow::closeIfOpen();
             ui::rebuildUi = nullptr;
@@ -136,7 +158,12 @@ namespace bal
         void systemRequestedQuit() override
         {
             if (isSandboxWorkerProcess() || mainWindow == nullptr || mainWindow->content == nullptr) { quit(); return; }
-            mainWindow->content->confirmDiscard ([] { juce::JUCEApplication::quit(); });
+            mainWindow->content->confirmDiscard ([this]
+            {
+                // encore « modifiée » ici = l'utilisateur a choisi « Ne pas enregistrer »
+                discardOnQuit = session != nullptr && session->dirty.load();
+                juce::JUCEApplication::quit();
+            });
         }
 
         void anotherInstanceStarted (const juce::String& commandLine) override
@@ -152,6 +179,7 @@ namespace bal
         std::unique_ptr<PluginManager> pluginManager;
         std::unique_ptr<Session> session;
         std::unique_ptr<MainWindow> mainWindow;
+        bool discardOnQuit = false;
     };
 }
 

@@ -649,6 +649,7 @@ namespace bal
         v.appendChild (automation->toValueTree(), nullptr);
         v.appendChild (player->toValueTree(), nullptr);
         v.appendChild (multitrack->toValueTree(), nullptr);
+        v.appendChild (uiState.createCopy(), nullptr);
         return v;
     }
 
@@ -695,6 +696,10 @@ namespace bal
         }
         snapshots.clear();
         currentSnapshot = -1;
+        {
+            auto u = v.getChildWithName ("UISTATE");
+            uiState = u.isValid() ? u.createCopy() : juce::ValueTree ("UISTATE");
+        }
 
         multitrack->stop();
         // Moteurs : on réutilise ceux dont l'identifiant correspond pour éviter de rouvrir le périphérique
@@ -978,7 +983,52 @@ namespace bal
 
     juce::File Session::getAutosaveFile()
     {
-        return PluginManager::getSettingsDirectory().getChildFile ("autosave.bal");
+        return (autosaveDirOverride != juce::File() ? autosaveDirOverride : PluginManager::getSettingsDirectory()).getChildFile ("autosave.bal");
+    }
+
+    juce::File Session::getAutosavePreviousFile()
+    {
+        return (autosaveDirOverride != juce::File() ? autosaveDirOverride : PluginManager::getSettingsDirectory()).getChildFile ("autosave-precedente.bal");
+    }
+
+    bool Session::autosaveNow (bool force)
+    {
+        auto v = toValueTree();
+        v.setProperty ("autosaveOf", currentFile.getFullPathName(), nullptr);
+        v.setProperty ("autosaveDirty", dirty.load(), nullptr);
+        auto xml = v.createXml();
+        if (xml == nullptr) return false;
+        const auto text = xml->toString();
+        const auto hash = text.hashCode64();
+        const auto target = getAutosaveFile();
+        if (! force && hash == lastAutosaveHash && target.existsAsFile()) return true;
+
+        target.getParentDirectory().createDirectory();
+        juce::TemporaryFile tmp (target);
+        if (! tmp.getFile().replaceWithText (text, false, false, "\n")) return false;
+        if (target.existsAsFile()) target.copyFileTo (getAutosavePreviousFile());
+        if (! tmp.overwriteTargetFileWithTemporary()) return false;
+        lastAutosaveHash = hash;
+        return true;
+    }
+
+    bool Session::restoreAutosave (const juce::File& f, juce::StringArray& errors, juce::String& info)
+    {
+        auto xml = juce::parseXML (f);
+        if (xml == nullptr) return false;
+        auto v = juce::ValueTree::fromXml (*xml);
+        if (! v.hasType ("BALSESSION")) return false;
+        const auto previous = currentFile;
+        const juce::String origin = v["autosaveOf"].toString();
+        currentFile = origin.isNotEmpty() ? juce::File (origin) : juce::File();
+        if (! loadFromValueTree (v, errors)) { currentFile = previous; return false; }
+        const bool wasDirty = (bool) v["autosaveDirty"];
+        dirty.store (wasDirty);
+        info = BAL_TR ("Session reprise telle qu'elle était (sauvegarde automatique du ")
+             + f.getLastModificationTime().toString (true, true, false, true) + ")"
+             + (wasDirty ? BAL_TR (" — modifications non enregistrées restaurées") : juce::String());
+        lastAutosaveHash = 0;
+        return true;
     }
 
     void Session::notify (const juce::String& message)
@@ -1035,13 +1085,19 @@ namespace bal
             }
         }
 
-        // sauvegarde automatique toutes les 60 s (fichier de secours, n'écrase pas la session)
-        if (++autosaveCounter >= 600)
+        // Sauvegarde automatique (fichier de secours, n'écrase jamais la session) :
+        // 3 s après une modification ou un changement de vue, et toutes les 30 s pour les réglages
+        // faits dans les interfaces des plugins (qui ne marquent pas toujours la session modifiée).
         {
-            autosaveCounter = 0;
-            if (dirty.load())
-                if (auto xml = toValueTree().createXml())
-                    xml->writeTo (getAutosaveFile());
+            const bool d = dirty.load();
+            const auto ui = uiState.toXmlString();
+            if (d != lastDirtySeen || ui != lastUiStateSeen)
+            {
+                lastDirtySeen = d; lastUiStateSeen = ui;
+                if (autosaveSoon < 0) autosaveSoon = 30;
+            }
+            if (autosaveSoon >= 0 && --autosaveSoon < 0) { autosaveNow(); autosaveCounter = 0; }
+            if (++autosaveCounter >= 300) { autosaveCounter = 0; autosaveNow(); }
         }
     }
 }

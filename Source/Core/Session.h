@@ -122,6 +122,20 @@ namespace bal
         std::atomic<bool> dirty { false };
         void markDirty() { dirty.store (true); }
         static juce::File getAutosaveFile();
+        static juce::File getAutosavePreviousFile();
+        static inline juce::File autosaveDirOverride;   // tests : ne pas toucher à la vraie sauvegarde
+
+        /** Sauvegarde automatique : écrit l'état complet (réglages des plugins, cues, vue) dans autosave.bal,
+            de façon atomique, en gardant la version précédente (autosave-precedente.bal).
+            N'écrase jamais le fichier de la session. Ne réécrit pas si rien n'a changé (sauf force). */
+        bool autosaveNow (bool force = false);
+
+        /** Reprend une sauvegarde automatique telle quelle : fichier d'origine, état « modifiée », vue.
+            info reçoit un message lisible (heure de la sauvegarde). */
+        bool restoreAutosave (const juce::File& f, juce::StringArray& errors, juce::String& info);
+
+        /** État de l'interface (onglet, rack affiché, lecteur détaché…) gardé avec la session. */
+        juce::ValueTree uiState { "UISTATE" };
 
         /** Messages d'état affichés dans l'UI (crash plugin, etc.). */
         juce::StringArray consumeNotifications();
@@ -149,7 +163,10 @@ namespace bal
         juce::CriticalSection notifLock;
         juce::StringArray notifications;
         std::map<int, int> lastCrashCounts;
-        int autosaveCounter = 0, healthCounter = 0;
+        int autosaveCounter = 0, healthCounter = 0, autosaveSoon = -1;
+        bool lastDirtySeen = false;
+        juce::String lastUiStateSeen;
+        juce::int64 lastAutosaveHash = 0;
         ControlTarget lastTouchedTarget;
         std::map<const void*, juce::uint32> sandboxTouchCounters;
         class EditorPoller;
