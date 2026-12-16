@@ -114,7 +114,16 @@ namespace bal
         std::atomic<RunnerStatus> status { RunnerStatus::loading };
         std::atomic<int> crashCount { 0 }, timeoutCount { 0 }, numIn { 2 }, numOut { 2 };
         std::atomic<bool> hung { false };
-        struct EditorFlags { std::atomic<bool> showing { false }, wanted { false }, locked { false }; };
+        struct EditorFlags
+        {
+            std::atomic<bool> showing { false }, wanted { false }, locked { false };
+            juce::CriticalSection lock;
+            juce::String placement;   // position / épinglage de la fenêtre (dans le process sandbox)
+        };
+    public:
+        void setWindowPlacement (const juce::String& p) override { const juce::ScopedLock sl (editorFlags->lock); editorFlags->placement = p; }
+        juce::String getWindowPlacement() const override       { const juce::ScopedLock sl (editorFlags->lock); return editorFlags->placement; }
+    private:
         std::shared_ptr<EditorFlags> editorFlags = std::make_shared<EditorFlags>();
         std::atomic<double> lastOkTime { 0.0 };
 

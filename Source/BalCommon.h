@@ -114,15 +114,28 @@ namespace bal
     };
 
     /** Unique integer IDs so that mappings and snapshots survive re-ordering. */
-    inline int nextObjectId()
+    inline std::atomic<int>& objectIdCounter()
     {
         static std::atomic<int> counter { 1000 };
-        return ++counter;
+        return counter;
     }
 
+    inline int nextObjectId()
+    {
+        const int v = objectIdCounter().fetch_add (1) + 1;
+        if (v > 0 && v < 2000000000) return v;
+        // jamais atteint en pratique (2 milliards d'objets) : on repart sans débordement
+        objectIdCounter().store (1000000);
+        return objectIdCounter().fetch_add (1) + 1;
+    }
+
+    /** Utilisé au chargement d'une session : les objets créés ensuite n'auront jamais un id déjà pris.
+        Instantané (avant : une boucle jusqu'à l'id, soit des milliards de tours pour un fichier abîmé). */
     inline void bumpObjectIdAbove (int id)
     {
-        // used when loading sessions so newly created objects never collide
-        while (nextObjectId() <= id) {}
+        if (id <= 0 || id >= 1900000000) return;   // id aberrant (fichier abîmé) : ignoré
+        auto& c = objectIdCounter();
+        int cur = c.load();
+        while (cur < id && ! c.compare_exchange_weak (cur, id)) {}
     }
 }

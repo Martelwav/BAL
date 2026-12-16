@@ -363,6 +363,8 @@ namespace bal
         v.setProperty ("channelMode", (int) channelMode, nullptr);
         v.setProperty ("routingMode", (int) routingMode, nullptr);
         v.setProperty ("label", userLabel, nullptr);
+        if (! runners.empty() && runners.front() != nullptr && runners.front()->getWindowPlacement().isNotEmpty())
+            v.setProperty ("window", runners.front()->getWindowPlacement(), nullptr);
         if (routingMode == RoutingMode::custom) v.setProperty ("routing", routingToString (routing), nullptr);
 
         if (includeState)
@@ -410,6 +412,8 @@ namespace bal
         slot->channelMode = (ChannelMode) (int) v.getProperty ("channelMode", 0);
         slot->routingMode = (RoutingMode) (int) v.getProperty ("routingMode", 0);
         slot->applySettings (v);
+        if (v.hasProperty ("window"))
+            for (auto& r : slot->runners) if (r != nullptr) r->setWindowPlacement (v["window"].toString());
 
         juce::PluginDescription desc;
         if (auto xml = juce::parseXML (v["desc"].toString())) desc.loadFromXml (*xml);

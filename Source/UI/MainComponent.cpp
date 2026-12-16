@@ -1,3 +1,4 @@
+#include "../Core/SystemLoad.h"
 #include "MainComponent.h"
 #include <BalFonts.h>
 #include "Shortcuts.h"
@@ -115,7 +116,7 @@ namespace bal::ui
         topArea.addAndMakeVisible (snapshots);
 
         footerLeft.setText ("BAL " + juce::String (BAL_VERSION_STRING) + BAL_TR ("  ·  La Boîte A Live  ·  logiciel libre (AGPLv3)"), juce::dontSendNotification);
-        langBtn.setButtonText (bal::isEnglish() ? juce::String (juce::CharPointer_UTF8 ("FR · Français")) : juce::String ("EN · English"));
+        langBtn.setButtonText (bal::isEnglish() ? juce::String (juce::CharPointer_UTF8 ("FR · Français")) : juce::String (juce::CharPointer_UTF8 ("EN · English")));
         langBtn.setTooltip (bal::isEnglish() ? juce::String ("Switch the interface to French")
                                               : juce::String (juce::CharPointer_UTF8 ("Passer l'interface en anglais (English)")));
         langBtn.onClick = []
@@ -127,6 +128,21 @@ namespace bal::ui
             juce::MessageManager::callAsync ([] { if (rebuildUi) rebuildUi(); });
         };
         addAndMakeVisible (langBtn);
+        remoteBtn.setTooltip (BAL_TR ("Télécommande sur téléphone / tablette : GO, cues, pads, snapshots, mutes (QR code à scanner)"));
+        remoteBtn.onClick = [this] { SettingsWindow::show (session, 7); };
+        addAndMakeVisible (remoteBtn);
+
+        // panneaux masquables (état gardé d'une séance à l'autre)
+        hideBottom = AppSettings::get().getBoolValue ("ui.hideBottom", false);
+        hideSnaps  = AppSettings::get().getBoolValue ("ui.hideSnapshots", false);
+        hideTc     = AppSettings::get().getBoolValue ("ui.hideTimecode", false);
+        bottomToggle.onClick = [this] { togglePanel (0); };
+        snapsToggle.onClick  = [this] { togglePanel (1); };
+        tcToggle.onClick     = [this] { togglePanel (2); };
+        bottomToggle.setTooltip (BAL_TR ("Masquer / afficher la timeline, les mappings, les performances et le journal"));
+        snapsToggle.setTooltip (BAL_TR ("Masquer / afficher les snapshots"));
+        tcToggle.setTooltip (BAL_TR ("Masquer / afficher le timecode et le transport"));
+        for (auto* t : { &bottomToggle, &snapsToggle, &tcToggle }) addAndMakeVisible (t);
         for (auto* l : { &footerLeft, &footerCentre })
         {
             l->setFont (uiFont (12.0f));
@@ -172,6 +188,7 @@ namespace bal::ui
             if ((bool) u["playerDetached"]) juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<MainComponent> (this)]
                                                                           { if (sp != nullptr) sp->detachPlayer (true); });
         }
+        for (auto* t : { &bottomToggle, &snapsToggle, &tcToggle }) t->toFront (false);
         updateTitle();
     }
 
@@ -280,8 +297,10 @@ namespace bal::ui
         auto r = getLocalBounds();
         footerArea = r.removeFromBottom (24);
         footerLeft.setBounds (footerArea.withWidth (380).withTrimmedLeft (8));
-        footerCentre.setBounds (footerArea.reduced (380, 0));
+
         langBtn.setBounds (footerArea.getRight() - 180 - 104, footerArea.getY() + 3, 100, footerArea.getHeight() - 6);
+        remoteBtn.setBounds (langBtn.getX() - 186, footerArea.getY() + 3, 180, footerArea.getHeight() - 6);
+        footerCentre.setBounds (footerArea.withLeft (footerArea.getX() + 330).withRight (remoteBtn.getX() - 6));
         auto top = r.removeFromTop (topH).reduced (10, 10);
         if (alertBar.isVisible()) alertBar.setBounds (r.removeFromTop (40));
         sessionName.setBounds (62, 34, 170, 18);
@@ -299,29 +318,56 @@ namespace bal::ui
         viewSel.setBounds (top.removeFromLeft (narrow ? 330 : 360).withSizeKeepingCentre (narrow ? 330 : 360, 38));
         top.removeFromLeft (10);
 
-        auto transport = top.removeFromRight (narrow ? 180 : 246);
+        tcToggle.collapsed = hideTc;
+        tcToggle.setBounds (top.removeFromRight (hideTc ? 96 : 18).withSizeKeepingCentre (hideTc ? 96 : 18, hideTc ? 30 : 46));
+        top.removeFromRight (4);
+        for (auto* c : std::initializer_list<juce::Component*> { &rewindBtn, &playBtn, &stopBtn, &tcCaption, &tcSource, &tcLabel })
+            c->setVisible (! hideTc);
+        auto transport = hideTc ? juce::Rectangle<int>() : top.removeFromRight (narrow ? 180 : 246);
         const int tw = transport.getWidth() / 3;
         rewindBtn.setBounds (transport.removeFromLeft (tw).reduced (2, 2));
         playBtn.setBounds (transport.removeFromLeft (tw).reduced (2, 2));
         stopBtn.setBounds (transport.reduced (2, 2));
-        top.removeFromRight (8);
-        auto tc = top.removeFromRight (juce::jlimit (170, 236, top.getWidth() / 2));
+        if (! hideTc) top.removeFromRight (8);
+        auto tc = hideTc ? juce::Rectangle<int>() : top.removeFromRight (juce::jlimit (170, 236, top.getWidth() / 2));
         tcCaption.setBounds (tc.removeFromTop (12));
         tcSource.setBounds (tc.removeFromBottom (13));
         tcLabel.setBounds (tc);
         // police ajustée à la largeur : « 00:00:00:00 » toujours entier
-        tcLabel.setFont (monoFont (juce::jmin ((float) tc.getHeight() - 2.0f, (float) tc.getWidth() / 7.6f) / textScale));
+        if (! hideTc) tcLabel.setFont (monoFont (juce::jmin ((float) tc.getHeight() - 2.0f, (float) tc.getWidth() / 7.6f) / textScale));
         top.removeFromRight (12);
         auto bannerArea = top;
         cancelLearnBtn.setBounds (bannerArea.removeFromRight (130).reduced (0, 6));
         banner.setBounds (bannerArea.removeFromTop (bannerArea.getHeight() / 2 + 2));
         engineStatus.setBounds (bannerArea);
 
-        juce::Component* comps[] = { &topArea, divider.get(), &bottom };
-        layout.layOutComponents (comps, 3, r.getX(), r.getY(), r.getWidth(), r.getHeight(), true, true);
+        bottomToggle.collapsed = hideBottom;
+        bottom.setVisible (! hideBottom);
+        divider->setVisible (! hideBottom);
+        if (hideBottom)
+        {
+            bottomToggle.setBounds (r.removeFromBottom (24).reduced (8, 2));
+            topArea.setBounds (r);
+        }
+        else
+        {
+            juce::Component* comps[] = { &topArea, divider.get(), &bottom };
+            layout.layOutComponents (comps, 3, r.getX(), r.getY(), r.getWidth(), r.getHeight(), true, true);
+            bottomToggle.setBounds (bottom.getRight() - 30, bottom.getY() + 3, 24, 20);   // dans la barre d'onglets du bas
+        }
 
         auto t = topArea.getLocalBounds().reduced (8);
-        snapshots.setBounds (t.removeFromRight (290));
+        snapsToggle.collapsed = hideSnaps;
+        snapshots.setVisible (! hideSnaps);
+        if (hideSnaps)
+        {
+            snapsToggle.setBounds (t.removeFromRight (24).translated (topArea.getX(), topArea.getY()));
+        }
+        else
+        {
+            snapshots.setBounds (t.removeFromRight (290));
+            snapsToggle.setBounds (topArea.getX() + snapshots.getRight() - 28, topArea.getY() + snapshots.getY() + 6, 22, 22);
+        }
         t.removeFromRight (8);
         centre.setBounds (t);
         racksPage.setBounds (centre.getLocalBounds());
@@ -338,6 +384,38 @@ namespace bal::ui
         rackList.setBounds (left.withTrimmedBottom (6));
         p.removeFromLeft (8);
         rackView.setBounds (p);
+    }
+
+    void MainComponent::undoRedo (bool redo)
+    {
+        if (blockedByLiveLock (&menuBtn)) return;
+        const bool ok = redo ? session.redo() : session.undo();
+        if (! ok)
+        {
+            LockToast::show (&menuBtn, redo ? BAL_TR ("Rien à rétablir") : BAL_TR ("Rien à annuler"));
+            return;
+        }
+        if (session.lastUndoRebuiltRacks || session.findRack (selectedRackId) == nullptr)
+        {
+            const auto racks = session.getAllRacksOrdered();
+            rackList.updateContent();
+            selectRack (session.findRack (selectedRackId) != nullptr ? selectedRackId : (racks.empty() ? 0 : racks.front()->getId()));
+        }
+        rackView.refresh();
+        rackList.repaint();
+        LockToast::show (&menuBtn, redo ? BAL_TR ("Rétabli (Ctrl/Cmd+Maj+Z)") : BAL_TR ("Annulé (Ctrl/Cmd+Z)"));
+        updateTitle();
+    }
+
+    void MainComponent::togglePanel (int which)
+    {
+        bool& flag = which == 0 ? hideBottom : which == 1 ? hideSnaps : hideTc;
+        flag = ! flag;
+        AppSettings::get().setValue (which == 0 ? "ui.hideBottom" : which == 1 ? "ui.hideSnapshots" : "ui.hideTimecode", flag);
+        AppSettings::get().saveIfNeeded();
+        resized();
+        for (auto* t : { &bottomToggle, &snapsToggle, &tcToggle }) { t->toFront (false); t->repaint(); }
+        repaint();
     }
 
     void MainComponent::mouseUp (const juce::MouseEvent& e)
@@ -374,6 +452,11 @@ namespace bal::ui
             if (id == "mt.rec")           { setView (2); multitrackPanel->record(); return true; }
             if (id == "mt.play")          { setView (2); multitrackPanel->playOrStop(); return true; }
             if (id == "view.wires")       { rackView.toggleWireView(); return true; }
+            if (id == "edit.undo")        { undoRedo (false); return true; }
+            if (id == "edit.redo" || id == "edit.redo2") { undoRedo (true); return true; }
+            if (id == "panel.bottom")     { togglePanel (0); return true; }
+            if (id == "panel.snapshots")  { togglePanel (1); return true; }
+            if (id == "panel.timecode")   { togglePanel (2); return true; }
             if (id == "view.daylight")
             {
                 AppSettings::get().setValue ("daylight", ! daylightMode);
@@ -489,7 +572,16 @@ namespace bal::ui
                 if (tot > worst) { worst = tot; sr = juce::jmax (1.0, r->getSampleRate()); }
             }
             for (auto* e : session.getEngines()) pl += session.player->getCpuLoad (e->getId());
-            footerCentre.setText (BAL_TR ("CPU chaînes ") + juce::String (chains * 100.0f, 1) + BAL_TR (" %  ·  lecteur ") + juce::String (pl * 100.0f, 1)
+            {
+                const bool on = session.remote->isRunning();
+                const auto t = on ? BAL_TR ("TÉLÉCOMMANDE : ACTIVE") + (session.remote->getNumRecentClients() > 0 ? " (" + juce::String (session.remote->getNumRecentClients()) + ")" : juce::String())
+                                  : BAL_TR ("TÉLÉCOMMANDE (téléphone)");
+                if (remoteBtn.getButtonText() != t) remoteBtn.setButtonText (t);
+                remoteBtn.setColour (juce::TextButton::buttonColourId, on ? col::green.withAlpha (0.55f) : col::panel2);
+            }
+            const float sys = SystemLoad::get().update();
+            footerCentre.setText (BAL_TR ("CPU ") + systemName() + " " + (sys < 0.0f ? juce::String ("?") : juce::String (juce::roundToInt (sys * 100.0f))) + juce::String::fromUTF8 (" %  ·  ")
+                                  + BAL_TR ("BAL : chaînes ") + juce::String (chains * 100.0f, 1) + BAL_TR (" %  ·  lecteur ") + juce::String (pl * 100.0f, 1)
                                   + BAL_TR (" %  ·  latence max entrée › sortie ") + juce::String (worst * 1000.0 / sr, 1) + " ms"
                                   + (session.player->getNumPlaying() > 0 ? BAL_TR ("  ·  lecture : ") + juce::String (session.player->getNumPlaying()) + BAL_TR (" son(s)") : juce::String()),
                                   juce::dontSendNotification);
@@ -664,7 +756,7 @@ namespace bal::ui
             auto fromPreset = [this] (const juce::File& f)
             {
                 const auto cur = session.findRack (selectedRackId);
-                const int eid = cur != nullptr ? cur->engineId : session.getEngines().front()->getId();
+                const int eid = cur != nullptr ? cur->engineId.load() : session.getEngines().front()->getId();
                 juce::StringArray errs;
                 if (auto rk = session.addRackFromPreset (f, eid, errs)) selectRack (rk->getId());
                 PresetDialogs::reportErrors (errs);
@@ -716,6 +808,9 @@ namespace bal::ui
         m.addItem (2, BAL_TR ("Ouvrir une session…"));
         m.addItem (3, BAL_TR ("Enregistrer"));
         m.addItem (4, BAL_TR ("Enregistrer sous…"));
+        m.addSeparator();
+        m.addItem (7, BAL_TR ("Annuler la dernière action") + "   (Ctrl/Cmd+Z)", session.canUndo());
+        m.addItem (8, BAL_TR ("Rétablir") + "   (Ctrl/Cmd+Maj+Z)", session.canRedo());
         m.addItem (5, BAL_TR ("Revenir à la version enregistrée"), session.currentFile.existsAsFile() && session.dirty.load());
         m.addItem (6, BAL_TR ("Récupérer la sauvegarde automatique…"), Session::getAutosaveFile().existsAsFile() || Session::getAutosavePreviousFile().existsAsFile());
         m.addSeparator();
@@ -725,6 +820,13 @@ namespace bal::ui
         m.addItem (13, BAL_TR ("Timecode…"));
         m.addItem (14, BAL_TR ("Sandbox…"));
         m.addSeparator();
+        {
+            juce::PopupMenu panels;
+            panels.addItem (60, BAL_TR ("Timeline · mappings · journal (bas)"), true, ! hideBottom);
+            panels.addItem (61, BAL_TR ("Snapshots (droite)"), true, ! hideSnaps);
+            panels.addItem (62, BAL_TR ("Timecode et transport (haut)"), true, ! hideTc);
+            m.addSubMenu (BAL_TR ("Panneaux affichés"), panels);
+        }
         m.addItem (22, BAL_TR ("Télécommande (téléphone / tablette)…") + (session.remote->isRunning() ? BAL_TR ("  · active") : juce::String()));
         m.addSeparator();
         m.addItem (20, BAL_TR ("Lecteur audio : GO"));
@@ -747,6 +849,8 @@ namespace bal::ui
                 case 3: saveSession (false); break;
                 case 4: saveSession (true); break;
                 case 5: revertToSaved(); break;
+                case 7: undoRedo (false); break;
+                case 8: undoRedo (true); break;
                 case 6: recoverAutosave(); break;
                 case 10: SettingsWindow::show (session, 0); break;
                 case 11: SettingsWindow::show (session, 1); break;
@@ -756,6 +860,7 @@ namespace bal::ui
                 case 20: session.player->go(); break;
                 case 21: session.player->stopAll (1.0); break;
                 case 22: SettingsWindow::show (session, 7); break;
+                case 60: case 61: case 62: togglePanel (r - 60); break;
                 case 30: PluginManager::getSettingsDirectory().startAsProcess(); break;
                 case 31: session.currentFile.revealToUser(); break;
                 case 40: showAbout(); break;

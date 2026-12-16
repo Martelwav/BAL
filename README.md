@@ -2,7 +2,7 @@
 
 <img src="Resources/icon.png" width="128" alt="logo BAL">
 
-*made by French AV 🇫🇷 · logiciel libre (AGPLv3) · version 1.7.0*
+*made by French AV 🇫🇷 · logiciel libre (AGPLv3) · version 1.8.0*
 
 Hôte de plugins pour le spectacle vivant (Windows / macOS, Linux en bonus), dans l'esprit de Live Professor :
 chaînes de plugins VST3 / AU / LV2, plusieurs moteurs audio simultanés, sandbox anti-crash,
@@ -28,6 +28,8 @@ une banque de 10 plugins maison à faible latence, et un lecteur audio façon QL
 - **Presets .balrack** : rack entier ou suite de plugins avec tous les réglages.
 - **Automation** de n'importe quel paramètre de n'importe quel plugin, y compris depuis son interface.
 
+- **Annuler / Rétablir** (Ctrl+Z / Ctrl+Maj+Z) sans recharger les plugins, sans jamais rouvrir un MUTE.
+- **Fenêtres de plugins épinglables**, panneaux masquables, CPU système affiché.
 - **Télécommande web** : téléphone / tablette sur le Wi-Fi (GO, cues, pads, snapshots, mutes), QR code, PIN.
 - **Notes** par cue et par snapshot, affichées en gros.
 - **Cue list ↔ tableur** (CSV : Excel, LibreOffice, Google Sheets).
@@ -37,7 +39,7 @@ une banque de 10 plugins maison à faible latence, et un lecteur audio façon QL
 ### Moteur audio
 
 - **Zéro verrou audio** : les listes de racks / plugins / voix sont publiées par lecture-copie-mise à jour (RCU) ; le thread audio ne saute jamais un bloc.
-- **Multi-cartes synchronisées** : pont d'horloge (rééchantillonnage sinc 32 points + boucle PI) entre moteurs ; un rack peut prendre ses entrées sur un autre moteur. Testé de 44,1 à 96 kHz, ±400 ppm, 0 décrochage sur 3 min, SNR > 65 dB.
+- **Plusieurs cartes son** : un moteur par carte, un rack = un moteur (entrées et sorties sur la même carte).
 - **Traitement parallèle** (branches A–D) et **compensation de latence** optionnelle.
 
 - **Alerte moteur** : bandeau rouge (carte son déconnectée / muette, reconnexion automatique toutes les 2 s) ou orange (décrochages récents, CPU > 90 %), avec accès direct aux réglages audio.
@@ -142,7 +144,7 @@ une banque de 10 plugins maison à faible latence, et un lecteur audio façon QL
 
 ## Installation
 
-Installeurs fournis : **Windows** `Installer BAL 1.7.0.exe` (sans droits administrateur, ASIO inclus).
+Installeurs fournis : **Windows** `Installer BAL 1.8.0.exe` (sans droits administrateur, ASIO inclus).
 Pour macOS, voir ci-dessous (pipeline GitHub ou compilation sur Mac). Guide rapide : `LISEZMOI.txt`.
 
 ### Installeurs Windows et macOS via GitHub (recommandé)

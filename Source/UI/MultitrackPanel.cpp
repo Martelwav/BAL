@@ -418,7 +418,7 @@ namespace bal::ui
         {
             const int i = takesBox.getSelectedItemIndex();
             if (juce::isPositiveAndBelow (i, takes.size()) && mt.getState() == MultitrackRecorder::State::stopped)
-                takeInfo.setText (BAL_TR ("Prise : ") + takes[i].getFileName() + "  ·  " + juce::String (MultitrackRecorder::takeFiles (takes[i]).size()) + BAL_TR (" pistes"),
+                takeInfo.setText (BAL_TR ("Prise : ") + takes[i].getFileName() + juce::String::fromUTF8 ("  ·  ") + juce::String (MultitrackRecorder::takeFiles (takes[i]).size()) + BAL_TR (" pistes"),
                                   juce::dontSendNotification);
         };
         for (auto* c : std::initializer_list<juce::Component*> { &engineBox, &tracksBox, &formatBox, &takeName, &takesBox }) addAndMakeVisible (c);

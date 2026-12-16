@@ -51,7 +51,7 @@ namespace bal
 
         //======================================================================
         // Configuration (thread message)
-        int engineId = 0;
+        std::atomic<int> engineId { 0 };
         int bitDepth = 24;                         // 24 ou 32 (flottant)
         juce::File folder;                         // dossier racine des prises
         juce::String takeName;

@@ -55,6 +55,9 @@ namespace bal
         virtual bool isEditorShowing() const = 0;
         /** Mode LIVE : verrouille l'éditeur (les plugins en sandbox ont leur fenêtre dans un autre process). */
         virtual void setEditorLocked (bool) {}
+        /** Fenêtre de l'éditeur : position et épinglage (« pinned,x,y »), gardés avec la session. Thread message. */
+        virtual void setWindowPlacement (const juce::String& p) { placement = p; }
+        virtual juce::String getWindowPlacement() const         { return placement; }
         /** Processeur local (pour intégrer son éditeur dans la vue rack) ; nullptr en sandbox. */
         virtual juce::AudioProcessor* getLocalProcessor()  { return nullptr; }
 
@@ -62,6 +65,8 @@ namespace bal
         virtual int getCrashCount() const { return 0; }
         virtual int getTimeoutCount() const { return 0; }
         virtual juce::String getStatusText() const { return {}; }
+    protected:
+        juce::String placement;
     };
 
     //==========================================================================
@@ -69,7 +74,8 @@ namespace bal
     class PluginWindow : public juce::DocumentWindow
     {
     public:
-        PluginWindow (const juce::String& title, juce::AudioProcessor& p, std::function<void()> onClose);
+        PluginWindow (const juce::String& title, juce::AudioProcessor& p, std::function<void()> onClose,
+                      const juce::String& placement = {}, std::function<void (const juce::String&)> onPlacementChanged = {});
         ~PluginWindow() override;
         void closeButtonPressed() override;
         /** Passe la fenêtre devant BAL (et devant les autres applications). */
@@ -79,7 +85,21 @@ namespace bal
         /** Mode LIVE : l'éditeur reste visible mais ne réagit plus (voile + message). */
         static inline std::atomic<bool> editLocked { false };
 
+        /** Épinglée : position verrouillée (la fenêtre revient à sa place si on la déplace) et toujours visible,
+            au-dessus des autres fenêtres, même quand BAL est réduit. */
+        void setPinned (bool shouldPin);
+        bool isPinned() const { return pinned; }
+        juce::String getPlacement() const;
+        void moved() override;
+        static constexpr int pinBarHeight = 26;
+
     private:
+        class PinBar;
+        class Content;
+        bool pinned = false;
+        juce::Point<int> pinnedPos;
+        std::function<void (const juce::String&)> placementChanged;
+        void reportPlacement();
         class LockOverlay;
         std::unique_ptr<LockOverlay> lockOverlay;
         std::function<void()> closeCallback;

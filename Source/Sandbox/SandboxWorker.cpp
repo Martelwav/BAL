@@ -168,6 +168,13 @@ namespace bal
                             {
                                 window.reset();
                                 reply (juce::ValueTree (ids::editorClosed));
+                            },
+                            v[ids::data].toString(),
+                            [this] (const juce::String& pl)
+                            {
+                                juce::ValueTree m (ids::placement);
+                                m.setProperty (ids::data, pl, nullptr);
+                                reply (m);
                             });
                         window->bringToFront();
                        #if JUCE_MAC

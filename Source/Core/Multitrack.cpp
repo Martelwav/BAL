@@ -85,7 +85,7 @@ namespace bal
 
         juce::WavAudioFormat wav;
         juce::String info;
-        info << "BAL — La Boite A Live — prise multipiste\r\n" << stamp << "  ·  " << sr << " Hz  ·  " << bitDepth << " bits\r\n\r\n";
+        info << juce::String::fromUTF8 ("BAL — La Boite A Live — prise multipiste\r\n") << stamp << juce::String::fromUTF8 ("  ·  ") << sr << juce::String::fromUTF8 (" Hz  ·  ") << bitDepth << " bits\r\n\r\n";
         int armed = 0;
         for (int i = 0; i < numTracks; ++i)
         {
@@ -271,7 +271,7 @@ namespace bal
                                             float* const*, int,
                                             float* const* out, int numOut, int n)
     {
-        if (eid != engineId || state.load (std::memory_order_relaxed) == State::stopped) return false;
+        if (eid != engineId.load (std::memory_order_relaxed) || state.load (std::memory_order_relaxed) == State::stopped) return false;
         inCallback.fetch_add (1);
 
         if (auto* r = rec.load (std::memory_order_acquire))
@@ -527,7 +527,7 @@ namespace bal
     juce::ValueTree MultitrackRecorder::toValueTree() const
     {
         juce::ValueTree v ("MULTITRACK");
-        v.setProperty ("engine", engineId, nullptr);
+        v.setProperty ("engine", engineId.load(), nullptr);
         v.setProperty ("tracks", numTracks, nullptr);
         v.setProperty ("bits", bitDepth, nullptr);
         v.setProperty ("folder", folder.getFullPathName(), nullptr);
@@ -550,7 +550,7 @@ namespace bal
     {
         stop();
         if (! v.isValid()) return;
-        engineId = v.getProperty ("engine", 0);
+        engineId.store ((int) v.getProperty ("engine", 0));
         numTracks = juce::jlimit (1, maxTracks, (int) v.getProperty ("tracks", 32));
         bitDepth = (int) v.getProperty ("bits", 24) == 32 ? 32 : 24;
         const auto f = v["folder"].toString();

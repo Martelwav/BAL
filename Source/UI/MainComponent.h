@@ -94,6 +94,63 @@ namespace bal::ui
         bool blink = false;
     };
 
+    /** Petit bouton de panneau masquable : chevron (panneau visible) ou bandeau avec titre (panneau masqué). */
+    class PanelToggle : public juce::Button
+    {
+    public:
+        enum class Edge { bottom, right, topRight };
+        PanelToggle (Edge e, juce::String title) : juce::Button (title), edge (e), label (std::move (title))
+        {
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        }
+        bool collapsed = false;
+        void paintButton (juce::Graphics& g, bool over, bool down) override
+        {
+            auto r = getLocalBounds().toFloat().reduced (1.0f);
+            g.setColour ((collapsed ? col::accent.withAlpha (over ? 0.30f : 0.18f) : col::panel.brighter (over ? 0.25f : 0.08f)).darker (down ? 0.2f : 0.0f));
+            g.fillRoundedRectangle (r, 4.0f);
+            g.setColour (collapsed ? col::accent : col::line.brighter (0.4f));
+            g.drawRoundedRectangle (r, 4.0f, 1.0f);
+            g.setColour (collapsed ? col::text : col::dim.brighter (over ? 0.5f : 0.0f));
+            // chevron : direction dans laquelle le panneau va s'ouvrir / se fermer
+            auto chev = [&] (juce::Rectangle<float> a, float angle)
+            {
+                juce::Path p;
+                const float s = juce::jmin (a.getWidth(), a.getHeight()) * 0.28f;
+                p.startNewSubPath (-s, -s * 0.5f); p.lineTo (0.0f, s * 0.5f); p.lineTo (s, -s * 0.5f);
+                g.strokePath (p, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
+                              juce::AffineTransform::rotation (angle).translated (a.getCentre()));
+            };
+            const float pi = juce::MathConstants<float>::pi;
+            if (edge == Edge::right && collapsed)
+            {
+                chev (r.removeFromTop (24.0f), pi * 0.5f);
+                g.setFont (titleFont (12.0f));
+                juce::GlyphArrangement ga;
+                ga.addLineOfText (g.getCurrentFont(), label, 0.0f, 0.0f);
+                juce::Path tp; ga.createPath (tp);
+                const auto b = tp.getBounds();
+                g.fillPath (tp, juce::AffineTransform::translation (-b.getCentreX(), -b.getCentreY())
+                                    .rotated (-pi * 0.5f).translated (r.getCentreX(), r.getY() + b.getWidth() * 0.5f + 8.0f));
+                return;
+            }
+            if (collapsed && r.getWidth() > 80.0f)
+            {
+                chev (r.removeFromLeft (26.0f), edge == Edge::bottom ? pi : pi * 0.5f);
+                g.setFont (titleFont (12.0f));
+                g.drawText (label, r, juce::Justification::centredLeft);
+                return;
+            }
+            const float a = edge == Edge::bottom ? (collapsed ? pi : 0.0f)
+                          : edge == Edge::right  ? -pi * 0.5f
+                                                 : (collapsed ? pi * 0.5f : -pi * 0.5f);
+            chev (r, a);
+        }
+    private:
+        Edge edge;
+        juce::String label;
+    };
+
     class MainComponent : public juce::Component,
                           private juce::Timer,
                           private juce::ChangeListener,
@@ -168,7 +225,17 @@ namespace bal::ui
         juce::TextButton reattachBtn { BAL_TR ("Rattacher le lecteur ici") };
         int view = 0;
         juce::Label footerLeft, footerCentre;
-        juce::TextButton langBtn;
+        juce::TextButton langBtn, remoteBtn;
+        PanelToggle bottomToggle { PanelToggle::Edge::bottom, BAL_TR ("TIMELINE · MAPPINGS · PERFORMANCES · JOURNAL") },
+                    snapsToggle { PanelToggle::Edge::right, "SNAPSHOTS" },
+                    tcToggle { PanelToggle::Edge::topRight, "TIMECODE" };
+        bool hideBottom = false, hideSnaps = false, hideTc = false;
+    public:
+        /** Masque / affiche un panneau : 0 = bas (timeline…), 1 = snapshots, 2 = timecode et transport. */
+        void togglePanel (int which);
+        /** Ctrl+Z / Ctrl+Maj+Z. */
+        void undoRedo (bool redo);
+    private:
         juce::Rectangle<int> footerArea;
         juce::TooltipWindow tooltips { this, 600 };
         std::unique_ptr<juce::FileChooser> chooser;

@@ -1,4 +1,4 @@
-BAL — La Boîte A Live 1.7.0
+BAL — La Boîte A Live 1.8.0
 made by French AV
 
 Hôte de plugins pour le spectacle vivant, gratuit et open source (AGPLv3).
@@ -7,7 +7,7 @@ Logiciel fourni tel quel : testez-le avant votre premier show.
 
 INSTALLATION
 ------------
-Windows : lancez « Installer BAL 1.7.0.exe ». Aucun droit administrateur n'est nécessaire.
+Windows : lancez « Installer BAL 1.8.0.exe ». Aucun droit administrateur n'est nécessaire.
   Le logiciel n'est pas signé : si Windows affiche « Windows a protégé votre ordinateur »,
   cliquez sur « Informations complémentaires » puis « Exécuter quand même ».
 Mac : ouvrez l'archive, glissez « La Boite A Live » dans Applications.
@@ -18,7 +18,7 @@ Une session de démonstration (racks, snapshots, cue list, pads et sons) est fou
 Windows : Documents\BAL\Exemples\Demo_Concert.bal      Mac : dans l'image disque / l'archive.
 
 
-NOUVEAUTÉS 1.7.0
+NOUVEAUTÉS 1.8.0
 ----------------
 - Reprise automatique : BAL redémarre exactement là où il en était (racks, réglages des plugins,
   mutes, snapshot en cours, cue en standby, onglet et rack affichés), même après un plantage ou une
@@ -76,11 +76,8 @@ NOUVEAUTÉS 1.4
 --------------
 - Stabilité audio revue en profondeur : le moteur ne saute plus jamais un bloc (plus aucun verrou
   entre l'interface et l'audio), blocs de taille variable gérés, lecteur sans verrou entre moteurs.
-- Plusieurs cartes son à la fois, synchronisées : un rack peut prendre ses entrées sur un moteur et
-  sortir sur un autre (en-tête du rack > « Entrées de »). BAL corrige en continu l'écart d'horloge
-  entre les deux périphériques (rééchantillonnage adaptatif) : plus de clics ni de décrochages.
-  Si un moteur a son entrée et sa sortie sur deux périphériques différents, le bandeau d'alerte
-  propose « Synchroniser » : BAL le sépare en deux moteurs reliés par ce pont.
+- Plusieurs cartes son à la fois (un moteur par carte). Depuis la 1.8, un rack a ses entrées et ses
+  sorties sur un seul moteur (choix « Entrées de » retiré).
 - Plugins en direct (in-process) par défaut : latence et CPU minimum. La sandbox s'active plugin
   par plugin : clic droit sur le plugin > Sandbox (ou Réglages > Plugins pour le défaut).
 - Rack : aucun rack au démarrage ; un nouveau rack est créé MUTÉ (anti-larsen) ; gros bouton MUTE.

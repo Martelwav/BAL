@@ -26,11 +26,12 @@ namespace bal
 
         int getId() const                         { return id; }
         juce::String name { "Rack" };
-        int engineId = 0;
+        std::atomic<int> engineId { 0 };
         /** Moteur qui fournit les entrées physiques (0 = le moteur du rack). Si c'est un autre moteur,
             le signal passe par un pont d'horloge (synchronisation automatique des deux périphériques). */
         std::atomic<int> inputEngineId { 0 };
-        int getInputEngineId() const              { const int e = inputEngineId.load(); return e == 0 ? engineId : e; }
+        bool hadSeparateInputEngine = false;   // session ancienne : entrées venant d'un autre moteur (ramenées)
+        int getInputEngineId() const              { const int e = inputEngineId.load(); return e == 0 ? engineId.load() : e; }
         /** Compensation de latence (désactivée par défaut) : aligne les branches parallèles
             et le signal sec des réglages dry/wet sur la latence des plugins. */
         std::atomic<bool> delayCompensation { false };
@@ -141,7 +142,7 @@ namespace bal
         const int id;
         std::atomic<int> numChannels { 2 };
         double sampleRate = 48000.0;
-        int blockSize = 512;
+        std::atomic<int> blockSize { 512 };
         juce::AudioBuffer<float> buffer, groupIn, laneBuf, laneSum;
         std::array<std::array<DelayLine, maxLanes>, maxGroups> laneDelays;
         juce::SmoothedValue<float> inGain { 1.0f }, outGain { 1.0f };

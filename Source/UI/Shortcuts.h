@@ -75,6 +75,12 @@ namespace bal::ui
             add ("mt.rec", BAL_TR ("Multipiste : enregistrer / arrêter"), view, juce::KeyPress ('r', cmd | juce::ModifierKeys::altModifier, 0));
             add ("mt.play", BAL_TR ("Multipiste : lecture / stop"), view, juce::KeyPress ('p', cmd | juce::ModifierKeys::altModifier, 0));
             add ("view.wires", BAL_TR ("Vue câblage du rack (on / off)"), view, juce::KeyPress ('w', cmd, 0));
+            add ("edit.undo", BAL_TR ("Annuler la dernière action"), file, juce::KeyPress ('z', cmd, 0));
+            add ("edit.redo", BAL_TR ("Rétablir"), file, juce::KeyPress ('z', cmd | juce::ModifierKeys::shiftModifier, 0));
+            add ("edit.redo2", BAL_TR ("Rétablir (2)"), file, juce::KeyPress ('y', cmd, 0));
+            add ("panel.bottom", BAL_TR ("Masquer / afficher la timeline (bas)"), view, juce::KeyPress ('1', cmd | juce::ModifierKeys::altModifier, 0));
+            add ("panel.snapshots", BAL_TR ("Masquer / afficher les snapshots"), view, juce::KeyPress ('2', cmd | juce::ModifierKeys::altModifier, 0));
+            add ("panel.timecode", BAL_TR ("Masquer / afficher le timecode"), view, juce::KeyPress ('3', cmd | juce::ModifierKeys::altModifier, 0));
             add ("live.lock", BAL_TR ("Mode LIVE : verrouiller (déverrouiller = maintenir le cadenas)"), show, juce::KeyPress ('l', cmd, 0));
             add ("view.daylight", BAL_TR ("Mode clair / sombre"), view, juce::KeyPress ('l', cmd | shift, 0));
             add ("rack.add", BAL_TR ("Ajouter un rack"), rack, juce::KeyPress ('r', cmd | shift, 0));

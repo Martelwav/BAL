@@ -40,7 +40,7 @@ namespace bal::ui
         juce::String sig;
         sig << rack->getNumChannels() << "|" << rack->getInputEngineId() << "|";
         for (int c = 0; c < rack->getNumChannels(); ++c) sig << rack->inputMap[(size_t) c].load() << "," << (juce::int64) rack->getOutputMask (c) << ";";
-        for (auto& s : rack->getSlots()) sig << s->getId() << ":" << s->lane.load() << ":" << (int) s->bypass.load() << ";";
+        for (auto& s : rack->getSlots()) sig << s->getId() << "@" << (juce::pointer_sized_int) s.get() << ":" << s->lane.load() << ":" << (int) s->bypass.load() << ";";
         if (auto* e = session.findEngineExact (rack->getInputEngineId())) sig << session.getPlannedChannelNames (*e, false).size();
         if (auto* e = session.findEngine (rack->engineId)) sig << "/" << session.getPlannedChannelNames (*e, true).size();
         return sig;

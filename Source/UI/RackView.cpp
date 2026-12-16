@@ -1,3 +1,4 @@
+#include "../Core/SystemLoad.h"
 #include "../BalBranding.h"
 #include "RackView.h"
 #include "WireView.h"
@@ -41,30 +42,15 @@ namespace bal::ui
             if (! juce::isPositiveAndBelow (idx, (int) engines.size()) || engines[(size_t) idx]->getId() == rack->engineId) return;
             if (auto* old = session.findEngine (rack->engineId)) old->removeRack (rack->getId());
             engines[(size_t) idx]->addRack (rack);
+            rack->inputEngineId.store (0);   // entrées sur le même moteur que les sorties
             rebuildIo();
             session.markDirty();
             session.sendChangeMessage();
         };
         addAndMakeVisible (engineBox);
 
-        // entrées : ce moteur ou un autre (synchronisation automatique des horloges)
-        inEngineBox.addItem (BAL_TR ("Même moteur"), 1);
-        i = 2;
-        for (auto* e : session.getEngines())
-        {
-            if (e->getId() != rack->engineId) inEngineBox.addItem (e->name + BAL_TR (" (synchro auto)"), 1000 + e->getId());
-            ++i;
-        }
-        inEngineBox.setSelectedId (rack->inputEngineId.load() == 0 || rack->inputEngineId.load() == rack->engineId ? 1 : 1000 + rack->inputEngineId.load(),
-                                   juce::dontSendNotification);
-        inEngineBox.onChange = [this]
-        {
-            const int sel = inEngineBox.getSelectedId();
-            session.setRackInputEngine (rack->getId(), sel >= 1000 ? sel - 1000 : 0);
-            rebuildIo();
-        };
-        inEngineBox.setTooltip ((BAL_TR ("Moteur qui fournit les entrées physiques du rack. S'il s'agit d'un autre périphérique, BAL synchronise ") + BAL_TR ("les deux horloges (rééchantillonnage adaptatif) : plus de clics ni de décrochages.")));
-        addAndMakeVisible (inEngineBox);
+        // Un rack = un moteur : ses entrées et ses sorties sont sur la même carte son (pas de mélange de moteurs).
+        engineBox.setTooltip (BAL_TR ("Moteur audio du rack : ses entrées ET ses sorties sont sur ce moteur (cette carte son)"));
 
         for (auto* k : { &inGain, &outGain })
         {
@@ -90,6 +76,8 @@ namespace bal::ui
         info.setJustificationType (juce::Justification::topLeft);
         info.setMinimumHorizontalScale (0.8f);
         addAndMakeVisible (info);
+        addAndMakeVisible (perf);
+        perf.setTooltip (BAL_TR ("Latence de la chaîne, latence totale entrée › sortie (carte son comprise), charge CPU du rack (temps réel) et de tout l'ordinateur"));
 
         setButtonStyle (addPluginBtn, "neon");
         inGain.getProperties().set ("neon", true);
@@ -112,7 +100,7 @@ namespace bal::ui
         styleCaption (cOutGain, BAL_TR ("VOL. SORTIE"));
         styleCaption (cMeterIn, BAL_TR ("ENT."), juce::Justification::centred);
         styleCaption (cMeterOut, BAL_TR ("SORT."), juce::Justification::centred);
-        styleCaption (cFormat, BAL_TR ("CANAUX  ·  MOTEUR  ·  ENTRÉES DE"));
+        styleCaption (cFormat, BAL_TR ("CANAUX  ·  MOTEUR (ENTRÉES ET SORTIES)"));
         for (auto* l : { &cIn, &cOut, &cInGain, &cOutGain, &cMeterIn, &cMeterOut, &cFormat }) addAndMakeVisible (l);
         muteBtn.setTooltip (BAL_TR ("Coupe la sortie du rack (fondu 20 ms). Un nouveau rack démarre muté (anti-larsen)  ·  clic droit : MIDI / OSC learn"));
         inGain.setTooltip (BAL_TR ("Volume d'entrée du rack  ·  double-clic : 0 dB  ·  clic droit : learn"));
@@ -205,10 +193,16 @@ namespace bal::ui
         juce::String extra;
         if (rack->bridgeLatency.load() > 0) extra << BAL_TR (" (dont synchro ") << juce::String (rack->bridgeLatency.load() * msf, 1) << " ms)";
         if (rack->delayCompensation.load()) extra << BAL_TR (" · Compensation ON");
-        info.setText (juce::String (rack->getNumSlots()) + BAL_TR (" plugin(s) · chaîne ") + juce::String (lat * msf, 2) + " ms" + extra + BAL_TR (" · entrée › sortie ")
-                      + juce::String ((lat + dev) * msf, 1) + BAL_TR (" ms · CPU ") + juce::String (rack->cpuLoad.load() * 100.0f, 1) + " %",
-                      juce::dontSendNotification);
-        info.setColour (juce::Label::textColourId, rack->cpuLoad.load() > 0.7f ? col::red : col::dim);
+        info.setText (juce::String (rack->getNumSlots()) + BAL_TR (" plugin(s)") + extra, juce::dontSendNotification);
+        info.setColour (juce::Label::textColourId, col::dim);
+        const float cpu = rack->cpuLoad.load();
+        const float sys = SystemLoad::get().update();
+        const double io = (lat + dev) * msf;
+        perf.set ({ { BAL_TR ("LATENCE CHAÎNE"), juce::String (lat * msf, 2) + " ms", -1.0f, lat > 0 ? col::accent : col::green },
+                    { BAL_TR ("ENTRÉE › SORTIE"), juce::String (io, 1) + " ms", -1.0f, io > 12.0 ? col::orange : col::green },
+                    { BAL_TR ("CPU RACK"), juce::String (cpu * 100.0f, 1) + " %", cpu, PerfTiles::loadColour (cpu) },
+                    { "CPU " + systemName().toUpperCase(), sys < 0.0f ? juce::String ("?") : juce::String (juce::roundToInt (sys * 100.0f)) + " %",
+                      juce::jmax (0.0f, sys), PerfTiles::loadColour (sys) } });
         for (auto& m : inMeters) m.update();
         for (auto& m : outMeters) m.update();
     }
@@ -246,16 +240,24 @@ namespace bal::ui
 
         // ligne 1 : nom, format, moteurs, infos
         auto row1 = r.removeFromTop (40);
-        nameEdit.setBounds (row1.removeFromLeft (230));
+        nameEdit.setBounds (row1.removeFromLeft (row1.getWidth() > 900 ? 230 : 180));
         row1.removeFromLeft (8);
-        auto fmt = row1.removeFromLeft (juce::jmin (380, row1.getWidth()));
+        auto fmt = row1.removeFromLeft (juce::jmin (row1.getWidth() > 860 ? 316 : 262, row1.getWidth()));
         cFormat.setBounds (fmt.removeFromTop (13));
         channels.setBounds (fmt.removeFromLeft (84).reduced (0, 1));
         fmt.removeFromLeft (4);
-        engineBox.setBounds (fmt.removeFromLeft (120).reduced (0, 1));
-        fmt.removeFromLeft (4);
-        inEngineBox.setBounds (fmt.reduced (0, 1));
+        engineBox.setBounds (fmt.removeFromLeft (juce::jmin (220, fmt.getWidth())).reduced (0, 1));
         row1.removeFromLeft (12);
+        // tuiles de perfs prioritaires ; le texte « N plugin(s) » seulement s'il reste de la place
+        if (row1.getWidth() >= 280)
+        {
+            perf.setVisible (true);
+            const int w = row1.getWidth() >= 560 + 120 ? 560 : row1.getWidth();
+            perf.setBounds (row1.removeFromRight (w).withTrimmedTop (-2).withHeight (36));
+            row1.removeFromRight (8);
+        }
+        else perf.setVisible (false);
+        info.setVisible (row1.getWidth() >= 100);
         info.setBounds (row1);
 
         r.removeFromTop (10);
@@ -369,8 +371,9 @@ namespace bal::ui
 
     void RackView::rebuildStrips()
     {
-        std::vector<int> ids;
-        if (rack != nullptr) for (auto& s : rack->getSlots()) ids.push_back (s->getId());
+        // identité réelle des slots (un slot rechargé — sandbox, mono/stéréo — garde son id mais change d'objet)
+        std::vector<const void*> ids;
+        if (rack != nullptr) for (auto& s : rack->getSlots()) ids.push_back (s.get());
         if (ids == shownIds && strips.size() == (int) ids.size()) return;
         shownIds = ids;
         strips.clear();

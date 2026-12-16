@@ -610,7 +610,7 @@ namespace bal::ui
         branding::addToMenu (m);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchor), [&session, t, safe] (int r)
         {
-            if (r == 1) session.control->startLearn (t);
+            if (r == 1) { session.control->startLearn (t); LearnHighlight::show (safe.getComponent(), session); }
             else if (r == 2) session.control->removeMappingsFor (t);
             else if (r == 3)
             {

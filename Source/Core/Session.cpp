@@ -71,6 +71,9 @@ namespace bal
             if (r->inputEngineId.load() == engineId) r->inputEngineId.store (0);
         for (auto& e : engines) { e->outBridges.modify ([] (auto& l) { l.clear(); }); e->inBridges.modify ([] (auto& l) { l.clear(); }); }
         engines.erase (std::remove_if (engines.begin(), engines.end(), [&] (auto& e) { return e->getId() == engineId; }), engines.end());
+        if (multitrack->engineId == engineId && ! engines.empty()) multitrack->engineId = engines.front()->getId();
+        for (auto& c : player->cues) if (c->engineId == engineId) c->engineId = engines.front()->getId();
+        for (auto& p : player->pads) if (p && p->engineId == engineId) p->engineId = engines.front()->getId();
         rebuildBridges();
         markDirty();
         sendChangeMessage();
@@ -747,9 +750,29 @@ namespace bal
             auto* engine = findEngine ((int) rt.getProperty ("engine", 0));
             auto r = Rack::fromValueTree (rt, pluginManager, engine->getSampleRate(), engine->getBlockSize(), errors);
             r->engineId = engine->getId();
+            if (r->hadSeparateInputEngine)
+                errors.add (BAL_TR ("Rack « ") + r->name + BAL_TR (" » : ses entrées venaient d'un autre moteur ; elles sont maintenant sur « ")
+                            + engine->name + BAL_TR (" » (un rack = un moteur). Vérifiez ses entrées."));
             addExistingRack (r);
         }
 
+        loadSnapshotsFrom (v);
+
+        control->fromValueTree (v.getChildWithName ("CONTROL"));
+        timecode.fromValueTree (v.getChildWithName ("TIMECODE"));
+        automation->fromValueTree (v.getChildWithName ("AUTOMATION"));
+        player->fromValueTree (v.getChildWithName ("PLAYER"));
+        multitrack->fromValueTree (v.getChildWithName ("MULTITRACK"));
+        if (findEngineExact (multitrack->engineId) == nullptr && ! engines.empty()) multitrack->engineId = engines.front()->getId();
+        rebuildBridges();
+        resetUndoHistory();
+        sendChangeMessage();
+        return true;
+    }
+
+    void Session::loadSnapshotsFrom (const juce::ValueTree& v)
+    {
+        snapshots.clear();
         for (auto st : v.getChildWithName ("SNAPSHOTS"))
         {
             Snapshot s;
@@ -762,16 +785,200 @@ namespace bal
             snapshots.push_back (s);
         }
         currentSnapshot = juce::jmin ((int) v.getProperty ("currentSnapshot", -1), (int) snapshots.size() - 1);
+    }
 
-        control->fromValueTree (v.getChildWithName ("CONTROL"));
-        timecode.fromValueTree (v.getChildWithName ("TIMECODE"));
-        automation->fromValueTree (v.getChildWithName ("AUTOMATION"));
-        player->fromValueTree (v.getChildWithName ("PLAYER"));
-        multitrack->fromValueTree (v.getChildWithName ("MULTITRACK"));
-        if (findEngineExact (multitrack->engineId) == nullptr && ! engines.empty()) multitrack->engineId = engines.front()->getId();
-        rebuildBridges();
-        sendChangeMessage();
+    //==========================================================================
+    // Annuler / rétablir
+    juce::String Session::captureUndoState() const
+    {
+        auto v = toValueTree();
+        for (auto name : { "MULTITRACK", "UISTATE", "CONTROL", "TIMECODE" })
+            v.removeChild (v.getChildWithName (name), nullptr);
+        for (auto e : v.getChildWithName ("ENGINES"))
+            for (auto p : { "device", "expectedDevice", "expectedIns", "expectedOuts" }) e.removeProperty (p, nullptr);
+        v.removeProperty ("currentSnapshot", nullptr);
+        // les MUTE ne font pas partie de l'historique (Ctrl+Z ne rouvre jamais le son)
+        for (auto rt : v.getChildWithName ("RACKS"))
+        {
+            rt.removeProperty ("mute", nullptr);
+            for (auto sv : rt) if (sv.hasType ("SLOT")) { sv.removeProperty ("mute", nullptr); sv.removeProperty ("window", nullptr); }
+        }
+        if (auto xml = v.createXml()) return xml->toString (juce::XmlElement::TextFormat().singleLine());
+        return {};
+    }
+
+    void Session::resetUndoHistory()
+    {
+        undoStates.clear();
+        undoStates.push_back (captureUndoState());
+        undoPos = 0;
+        undoPending = false;
+        undoGenSeen = editGeneration.load();
+    }
+
+    void Session::flushUndoCheckpoint()
+    {
+        if (undoPos < 0) { resetUndoHistory(); return; }
+        undoGenSeen = editGeneration.load();
+        undoPending = false;
+        auto st = captureUndoState();
+        if (st.isEmpty() || st == undoStates[(size_t) undoPos]) return;
+        undoStates.resize ((size_t) undoPos + 1);   // une nouvelle action efface les « rétablir »
+        undoStates.push_back (std::move (st));
+        undoPos = (int) undoStates.size() - 1;
+        // limite : 60 étapes et ~200 Mo de texte (les états de certains plugins sont gros)
+        size_t total = 0;
+        for (auto& x : undoStates) total += (size_t) x.length();
+        while (undoStates.size() > 2 && (undoStates.size() > 60 || total > 200u * 1024u * 1024u))
+        {
+            total -= (size_t) undoStates.front().length();
+            undoStates.erase (undoStates.begin());
+            --undoPos;
+        }
+    }
+
+    bool Session::undo()
+    {
+        JUCE_ASSERT_MESSAGE_THREAD
+        if (undoPending || editGeneration.load() != undoGenSeen) flushUndoCheckpoint();
+        if (undoPos <= 0) return false;
+        auto from = juce::parseXML (undoStates[(size_t) undoPos]);
+        auto to = juce::parseXML (undoStates[(size_t) undoPos - 1]);
+        if (from == nullptr || to == nullptr) return false;
+        --undoPos;
+        applyUndoState (juce::ValueTree::fromXml (*from), juce::ValueTree::fromXml (*to));
         return true;
+    }
+
+    bool Session::redo()
+    {
+        JUCE_ASSERT_MESSAGE_THREAD
+        if (undoPending || editGeneration.load() != undoGenSeen) flushUndoCheckpoint();
+        if (undoPos + 1 >= (int) undoStates.size()) return false;
+        auto from = juce::parseXML (undoStates[(size_t) undoPos]);
+        auto to = juce::parseXML (undoStates[(size_t) undoPos + 1]);
+        if (from == nullptr || to == nullptr) return false;
+        ++undoPos;
+        applyUndoState (juce::ValueTree::fromXml (*from), juce::ValueTree::fromXml (*to));
+        return true;
+    }
+
+    void Session::detachRack (int rackId)
+    {
+        auto r = findRack (rackId);
+        if (r == nullptr) return;
+        for (auto& s : r->getSlots()) s->showEditor (false);
+        for (auto& e : engines) e->removeRack (rackId);
+        const juce::ScopedLock sl (racksLock);
+        racks.erase (std::remove (racks.begin(), racks.end(), r), racks.end());
+    }
+
+    void Session::applyUndoState (const juce::ValueTree& from, const juce::ValueTree& to)
+    {
+        lastUndoRebuiltRacks = false;
+        juce::StringArray errors;
+        // racks de l'état visé (avec leur moteur), dans l'ordre
+        struct Target { juce::ValueTree tree; int engineId; };
+        std::vector<Target> targets;
+        std::map<int, juce::ValueTree> fromRacks;
+        for (auto rt : to.getChildWithName ("RACKS"))   if (rt.hasType ("RACK")) targets.push_back ({ rt, (int) rt["engine"] });
+        for (auto rt : from.getChildWithName ("RACKS")) if (rt.hasType ("RACK")) fromRacks[(int) rt["id"]] = rt;
+
+        auto structure = [] (const juce::ValueTree& rt)
+        {
+            juce::String sig;
+            sig << (int) rt["channels"] << "|";
+            for (auto sv : rt)
+                if (sv.hasType ("SLOT"))
+                    sig << (int) sv["id"] << ":" << sv["desc"].toString().hashCode64() << ":" << (int) (bool) sv["sandbox"] << ":" << (int) sv["channelMode"] << ";";
+            return sig;
+        };
+        auto pluginState = [] (const juce::ValueTree& sv)
+        {
+            juce::String st;
+            for (auto c : sv) if (! c.hasType ("SLOT")) if (auto x = c.createXml()) st << x->toString (juce::XmlElement::TextFormat().singleLine());
+            return st;
+        };
+
+        std::set<int> wanted;
+        for (auto& t : targets) wanted.insert ((int) t.tree["id"]);
+        for (auto& r : getAllRacksOrdered())
+            if (wanted.count (r->getId()) == 0) { detachRack (r->getId()); lastUndoRebuiltRacks = true; }
+
+        for (size_t i = 0; i < targets.size(); ++i)
+        {
+            auto& t = targets[i];
+            const int id = (int) t.tree["id"];
+            auto cur = findRack (id);
+            auto* engine = findEngine (t.engineId);
+            if (engine == nullptr) continue;
+            const auto fr = fromRacks.count (id) ? fromRacks[id] : juce::ValueTree();
+            if (cur != nullptr && fr.isValid() && structure (fr) == structure (t.tree) && cur->engineId == engine->getId())
+            {
+                // même chaîne : on applique les réglages en place (aucun plugin rechargé, aucun clic)
+                cur->name = t.tree["name"].toString();
+                cur->inGainDb.store ((float) t.tree.getProperty ("inGain", 0.0f));
+                cur->outGainDb.store ((float) t.tree.getProperty ("outGain", 0.0f));
+                cur->delayCompensation.store ((bool) t.tree["pdc"]);
+                const auto ins = juce::StringArray::fromTokens (t.tree["inputs"].toString(), ",", "");
+                const auto outs = juce::StringArray::fromTokens (t.tree["outputs"].toString(), ",", "");
+                const auto ex = juce::StringArray::fromTokens (t.tree["extraOutputs"].toString(), ",", "");
+                for (int c = 0; c < maxRackChannels; ++c)
+                {
+                    if (c < ins.size())  cur->inputMap[(size_t) c].store (ins[c].getIntValue());
+                    if (c < outs.size()) cur->outputMap[(size_t) c].store (outs[c].getIntValue());
+                    cur->extraOutputs[(size_t) c].store (c < ex.size() ? (juce::uint64) ex[c].getHexValue64() : 0);
+                }
+                for (auto sv : t.tree)
+                {
+                    if (! sv.hasType ("SLOT")) continue;
+                    auto slot = cur->findSlotById ((int) sv["id"]);
+                    if (slot == nullptr) continue;
+                    auto settings = sv.createCopy();
+                    settings.setProperty ("mute", slot->mute.load(), nullptr);   // jamais de dé-mute par Ctrl+Z
+                    slot->applySettings (settings);
+                    auto fsv = fr.getChildWithProperty ("id", sv["id"]);
+                    if (! fsv.isValid() || pluginState (fsv) != pluginState (sv)) slot->applyPluginState (sv);
+                }
+            }
+            else
+            {
+                // chaîne différente (plugin ajouté / retiré / déplacé) : on reconstruit ce rack, même id
+                const bool wasMuted = cur != nullptr ? cur->mute.load() : true;
+                auto r = Rack::fromValueTree (t.tree, pluginManager, engine->getSampleRate(), engine->getBlockSize(), errors);
+                r->engineId = engine->getId();
+                r->mute.store (wasMuted);   // rack recréé : MUTE conservé, ou MUTE par sécurité s'il avait été supprimé
+                if (cur != nullptr)
+                {
+                    for (auto& ns : r->getSlots())   // MUTE des plugins conservés tels quels
+                        if (auto os = cur->findSlotById (ns->getId())) ns->mute.store (os->mute.load());
+                    detachRack (id);
+                }
+                addExistingRack (r);
+                lastUndoRebuiltRacks = true;
+            }
+            moveRack (id, (int) i);
+        }
+
+        // snapshots, automation, lecteur
+        auto sameXml = [] (const juce::ValueTree& a, const juce::ValueTree& b) { return a.isEquivalentTo (b); };
+        if (! sameXml (from.getChildWithName ("SNAPSHOTS"), to.getChildWithName ("SNAPSHOTS")))
+        {
+            const int cur = currentSnapshot;
+            loadSnapshotsFrom (to);
+            currentSnapshot = juce::jmin (cur, (int) snapshots.size() - 1);
+        }
+        if (! sameXml (from.getChildWithName ("AUTOMATION"), to.getChildWithName ("AUTOMATION")))
+            automation->fromValueTree (to.getChildWithName ("AUTOMATION"));
+        if (! sameXml (from.getChildWithName ("PLAYER"), to.getChildWithName ("PLAYER")))
+            player->applyUndoState (to.getChildWithName ("PLAYER"));
+
+        for (auto& e : errors) notify (e);
+        rebuildBridges();
+        dirty.store (true);
+        undoGenSeen = editGeneration.load();
+        undoPending = false;
+        sendChangeMessage();
     }
 
     void Session::newSession()
@@ -804,6 +1011,7 @@ namespace bal
                     {
                         ControlTarget t; t.type = ControlTarget::Type::slotParam; t.slotId = s->getId(); t.param = e.index;
                         lastTouchedTarget = t;
+                        markDirty();   // réglage fait dans l'interface du plugin : annulable
                         if (running) automation->targetChangedAt (t, e.value, tcNow - (nowMs - e.timeMs) * 0.001);
                         return;
                     }
@@ -825,6 +1033,7 @@ namespace bal
                             last = c;
                             ControlTarget t; t.type = ControlTarget::Type::slotParam; t.slotId = s->getId(); t.param = idx;
                             lastTouchedTarget = t;
+                            markDirty();
                             if (running) automation->targetChangedAt (t, run->getParameterValue (idx), tcNow);
                         }
                     }
@@ -1080,10 +1289,10 @@ namespace bal
                     v.push_back (a);
                 }
             }
-            if (h.state != AudioEngine::Health::ok) v.push_back ({ e->getId(), e->name, h.state, h.message, split });
+            if (h.state != AudioEngine::Health::ok) v.push_back ({ e->getId(), e->name, h.state, h.message, false });
             else if (split)
                 v.push_back ({ e->getId(), e->name, AudioEngine::Health::unstable,
-                               (BAL_TR ("entrée et sortie sur deux périphériques différents, sans horloge commune : risque de décrochages. ") + BAL_TR ("Cliquez « Synchroniser » : BAL les sépare en deux moteurs reliés par un pont d'horloge.")), true });
+                               (BAL_TR ("entrée et sortie sur deux périphériques différents, sans horloge commune : risque de décrochages. ") + BAL_TR ("Choisissez la même carte en entrée et en sortie (ou un périphérique agrégé) dans Réglages audio.")), false });
         }
         return v;
     }
@@ -1190,6 +1399,14 @@ namespace bal
                     sendChangeMessage();
                 }
             }
+        }
+
+        // Historique d'annulation : un point de retour 0,5 s après la dernière modification
+        {
+            const auto g = editGeneration.load();
+            const double now = juce::Time::getMillisecondCounterHiRes();
+            if (g != undoGenSeen) { undoGenSeen = g; undoLastEditMs = now; undoPending = true; }
+            else if (undoPending && now - undoLastEditMs > 500.0) flushUndoCheckpoint();
         }
 
         // Routage : canaux utilisés absents de la carte ouverte (arrivée sur le lieu avec une autre carte)

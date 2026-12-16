@@ -278,4 +278,74 @@ namespace bal::ui
         b.setColour (juce::TextButton::textColourOnId, col::text);
         b.setColour (juce::TextButton::textColourOffId, col::text);
     }
+    /** Contour clignotant autour du réglage en attente de MIDI / OSC learn.
+        Posé sur la fenêtre qui contient le réglage (jamais coupé), il suit le réglage et disparaît
+        dès que l'apprentissage est fini ou annulé. */
+    class LearnHighlight : public juce::Component, private juce::Timer
+    {
+    public:
+        static void show (juce::Component* target, Session& s)
+        {
+            current().deleteAndZero();
+            if (target == nullptr || ! s.control->isLearning()) return;
+            auto* top = target->getTopLevelComponent();
+            if (top == nullptr) return;
+            auto* h = new LearnHighlight (target, s);
+            top->addAndMakeVisible (h);
+            h->setAlwaysOnTop (true);
+            h->follow();
+            current() = h;
+        }
+        void paint (juce::Graphics& g) override
+        {
+            const float a = 0.75f + 0.25f * std::sin ((float) phase * 0.25f);
+            auto r = getLocalBounds().toFloat().reduced (2.0f, 2.0f);
+            r.removeFromTop (16.0f);
+            g.setColour (col::yellow.withAlpha (0.25f * a));
+            g.drawRoundedRectangle (r.expanded (1.5f), 7.0f, 5.0f);
+            g.setColour (col::yellow.withAlpha (a));
+            g.drawRoundedRectangle (r, 6.0f, 2.5f);
+            auto tag = getLocalBounds().toFloat().removeFromTop (15.0f).withWidth (juce::jmin ((float) getWidth(), 96.0f));
+            g.setColour (col::yellow);
+            g.fillRoundedRectangle (tag, 3.0f);
+            g.setColour (juce::Colours::black);
+            g.setFont (titleFont (10.0f));
+            g.drawText ("LEARN...", tag, juce::Justification::centred);
+        }
+    private:
+        LearnHighlight (juce::Component* t, Session& s) : target (t), session (s), learnt (s.control->getLearnTarget())
+        {
+            setInterceptsMouseClicks (false, false);
+            startTimerHz (30);
+        }
+        static juce::Component::SafePointer<LearnHighlight>& current()
+        {
+            static juce::Component::SafePointer<LearnHighlight> c;
+            return c;
+        }
+        void follow()
+        {
+            auto* top = getParentComponent();
+            if (target == nullptr || top == nullptr || ! target->isShowing()) { setVisible (false); return; }
+            setVisible (true);
+            const auto t = top->getLocalArea (target, target->getLocalBounds());
+            setBounds (t.expanded (5).withTop (t.getY() - 21));
+        }
+        void timerCallback() override
+        {
+            ++phase;
+            if (target == nullptr || ! session.control->isLearning() || ! (session.control->getLearnTarget() == learnt))
+            {
+                stopTimer();
+                juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<LearnHighlight> (this)] { if (sp != nullptr) delete sp.getComponent(); });
+                return;
+            }
+            follow();
+            repaint();
+        }
+        juce::Component::SafePointer<juce::Component> target;
+        Session& session;
+        ControlTarget learnt;
+        int phase = 0;
+    };
 }

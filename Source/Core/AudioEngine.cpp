@@ -43,6 +43,9 @@ namespace bal
         {
             l.erase (std::remove_if (l.begin(), l.end(), [&] (auto& r) { return r->getId() == rackId; }), l.end());
         });
+        // Attendre la fin du bloc audio en cours : un rack ne doit jamais être traité par deux moteurs
+        // à la fois (changement de moteur), ni détruit pendant qu'il joue.
+        racks.waitForReaders (500);
     }
 
     bool AudioEngine::hasRack (int rackId) const

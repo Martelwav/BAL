@@ -120,6 +120,8 @@ namespace bal
         std::shared_ptr<AudioCue> addCue (const juce::File& f, int insertIndex = -1);
         std::shared_ptr<AudioCue> assignPad (int padIndex, const juce::File& f);
         void removeCue (int cueId);
+        /** Annuler : remplace cues et pads par ceux de v, en gardant les sons déjà chargés et la lecture en cours. */
+        void applyUndoState (const juce::ValueTree& v);
 
         /** Cue list en tableur (CSV ; UTF-8, compatible Excel / LibreOffice / Google Sheets).
             Chemins des fichiers relatifs au dossier du CSV quand c'est possible. */
@@ -198,7 +200,7 @@ namespace bal
         /** Voix en cours : lues sans verrou par chaque moteur audio (une voix = un moteur). */
         RcuList<Voice> voices;
 
-        struct EngineLoad { int engineId = 0; std::atomic<float> load { 0.0f }; };
+        struct EngineLoad { std::atomic<int> engineId { 0 }; std::atomic<float> load { 0.0f }; };
         std::array<EngineLoad, 8> loads;
         std::shared_ptr<int> aliveToken = std::make_shared<int> (0);
     };

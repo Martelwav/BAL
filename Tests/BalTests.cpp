@@ -1107,6 +1107,59 @@ static void v17Tests (bal::PluginManager& pm)
 }
 
 //==============================================================================
+static void undoTests (bal::PluginManager& pm)
+{
+    std::cout << "\n== Annuler / rétablir ==\n";
+    bal::Session s (pm);
+    s.newSession();
+    juce::String err;
+    const int eng = s.getEngines().front()->getId();
+    auto r = s.addRack (eng, "Voix", 2);
+    s.flushUndoCheckpoint();                                                 // état 1 : un rack vide
+    auto slot = s.insertPlugin (r->getId(), -1, bal::InternalPlugins::makeDescription ("BAL EQ8"), false, err);
+    s.flushUndoCheckpoint();                                                 // état 2 : + EQ
+    auto* runner = slot->getRunner (0);
+    const float before = runner->getParameterValue (0);
+    runner->setParameterValue (0, before < 0.5f ? 0.9f : 0.1f);
+    slot->inGainDb.store (-6.0f);
+    s.markDirty();
+    s.flushUndoCheckpoint();                                                 // état 3 : réglages changés
+    r->mute.store (false);                                                   // dé-muté à la main (pas dans l'historique)
+    s.player->addCue (writeTestWav ("bal_undo.wav", 48000.0, 0.5, 440.0, 2));
+    s.storeSnapshot ("A");
+    s.flushUndoCheckpoint();                                                 // état 4 : + cue + snapshot
+
+    check (s.undo() && s.player->cues.empty() && s.snapshots.empty(), BAL_TR ("Ctrl+Z : cue et snapshot retirés"));
+    check (s.findRack (r->getId()) != nullptr && ! s.findRack (r->getId())->mute.load(), BAL_TR ("Ctrl+Z ne remet jamais un MUTE (ni n'en retire)"));
+    check (s.undo() && std::abs (runner->getParameterValue (0) - before) < 1e-4f && std::abs (slot->inGainDb.load()) < 1e-4f
+           && s.findRack (r->getId())->getSlots().front().get() == slot.get(),
+           BAL_TR ("Ctrl+Z : réglages du plugin revenus, sans recharger le plugin (aucun clic)"));
+    check (s.undo() && s.findRack (r->getId()) != nullptr && s.findRack (r->getId())->getSlots().empty(), BAL_TR ("Ctrl+Z : plugin ajouté retiré"));
+    check (! s.findRack (r->getId())->mute.load(), BAL_TR ("Rack reconstruit : son état MUTE est conservé"));
+    check (s.redo() && s.findRack (r->getId())->getSlots().size() == 1, BAL_TR ("Ctrl+Maj+Z : plugin rétabli"));
+    check (s.redo() && std::abs (s.findRack (r->getId())->getSlots().front()->inGainDb.load() + 6.0f) < 1e-4f, BAL_TR ("Ctrl+Maj+Z : réglages rétablis"));
+    check (s.redo() && s.player->cues.size() == 1 && s.snapshots.size() == 1, BAL_TR ("Ctrl+Maj+Z : cue et snapshot rétablis"));
+    check (! s.redo(), BAL_TR ("Rien à rétablir au bout de l'historique"));
+
+    // suppression d'un rack puis Ctrl+Z : revient MUTE par sécurité
+    s.removeRack (r->getId());
+    s.flushUndoCheckpoint();
+    check (s.findRack (r->getId()) == nullptr, BAL_TR ("Rack supprimé"));
+    check (s.undo() && s.findRack (r->getId()) != nullptr && s.findRack (r->getId())->mute.load()
+           && s.findRack (r->getId())->getSlots().size() == 1, BAL_TR ("Ctrl+Z après suppression : rack revenu avec ses plugins, en MUTE par sécurité"));
+    // une nouvelle action efface les « rétablir »
+    s.addRack (eng, "Autre", 1);
+    s.flushUndoCheckpoint();
+    check (! s.canRedo(), BAL_TR ("Nouvelle action : l'historique « rétablir » est vidé"));
+    for (int i = 0; i < 80; ++i) { s.findRack (r->getId())->outGainDb.store ((float) -i * 0.1f); s.markDirty(); s.flushUndoCheckpoint(); }
+    int n = 0;
+    while (s.undo()) ++n;
+    check (n >= 50 && n <= 60, BAL_TR ("Historique limité (60 étapes) : ") + juce::String (n));
+}
+
+#include "TortureTests.h"
+
+//==============================================================================
 static void makeDemoSession (const juce::File& f)
 {
     bal::PluginManager pm;
@@ -1238,6 +1291,15 @@ int main (int argc, char* argv[])
     { bal::PluginManager pm; sandboxTests (pm); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
     if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "multitrack")
     { bal::PluginManager pm; multitrackTests (pm); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
+    if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "torture")
+    {
+        bal::PluginManager pm;
+        const int steps = argc >= 4 ? juce::String (argv[3]).getIntValue() : 3000;
+        const int runs = argc >= 5 ? juce::String (argv[4]).getIntValue() : 1;
+        for (int k = 0; k < runs; ++k) torture::run (pm, steps, 1000u + (unsigned) k * 7919u);
+        std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n");
+        return failures == 0 ? 0 : 1;
+    }
     if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "bridge")
     { bridgeTests(); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
     bridgeTests();
@@ -1250,6 +1312,8 @@ int main (int argc, char* argv[])
         multitrackTests (pm);
         autosaveTests (pm);
         v17Tests (pm);
+        undoTests (pm);
+        torture::run (pm, 800, 42u);
         sandboxTests (pm);
     }
     std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n");

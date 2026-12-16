@@ -123,7 +123,21 @@ namespace bal
         void newSession();
         juce::File currentFile;
         std::atomic<bool> dirty { false };
-        void markDirty() { dirty.store (true); }
+        void markDirty() { dirty.store (true); editGeneration.fetch_add (1); }
+
+        //======================================================================
+        /** Annuler / rétablir (Ctrl+Z / Ctrl+Maj+Z). Couvre les racks, plugins (y compris leurs réglages
+            internes), cues, pads, snapshots et automation. Ne touche jamais aux MUTE (sécurité larsen),
+            ni aux cartes son. Restauration sans recharger les plugins quand la chaîne n'a pas changé. */
+        bool canUndo() const                    { return undoPos > 0 || undoPending; }
+        bool canRedo() const                    { return undoPos + 1 < (int) undoStates.size() && ! undoPending; }
+        bool undo();
+        bool redo();
+        void resetUndoHistory();
+        /** Enregistre tout de suite l'état courant dans l'historique (sinon : 0,5 s après la dernière modif). */
+        void flushUndoCheckpoint();
+        /** Vrai si la dernière annulation a remplacé des racks (l'interface doit se recâbler). */
+        bool lastUndoRebuiltRacks = false;
         static juce::File getAutosaveFile();
         static juce::File getAutosavePreviousFile();
         static inline juce::File autosaveDirOverride;   // tests : ne pas toucher à la vraie sauvegarde
@@ -180,6 +194,17 @@ namespace bal
         int autosaveCounter = 0, healthCounter = 0, autosaveSoon = -1;
         bool lastDirtySeen = false;
         juce::String lastUiStateSeen, lastMissingSig;
+        // historique d'annulation : undoStates[undoPos] = état courant
+        std::vector<juce::String> undoStates;
+        int undoPos = -1;
+        std::atomic<juce::uint32> editGeneration { 0 };
+        juce::uint32 undoGenSeen = 0;
+        double undoLastEditMs = 0.0;
+        bool undoPending = false;
+        juce::String captureUndoState() const;
+        void applyUndoState (const juce::ValueTree& from, const juce::ValueTree& to);
+        void loadSnapshotsFrom (const juce::ValueTree& v);
+        void detachRack (int rackId);
         juce::int64 lastAutosaveHash = 0;
         ControlTarget lastTouchedTarget;
         std::map<const void*, juce::uint32> sandboxTouchCounters;

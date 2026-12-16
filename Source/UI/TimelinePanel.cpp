@@ -1,3 +1,4 @@
+#include "../Core/SystemLoad.h"
 #include "../BalBranding.h"
 #include "TimelinePanel.h"
 #include "LiveLock.h"
@@ -461,7 +462,7 @@ namespace bal::ui
                         {
                             juce::PopupMenu part;
                             for (int i = a; i < juce::jmin (np, a + 40); ++i) { st.param = i; item (part, st, slot->getParameterName (i)); }
-                            sm.addSubMenu (BAL_TR ("Paramètres ") + juce::String (a + 1) + "–" + juce::String (juce::jmin (np, a + 40)), part);
+                            sm.addSubMenu (BAL_TR ("Paramètres ") + juce::String (a + 1) + juce::String::fromUTF8 ("–") + juce::String (juce::jmin (np, a + 40)), part);
                         }
                     rm.addSubMenu (slot->getName(), sm, slot->isLoaded());
                 }
@@ -727,6 +728,7 @@ namespace bal::ui
             addAndMakeVisible (list);
             clearBtn.onClick = [this]
             {
+                if (blockedByLiveLock (&clearBtn)) return;
                 juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, "Mappings", BAL_TR ("Supprimer tous les mappings MIDI et OSC ?"),
                     BAL_TR ("Supprimer"), BAL_TR ("Annuler"), nullptr, juce::ModalCallbackFunction::create ([this] (int r)
                     {
@@ -780,6 +782,7 @@ namespace bal::ui
         void listBoxItemClicked (int row, const juce::MouseEvent& e) override
         {
             if (! e.mods.isPopupMenu()) return;
+            if (blockedByLiveLock (&list)) return;
             juce::PopupMenu m;
             m.addItem (1, BAL_TR ("Supprimer ce mapping"));
             branding::addToMenu (m);
@@ -874,8 +877,10 @@ namespace bal::ui
             auto tot = r.removeFromTop (rowH + 4);
             g.setColour (col::text);
             g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
+            const float sys = SystemLoad::get().update();
             g.drawText (BAL_TR ("TOTAL  ·  chaînes ") + juce::String (totalChains * 100.0f, 1) + BAL_TR (" %  ·  lecteur ") + juce::String (player * 100.0f, 1)
-                        + BAL_TR (" %  ·  latence max E›S ") + juce::String (worstTotal * 1000.0 / worstSr, 2) + " ms",
+                        + BAL_TR (" %  ·  latence max E›S ") + juce::String (worstTotal * 1000.0 / worstSr, 2) + " ms"
+                        + juce::String::fromUTF8 ("  ·  CPU ") + systemName() + " " + (sys < 0.0f ? juce::String ("?") : juce::String (juce::roundToInt (sys * 100.0f))) + " %",
                         tot, juce::Justification::centredLeft);
             g.setColour (col::dim);
             g.setFont (juce::FontOptions (11.0f));

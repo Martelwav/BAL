@@ -62,7 +62,7 @@ namespace bal
     {
         // Le périphérique peut livrer des blocs plus grands que prévu (changement de buffer en cours,
         // pilotes à taille variable) : on découpe au lieu de couper le son.
-        const int chunk = juce::jmax (1, blockSize);
+        const int chunk = juce::jmax (1, blockSize.load (std::memory_order_relaxed));
         if (n <= chunk) { processChunk (in, numIn, out, numOut, n, remote); return; }
 
         const float* inP[64]; float* outP[64];
@@ -100,8 +100,13 @@ namespace bal
 
     void Rack::processChunk (const float* const* in, int numIn, float* const* out, int numOut, int n, const RemoteInputs* remote)
     {
+        // Tout le bloc se fait sous la protection de lecture : prepare() / setNumChannels() (thread message)
+        // attendent qu'aucun bloc ne soit en cours avant de réallouer les tampons, et le rack se tait
+        // pendant qu'ils travaillent (un bloc de silence plutôt qu'un accès à une mémoire libérée).
+        const RcuList<PluginSlot>::ReadScope list (slots);
+        if (suspendCount.load (std::memory_order_seq_cst) != 0 || ! prepared.load (std::memory_order_acquire)) return;
         const int R = numChannels.load (std::memory_order_relaxed);
-        if (n > buffer.getNumSamples()) return;
+        if (n > buffer.getNumSamples() || R > buffer.getNumChannels() || R <= 0) return;
 
         // Source des entrées : ce moteur, ou un autre moteur via son pont d'horloge
         const int inEng = inputEngineId.load (std::memory_order_relaxed);
@@ -126,10 +131,8 @@ namespace bal
         for (int c = 0; c < R; ++c) inMeters[c].push (buffer.getReadPointer (c), n);
 
         // Chaîne de plugins : lecture sans verrou de la version publiée
-        if (prepared.load (std::memory_order_acquire))
         {
-            const RcuList<PluginSlot>::ReadScope list (slots);
-            if (suspendCount.load (std::memory_order_seq_cst) == 0 && numChannels.load (std::memory_order_relaxed) == R)
+            if (numChannels.load (std::memory_order_relaxed) == R)
             {
                 const auto& sl = *list;
                 const bool pdc = delayCompensation.load (std::memory_order_relaxed);
@@ -291,12 +294,11 @@ namespace bal
         juce::ValueTree v ("RACK");
         v.setProperty ("id", id, nullptr);
         v.setProperty ("name", name, nullptr);
-        v.setProperty ("engine", engineId, nullptr);
+        v.setProperty ("engine", engineId.load(), nullptr);
         v.setProperty ("channels", numChannels.load(), nullptr);
         v.setProperty ("inGain", inGainDb.load(), nullptr);
         v.setProperty ("outGain", outGainDb.load(), nullptr);
         v.setProperty ("mute", mute.load(), nullptr);
-        v.setProperty ("inputEngine", inputEngineId.load(), nullptr);
         v.setProperty ("pdc", delayCompensation.load(), nullptr);
         juce::StringArray ins, outs;
         for (int c = 0; c < maxRackChannels; ++c) { ins.add (juce::String (inputMap[(size_t) c].load())); outs.add (juce::String (outputMap[(size_t) c].load())); }
@@ -321,7 +323,9 @@ namespace bal
         r->inGainDb.store ((float) v.getProperty ("inGain", 0.0f));
         r->outGainDb.store ((float) v.getProperty ("outGain", 0.0f));
         r->mute.store ((bool) v.getProperty ("mute", false));
-        r->inputEngineId.store ((int) v.getProperty ("inputEngine", 0));
+        // 1.8 : un rack = un moteur (entrées et sorties). L'ancien « entrées d'un autre moteur » est ramené au moteur du rack.
+        r->inputEngineId.store (0);
+        r->hadSeparateInputEngine = (int) v.getProperty ("inputEngine", 0) != 0 && (int) v.getProperty ("inputEngine", 0) != r->engineId;
         r->delayCompensation.store ((bool) v.getProperty ("pdc", false));
         auto ins = juce::StringArray::fromTokens (v["inputs"].toString(), ",", "");
         auto outs = juce::StringArray::fromTokens (v["outputs"].toString(), ",", "");

@@ -179,6 +179,7 @@ namespace bal
         proc->onUnsolicited = [flags = editorFlags] (const juce::ValueTree& v)
         {
             if (v.hasType (ids::editorClosed)) { flags->showing.store (false); flags->wanted.store (false); }
+            else if (v.hasType (ids::placement)) { const juce::ScopedLock sl (flags->lock); flags->placement = v[ids::data].toString(); }
         };
 
         juce::ValueTree init (ids::init);
@@ -233,6 +234,7 @@ namespace bal
             if (shared != nullptr) IpcSemaphore::allowForeground (shared->workerPid.load());
             juce::ValueTree e (ids::showEditor);
             e.setProperty (ids::show, true, nullptr);
+            e.setProperty (ids::data, getWindowPlacement(), nullptr);
             proc->send (e);
         }
         return true;
@@ -415,6 +417,7 @@ namespace bal
         {
             juce::ValueTree v (ids::showEditor);
             v.setProperty (ids::show, show, nullptr);
+            v.setProperty (ids::data, getWindowPlacement(), nullptr);
             p->send (v);
         }
     }

@@ -33,7 +33,10 @@ namespace bal
             const bool on = editLocked.load();
             if (on != isVisible()) setVisible (on);
             if (auto* c = window.getContentComponent())
-                if (getBounds() != c->getBoundsInParent()) setBounds (c->getBoundsInParent());
+            {
+                const auto b = c->getBoundsInParent().withTrimmedTop (PluginWindow::pinBarHeight);   // la barre d'épinglage reste utilisable
+                if (getBounds() != b) setBounds (b);
+            }
             if (on) toFront (false);
             if (flash > 0 && --flash == 0) repaint();
         }
@@ -41,19 +44,106 @@ namespace bal
         int flash = 0;
     };
 
-    PluginWindow::PluginWindow (const juce::String& title, juce::AudioProcessor& p, std::function<void()> onClose)
+    //==========================================================================
+    /** Barre fine en haut de la fenêtre : bouton « Épingler ». */
+    class PluginWindow::PinBar : public juce::Component
+    {
+    public:
+        explicit PinBar (PluginWindow& w) : window (w) { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
+        void paint (juce::Graphics& g) override
+        {
+            const bool on = window.isPinned();
+            g.fillAll (on ? juce::Colour (0xff3a2f10) : juce::Colour (0xff14171c));
+            auto r = getLocalBounds().reduced (6, 3);
+            auto btn = r.removeFromLeft (124).toFloat();
+            g.setColour (on ? juce::Colour (0xfff2b53a) : juce::Colour (0xff2a3242).brighter (isMouseOver() ? 0.3f : 0.0f));
+            g.fillRoundedRectangle (btn, 4.0f);
+            // punaise
+            auto ic = btn.removeFromLeft (22.0f).reduced (5.0f, 3.0f);
+            g.setColour (on ? juce::Colours::black : juce::Colours::white);
+            g.fillEllipse (ic.getX() + 1.0f, ic.getY(), ic.getWidth() - 2.0f, ic.getWidth() - 2.0f);
+            g.drawLine (ic.getCentreX(), ic.getY() + ic.getWidth() - 2.0f, ic.getCentreX(), ic.getBottom(), 1.6f);
+            g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+            g.drawText (on ? BAL_TR ("ÉPINGLÉE") : BAL_TR ("ÉPINGLER"), btn, juce::Justification::centredLeft);
+            g.setColour (on ? juce::Colour (0xfff2b53a) : juce::Colour (0xff8b95a7));
+            g.setFont (juce::FontOptions (11.0f));
+            g.drawText (on ? BAL_TR ("position verrouillée · toujours visible, même BAL réduit") : BAL_TR ("verrouiller la position et garder la fenêtre visible"),
+                        r.withTrimmedLeft (8), juce::Justification::centredLeft, true);
+        }
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (e.mouseWasClicked() && e.x < 132) window.setPinned (! window.isPinned());
+        }
+        void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+        void mouseExit (const juce::MouseEvent&) override  { repaint(); }
+    private:
+        PluginWindow& window;
+    };
+
+    /** Contenu : barre d'épinglage + éditeur du plugin (la fenêtre suit la taille de l'éditeur). */
+    class PluginWindow::Content : public juce::Component
+    {
+    public:
+        Content (PluginWindow& w, juce::AudioProcessorEditor* ed) : bar (w), editor (ed)
+        {
+            addAndMakeVisible (bar);
+            addAndMakeVisible (*editor);
+            fit();
+        }
+        ~Content() override { editor.reset(); }
+        void fit()
+        {
+            const juce::ScopedValueSetter<bool> svs (fitting, true);
+            setSize (juce::jmax (300, editor->getWidth()), editor->getHeight() + pinBarHeight);
+            layout();
+        }
+        void layout()
+        {
+            bar.setBounds (0, 0, getWidth(), pinBarHeight);
+            editor->setTopLeftPosition (0, pinBarHeight);
+        }
+        void resized() override
+        {
+            layout();
+            if (! fitting && editor->isResizable())
+                editor->setSize (getWidth(), juce::jmax (20, getHeight() - pinBarHeight));
+        }
+        void childBoundsChanged (juce::Component* c) override
+        {
+            if (c == editor.get() && ! fitting) fit();   // l'éditeur change de taille lui-même
+        }
+        PinBar bar;
+        std::unique_ptr<juce::AudioProcessorEditor> editor;
+        bool fitting = false;
+    };
+
+    PluginWindow::PluginWindow (const juce::String& title, juce::AudioProcessor& p, std::function<void()> onClose,
+                                const juce::String& placement, std::function<void (const juce::String&)> onPlacementChanged)
         : DocumentWindow (title, juce::Colour (0xff1c1f24), DocumentWindow::closeButton | DocumentWindow::minimiseButton),
-          closeCallback (std::move (onClose))
+          closeCallback (std::move (onClose)), placementChanged (std::move (onPlacementChanged))
     {
         setUsingNativeTitleBar (true);
         juce::AudioProcessorEditor* ed = p.hasEditor() ? p.createEditorIfNeeded() : nullptr;
         if (ed == nullptr)
             ed = new juce::GenericAudioProcessorEditor (p);
-        setContentOwned (ed, true);
-        setResizable (ed->isResizable(), false);
+        const bool resizable = ed->isResizable();
+        setContentOwned (new Content (*this, ed), true);
+        setResizable (resizable, false);
         setAlwaysOnTop (keepOnTop.load());
-        // à côté de la fenêtre principale, pas au milieu de l'écran (et toujours visible)
-        if (auto* main = juce::TopLevelWindow::getActiveTopLevelWindow())
+
+        // place mémorisée (si l'écran existe toujours), sinon à côté de la fenêtre principale
+        const auto parts = juce::StringArray::fromTokens (placement, ",", "");
+        juce::Point<int> saved;
+        bool hasSaved = false;
+        if (parts.size() >= 3)
+        {
+            saved = { parts[1].getIntValue(), parts[2].getIntValue() };
+            for (auto& d : juce::Desktop::getInstance().getDisplays().displays)
+                if (d.userArea.contains (saved.translated (40, 10))) hasSaved = true;
+        }
+        if (hasSaved)
+            setTopLeftPosition (saved);
+        else if (auto* main = juce::TopLevelWindow::getActiveTopLevelWindow())
         {
             auto area = juce::Desktop::getInstance().getDisplays().getDisplayForRect (main->getScreenBounds())->userArea;
             auto b = getBounds().withCentre (main->getScreenBounds().getCentre()).translated (40, 20);
@@ -63,8 +153,45 @@ namespace bal
         setVisible (true);
         lockOverlay = std::make_unique<LockOverlay> (*this);
         Component::addChildComponent (*lockOverlay);
+        if (hasSaved && parts[0] == "1") setPinned (true);
         bringToFront();
         toFront (true);
+    }
+
+    void PluginWindow::setPinned (bool shouldPin)
+    {
+        pinned = shouldPin;
+        pinnedPos = getPosition();
+        setAlwaysOnTop (pinned || keepOnTop.load());
+        if (auto* c = dynamic_cast<Content*> (getContentComponent())) c->bar.repaint();
+        reportPlacement();
+    }
+
+    juce::String PluginWindow::getPlacement() const
+    {
+        return juce::String (pinned ? 1 : 0) + "," + juce::String (getX()) + "," + juce::String (getY());
+    }
+
+    void PluginWindow::reportPlacement()
+    {
+        if (placementChanged) placementChanged (getPlacement());
+    }
+
+    void PluginWindow::moved()
+    {
+        DocumentWindow::moved();
+        if (pinned && getPosition() != pinnedPos)
+        {
+            // épinglée : la fenêtre reprend sa place dès qu'on la lâche
+            juce::Component::SafePointer<PluginWindow> safe (this);
+            juce::Timer::callAfterDelay (120, [safe]
+            {
+                if (safe != nullptr && safe->pinned && safe->getPosition() != safe->pinnedPos && ! juce::Desktop::getInstance().getMainMouseSource().isDragging())
+                    safe->setTopLeftPosition (safe->pinnedPos);
+            });
+            return;
+        }
+        reportPlacement();
     }
 
     PluginWindow::~PluginWindow()
@@ -84,7 +211,7 @@ namespace bal
             // impulsion « au premier plan » : passe devant BAL même si le clic a rendu le focus à BAL
             setAlwaysOnTop (true);
             juce::Component::SafePointer<PluginWindow> safe (this);
-            juce::Timer::callAfterDelay (350, [safe] { if (safe != nullptr && ! keepOnTop.load()) safe->setAlwaysOnTop (false); });
+            juce::Timer::callAfterDelay (350, [safe] { if (safe != nullptr && ! keepOnTop.load() && ! safe->pinned) safe->setAlwaysOnTop (false); });
         }
     }
 
@@ -261,7 +388,9 @@ namespace bal
         if (! show) { window.reset(); return; }
         if (window == nullptr)
             window = std::make_unique<PluginWindow> (proc->getName(), *proc,
-                                                     [this, alive = std::weak_ptr<int> (aliveToken)] { if (alive.lock()) window.reset(); });
+                                                     [this, alive = std::weak_ptr<int> (aliveToken)] { if (alive.lock()) window.reset(); },
+                                                     placement,
+                                                     [this, alive = std::weak_ptr<int> (aliveToken)] (const juce::String& p) { if (alive.lock()) placement = p; });
         else
             window->bringToFront();
     }

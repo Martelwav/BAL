@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(BAL VERSION 1.7.0 LANGUAGES C CXX)
+project(BAL VERSION 1.8.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -52,6 +52,7 @@ set(BAL_CORE_SOURCES
     Source/Core/Timecode.cpp
     Source/Core/AudioPlayer.cpp
     Source/Core/RemoteServer.cpp
+    Source/Core/SystemLoad.cpp
     Source/ThirdParty/qrcodegen/qrcodegen.cpp
     Source/Core/Multitrack.cpp
     Source/Sandbox/IpcSemaphore.cpp

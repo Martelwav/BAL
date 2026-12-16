@@ -544,13 +544,17 @@ namespace bal
         const double elapsed = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0);
         const float load = (float) (elapsed / (n / juce::jmax (1.0, sr)));
         for (auto& l : loads)
-            if (l.engineId == engineId || l.engineId == 0)
+        {
+            int expected = 0;
+            // chaque moteur (un thread audio par carte) réserve sa case sans verrou
+            if (l.engineId.load (std::memory_order_acquire) == engineId
+                || l.engineId.compare_exchange_strong (expected, engineId, std::memory_order_acq_rel))
             {
-                l.engineId = engineId;
                 const float old = l.load.load (std::memory_order_relaxed);
                 l.load.store (load > old ? 0.5f * (old + load) : 0.97f * old + 0.03f * load, std::memory_order_relaxed);
                 break;
             }
+        }
     }
 
     void AudioPlayer::timerCallback()
@@ -587,6 +591,32 @@ namespace bal
         cues.clear();
         for (auto& p : pads) p.reset();
         standby = 0;
+        sendChangeMessage();
+    }
+
+    void AudioPlayer::applyUndoState (const juce::ValueTree& v)
+    {
+        std::map<int, std::shared_ptr<AudioCue>> old;
+        for (auto& c : cues) old[c->id] = c;
+        for (auto& p : pads) if (p) old[p->id] = p;
+        std::vector<std::shared_ptr<AudioCue>> newCues;
+        std::array<std::shared_ptr<AudioCue>, numPads> newPads;
+        for (auto c : v)
+        {
+            if (! c.hasType ("AUDIOCUE")) continue;
+            auto cue = AudioCue::fromValueTree (c);
+            auto it = old.find (cue->id);
+            if (it != old.end() && it->second->file == cue->file && it->second->media != nullptr)
+                cue->media = it->second->media;                 // son déjà en mémoire : pas de rechargement
+            else if (it != old.end() && it->second->file == cue->file)
+                { cue->media = it->second->media; cue->loadError = it->second->loadError; }
+            if (cue->media == nullptr && cue->file.existsAsFile()) loadAsync (cue);
+            if (cue->padIndex >= 0 && cue->padIndex < numPads) newPads[(size_t) cue->padIndex] = cue;
+            else newCues.push_back (cue);
+        }
+        cues = std::move (newCues);
+        pads = newPads;
+        standby = juce::jlimit (0, (int) cues.size(), (int) v.getProperty ("standby", standby));
         sendChangeMessage();
     }
 

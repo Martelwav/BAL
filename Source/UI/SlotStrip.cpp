@@ -148,6 +148,7 @@ namespace bal::ui
                 if (idx < 0) { learnLast.setButtonText (BAL_TR ("Touchez d'abord un réglage dans l'éditeur du plugin")); return; }
                 ControlTarget t; t.type = ControlTarget::Type::slotParam; t.slotId = slot->getId(); t.param = idx;
                 session.control->startLearn (t);
+                LearnHighlight::show (&learnLast, session);
             };
             addAndMakeVisible (list);
             list.setModel (this);
@@ -361,8 +362,44 @@ namespace bal::ui
                                             }));
     }
 
+    bool SlotStrip::canEmbedInRack() const
+    {
+        return slot->isLoaded() && ! slot->isSandboxed() && ! thirdPartyRefused;
+    }
+
+    int SlotStrip::maxEmbedWidth() const
+    {
+        // jamais plus large que la place visible dans le rack (sinon l'éditeur déborde et on ne peut plus le refermer)
+        int avail = 900;
+        for (auto* p = getParentComponent(); p != nullptr; p = p->getParentComponent())
+            if (auto* vp = dynamic_cast<juce::Viewport*> (p)) { avail = vp->getMaximumVisibleWidth() - stripWidth - 40; break; }
+        return juce::jlimit (300, 1400, avail);
+    }
+
+    void SlotStrip::paintOverChildren (juce::Graphics& g)
+    {
+        if (! slot->isSandboxed()) return;
+        // plugin en sandbox : liseré jaune bien visible + étiquette
+        auto r = getLocalBounds().toFloat().reduced (3.0f);
+        g.setColour (col::yellow);
+        g.drawRoundedRectangle (r, 9.0f, 2.5f);
+        g.setColour (col::yellow.withAlpha (0.18f));
+        g.drawRoundedRectangle (r.expanded (1.5f), 10.0f, 3.0f);
+        const auto tag = juce::Rectangle<float> (r.getX() + 12.0f, r.getBottom() - 11.0f, 64.0f, 13.0f);
+        g.setColour (col::yellow);
+        g.fillRoundedRectangle (tag, 3.0f);
+        g.setColour (juce::Colours::black);
+        g.setFont (titleFont (10.0f));
+        g.drawText ("SANDBOX", tag, juce::Justification::centred);
+    }
+
     void SlotStrip::setEmbedded (bool shouldEmbed)
     {
+        if (shouldEmbed && ! canEmbedInRack())
+        {
+            if (slot->isLoaded()) slot->showEditor (true);   // pas intégrable : sa propre fenêtre
+            return;
+        }
         embedWidth = shouldEmbed ? juce::jmax (embedWidth, 420) : 0;
         updateEmbeddedEditor();
         if (shouldEmbed && embedded != nullptr)
@@ -370,7 +407,7 @@ namespace bal::ui
             // largeur idéale : l'éditeur à sa taille réelle si la hauteur le permet
             const float availH = (float) juce::jmax (200, getHeight() - 28);
             const float sc = juce::jmin (1.0f, availH / (float) juce::jmax (1, embedded->getHeight()));
-            embedWidth = juce::jlimit (300, 1400, (int) ((float) embedded->getWidth() * sc) + 22);
+            embedWidth = juce::jlimit (300, maxEmbedWidth(), (int) ((float) embedded->getWidth() * sc) + 22);
             resized();
         }
         if (onWidthChanged) onWidthChanged();
@@ -394,6 +431,19 @@ namespace bal::ui
         {
             slot->showEditor (false);                         // un plugin n'a qu'un éditeur à la fois
             juce::AudioProcessorEditor* ed = proc->hasEditor() ? proc->createEditorIfNeeded() : nullptr;
+            const bool internal = InternalPlugins::isInternal (slot->getDescription());
+            if (ed != nullptr && ! internal && ! ed->isResizable())
+            {
+                // éditeur tiers à taille fixe : il ne s'intègre pas proprement (fenêtre native) -> fenêtre séparée
+                delete ed;
+                thirdPartyRefused = true;
+                embedWidth = 0;
+                embedNote.setVisible (false);
+                slot->showEditor (true);
+                resized();
+                if (onWidthChanged) onWidthChanged();
+                return;
+            }
             if (ed == nullptr) ed = new juce::GenericAudioProcessorEditor (*proc);
             embedded.reset (ed);
             addAndMakeVisible (*embedded);
@@ -425,13 +475,15 @@ namespace bal::ui
         {
             txt = slot->isSandboxed() ? "SANDBOX" : (InternalPlugins::isInternal (slot->getDescription()) ? "BAL" : "IN-PROCESS");
             if (slot->isDualMono()) txt << BAL_TR (" · 2xMONO");
-            const int lat = slot->getLatencySamples();
-            if (lat > 0) txt << BAL_TR (" · ") << juce::String (lat * 1000.0 / juce::jmax (1.0, rack->getSampleRate()), 1) << " ms";
-            txt << BAL_TR (" · CPU ") << juce::String (slot->cpuLoad.load() * 100.0f, 1) << " %";
+
             if (auto* run = slot->getRunner()) if (run->getCrashCount() > 0) { txt << BAL_TR (" · ") << run->getCrashCount() << " crash"; c = col::orange; }
             if (slot->isSandboxed() && c == col::green) c = col::accent;
         }
         if (txt != statusText || c != statusColour) { statusText = txt; statusColour = c; repaint (headerArea()); }
+        // ligne de perfs (CPU + latence du plugin)
+        const float cpu = slot->cpuLoad.load();
+        const int latS = slot->getLatencySamples();
+        if (std::abs (cpu - shownCpu) > 0.002f || latS != shownLat) { shownCpu = cpu; shownLat = latS; repaint (perfArea); }
     }
 
     void SlotStrip::paint (juce::Graphics& g)
@@ -469,7 +521,7 @@ namespace bal::ui
         {
             // bandeau d'état sous l'en-tête
             juce::String t = muted ? juce::String ("MUTE") : byp ? juce::String ("BYPASS") : juce::String();
-            if (lane > 0) t = (t.isEmpty() ? juce::String() : t + "  ·  ") + BAL_TR ("BRANCHE ") + juce::String::charToString ((juce::juce_wchar) ('A' + lane - 1));
+            if (lane > 0) t = (t.isEmpty() ? juce::String() : t + juce::String::fromUTF8 ("  ·  ")) + BAL_TR ("BRANCHE ") + juce::String::charToString ((juce::juce_wchar) ('A' + lane - 1));
             auto band = juce::Rectangle<float> (r.getX() + 8.0f, (float) headerArea().getBottom() - 4.0f, r.getWidth() - 16.0f, 14.0f);
             g.setColour (muted ? col::red : byp ? col::yellow.darker (0.2f) : col::panel2);
             g.fillRoundedRectangle (band, 3.0f);
@@ -478,12 +530,35 @@ namespace bal::ui
             g.drawText (t, band, juce::Justification::centred);
         }
 
+        if (! perfArea.isEmpty() && slot->isLoaded())
+        {
+            // CPU du plugin (barre colorée) + sa latence
+            auto pa = perfArea.toFloat();
+            const auto lc = shownCpu > 0.5f ? col::red : shownCpu > 0.25f ? col::orange : col::green;
+            g.setFont (titleFont (10.5f));
+            g.setColour (col::dim);
+            g.drawText ("CPU", pa.removeFromLeft (24.0f), juce::Justification::centredLeft);
+            auto latTxt = shownLat > 0 ? juce::String (shownLat * 1000.0 / juce::jmax (1.0, rack->getSampleRate()), 1) + " ms" : juce::String ("0 ms");
+            auto latA = pa.removeFromRight (58.0f);
+            g.setColour (shownLat > 0 ? col::accent : col::dim);
+            g.drawText ("LAT " + latTxt, latA, juce::Justification::centredRight);
+            auto valA = pa.removeFromRight (40.0f);
+            g.setColour (lc);
+            g.drawText (juce::String (shownCpu * 100.0f, 1) + " %", valA, juce::Justification::centredRight);
+            auto bar = pa.reduced (2.0f, 0.0f).withSizeKeepingCentre (pa.getWidth() - 4.0f, 5.0f);
+            g.setColour (col::bg);
+            g.fillRoundedRectangle (bar, 2.5f);
+            g.setColour (lc);
+            g.fillRoundedRectangle (bar.withWidth (juce::jmax (2.0f, bar.getWidth() * juce::jlimit (0.0f, 1.0f, shownCpu * 2.0f))), 2.5f);
+        }
+
         g.setColour (col::dim);
         g.setFont (uiFont (10.0f, true));
         g.drawText (BAL_TR ("E"), inMeter.getBounds().translated (0, inMeter.getHeight() + 1).withHeight (11), juce::Justification::centred);
         g.drawText (BAL_TR ("S"), outMeter.getBounds().translated (0, outMeter.getHeight() + 1).withHeight (11), juce::Justification::centred);
 
-        // poignée du bord droit : tirer pour intégrer l'éditeur
+        // poignée du bord droit : tirer pour intégrer l'éditeur (plugins intégrables seulement)
+        if (! canEmbedInRack()) return;
         auto grip = juce::Rectangle<float> ((float) getWidth() - 14.0f, full.getCentreY() - 22.0f, 4.0f, 44.0f);
         g.setGradientFill (neonGradient (grip, isMouseOver() ? 0.9f : 0.35f));
         g.fillRoundedRectangle (grip, 2.0f);
@@ -498,12 +573,27 @@ namespace bal::ui
             embedNote.setBounds (ea);
             if (embedded != nullptr)
             {
-                // l'éditeur garde ses proportions : réduit (ou légèrement agrandi) pour tenir dans la place
-                embedded->setTransform ({});
-                const float ew = (float) juce::jmax (1, embedded->getWidth()), eh = (float) juce::jmax (1, embedded->getHeight());
-                const float sc = juce::jmin (1.25f, juce::jmin ((float) ea.getWidth() / ew, (float) ea.getHeight() / eh));
-                embedded->setTopLeftPosition (0, 0);
-                embedded->setTransform (juce::AffineTransform::scale (sc).translated ((float) ea.getX(), (float) ea.getY()));
+                if (InternalPlugins::isInternal (slot->getDescription()))
+                {
+                    // plugin BAL : garde ses proportions, réduit (ou légèrement agrandi) pour tenir dans la place
+                    embedded->setTransform ({});
+                    const float ew = (float) juce::jmax (1, embedded->getWidth()), eh = (float) juce::jmax (1, embedded->getHeight());
+                    const float sc = juce::jmin (1.25f, juce::jmin ((float) ea.getWidth() / ew, (float) ea.getHeight() / eh));
+                    embedded->setTopLeftPosition (0, 0);
+                    embedded->setTransform (juce::AffineTransform::scale (sc).translated ((float) ea.getX(), (float) ea.getY()));
+                }
+                else
+                {
+                    // plugin tiers redimensionnable : on le redimensionne (pas de mise à l'échelle d'une fenêtre native)
+                    auto b = ea;
+                    if (auto* c = embedded->getConstrainer())
+                    {
+                        auto bb = b;
+                        c->checkBounds (bb, embedded->getBounds(), ea, false, false, false, false);
+                        b = bb.constrainedWithin (ea);
+                    }
+                    embedded->setBounds (b);
+                }
             }
         }
         removeBtn.setBounds (stripWidth - 36, 10, 22, 22);
@@ -515,7 +605,9 @@ namespace bal::ui
         bypassBtn.setBounds (buttons.removeFromLeft (bw).reduced (1, 0));
         muteBtn.setBounds (buttons.removeFromLeft (bw).reduced (1, 0));
         soloBtn.setBounds (buttons.reduced (1, 0));
-        r.removeFromTop (6);
+        r.removeFromTop (4);
+        perfArea = r.removeFromTop (14);
+        r.removeFromTop (4);
 
         auto bottom = r.removeFromBottom (28);
         menuBtn.setBounds (bottom.removeFromRight (30));
@@ -557,7 +649,7 @@ namespace bal::ui
     {
         if (resizingEdge)
         {
-            const int w = juce::jlimit (0, 1400, dragStartWidth + e.getDistanceFromDragStartX());
+            const int w = juce::jlimit (0, maxEmbedWidth(), dragStartWidth + e.getDistanceFromDragStartX());
             const int snapped = w < 80 ? 0 : w;
             if (snapped != embedWidth)
             {
@@ -615,7 +707,7 @@ namespace bal::ui
         m.addItem (1, BAL_TR ("Ouvrir l'éditeur"), slot->isLoaded());
         m.addItem (2, BAL_TR ("Paramètres / MIDI-OSC learn…"), slot->isLoaded());
         m.addItem (3, BAL_TR ("Routing entrées / sorties…"), slot->isLoaded());
-        m.addItem (4, BAL_TR ("Intégrer l'éditeur dans le rack (ou tirer le bord droit)"), slot->isLoaded() && ! slot->isSandboxed(), embedded != nullptr);
+        m.addItem (4, BAL_TR ("Intégrer l'éditeur dans le rack (ou tirer le bord droit)"), canEmbedInRack(), embedded != nullptr);
         juce::PopupMenu lanes;
         lanes.addItem (50, BAL_TR ("En série (normal)"), true, slot->lane.load() == 0);
         for (int L = 1; L <= 4; ++L)

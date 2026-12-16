@@ -324,7 +324,7 @@ namespace bal::ui
                 else if (r == 2) player().stopCue (cue->id);
                 else if (r == 3) { player().setStandby (row); update(); }
                 else if (r == 4) player().reload (*cue);
-                else if (r == 5) { ControlTarget t; t.type = ControlTarget::Type::cuePlay; t.index = row; owner.session.control->startLearn (t); }
+                else if (r == 5) { ControlTarget t; t.type = ControlTarget::Type::cuePlay; t.index = row; owner.session.control->startLearn (t); LearnHighlight::show (this, owner.session); }
                 else if (r == 6) player().removeCue (cue->id);
             });
         }
@@ -670,7 +670,7 @@ namespace bal::ui
                                 BAL_TR ("Cette touche est aussi un raccourci de BAL (Réglages > Raccourcis) : le raccourci reste prioritaire."));
                         if (safe != nullptr) { safe->owner.session.markDirty(); safe->setCue (c); }
                     });
-                else if (r == 2) session.control->startLearn (t);
+                else if (r == 2) { session.control->startLearn (t); LearnHighlight::show (safe.getComponent(), session); }
                 else if (r == 3) { c->hotkey = {}; session.markDirty(); safe->setCue (c); }
                 else if (r == 4) session.control->removeMappingsFor (t);
             });
@@ -826,7 +826,7 @@ namespace bal::ui
                 ControlTarget t; t.type = ControlTarget::Type::padTrigger; t.index = index;
                 if (r == 1) assignFile();
                 else if (r == 2) owner.select (c);
-                else if (r == 3) owner.session.control->startLearn (t);
+                else if (r == 3) { owner.session.control->startLearn (t); LearnHighlight::show (this, owner.session); }
                 else if (r == 4) owner.session.control->removeMappingsFor (t);
                 else if (r == 5 && c) { owner.session.player->removeCue (c->id); owner.select (nullptr); }
                 repaint();

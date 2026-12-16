@@ -79,7 +79,7 @@ namespace bal::sandbox
         BAL_ID (rid) BAL_ID (shm) BAL_ID (sem) BAL_ID (desc) BAL_ID (sr) BAL_ID (block) BAL_ID (channels)
         BAL_ID (name) BAL_ID (numIn) BAL_ID (numOut) BAL_ID (latency) BAL_ID (params) BAL_ID (param)
         BAL_ID (ok) BAL_ID (error) BAL_ID (data) BAL_ID (show) BAL_ID (format) BAL_ID (file) BAL_ID (plugins)
-        BAL_ID (ready)
+        BAL_ID (ready) BAL_ID (placement)
         #undef BAL_ID
     }
 }

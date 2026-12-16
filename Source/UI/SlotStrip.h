@@ -43,7 +43,16 @@ namespace bal::ui
         void showParameters();
         void confirmRemove();
         void updateEmbeddedEditor();
-        bool onEdge (juce::Point<int> p) const { return p.x >= stripWidth - 10 + embedWidth && p.x <= stripWidth + embedWidth; }
+        bool onEdge (juce::Point<int> p) const { return canEmbedInRack() && p.x >= stripWidth - 10 + embedWidth && p.x <= stripWidth + embedWidth; }
+        /** Intégration dans le rack : plugins BAL toujours ; plugins tiers seulement si leur éditeur est redimensionnable
+            (vérifié à l'ouverture). Jamais en sandbox (l'éditeur est dans un autre process). */
+        bool canEmbedInRack() const;
+        int maxEmbedWidth() const;
+        bool thirdPartyRefused = false;
+        juce::Rectangle<int> perfArea;
+        float shownCpu = 0.0f;
+        int shownLat = 0;
+        void paintOverChildren (juce::Graphics&) override;
         juce::Rectangle<int> headerArea() const { return { 0, 0, getWidth(), 52 }; }
 
         Session& session;
