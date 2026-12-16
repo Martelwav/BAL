@@ -58,7 +58,7 @@ Root: HKA; Subkey: "Software\Classes\BAL.Session\shell\open\command"; ValueType:
 [Run]
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""BAL - La Boite A Live"""; Flags: runhidden shellexec waituntilterminated; Verb: "runas"; Tasks: firewall
 Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""BAL - La Boite A Live"" dir=in action=allow program=""{app}\{#AppExe}"" enable=yes profile=any"; Flags: runhidden shellexec waituntilterminated; Verb: "runas"; Tasks: firewall
+Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,La Boîte A Live}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""BAL - La Boite A Live"""; Flags: runhidden shellexec waituntilterminated; Verb: "runas"; RunOnceId: "BALFirewall"
-Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,La Boîte A Live}"; Flags: nowait postinstall skipifsilent
