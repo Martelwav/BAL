@@ -133,11 +133,11 @@
   let pin = localStorage.getItem("balpin") || "";
   let state = null, lang = "fr", snapSel = -1, failures = 0, busy = false;
   const T = {
-    fr: { player:"Lecteur", pads:"Pads", snaps:"Snapshots", racks:"Racks", next:"Prochain cue (standby)", end:"Fin de la liste",
+    fr: { player:"Lecteur", pads:"Pads", snaps:"Snapshots", racks:"Racks", next:"Prochain cue (standby)", end:"Fin de la liste · GO = retour au cue 1",
           list:"Cue list · toucher = mettre en standby", stop:"STOP TOUT", prev:"◀ PRÉCÉDENT", nxt:"SUIVANT ▶", cur:"En cours",
           snapsHelp:"Toucher un snapshot puis « Rappeler »", recall:"Rappeler", noCues:"Aucun cue", noSnaps:"Aucun snapshot",
           noRacks:"Aucun rack", unmute:"Rouvrir le son de « %s » ?", pinCap:"Code de la télécommande", play:"▶", empty:"vide" },
-    en: { player:"Player", pads:"Pads", snaps:"Snapshots", racks:"Racks", next:"Next cue (standby)", end:"End of list",
+    en: { player:"Player", pads:"Pads", snaps:"Snapshots", racks:"Racks", next:"Next cue (standby)", end:"End of list · GO = back to cue 1",
           list:"Cue list · tap = set standby", stop:"STOP ALL", prev:"◀ PREVIOUS", nxt:"NEXT ▶", cur:"Current",
           snapsHelp:"Tap a snapshot then « Recall »", recall:"Recall", noCues:"No cue", noSnaps:"No snapshot",
           noRacks:"No rack", unmute:"Unmute « %s »?", pinCap:"Remote code", play:"▶", empty:"empty" } };

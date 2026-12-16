@@ -38,6 +38,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "assoc"; Description: "Ouvrir les sessions .bal avec BAL"; GroupDescription: "Associations :"
+Name: "firewall"; Description: "Télécommande (téléphone / tablette) : autoriser BAL dans le pare-feu Windows"; GroupDescription: "Réseau :"
 
 [Files]
 Source: "{#BuildDir}\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
@@ -55,4 +56,9 @@ Root: HKA; Subkey: "Software\Classes\BAL.Session\DefaultIcon"; ValueType: string
 Root: HKA; Subkey: "Software\Classes\BAL.Session\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""; Tasks: assoc
 
 [Run]
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""BAL - La Boite A Live"""; Flags: runhidden shellexec waituntilterminated; Verb: "runas"; Tasks: firewall
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""BAL - La Boite A Live"" dir=in action=allow program=""{app}\{#AppExe}"" enable=yes profile=any"; Flags: runhidden shellexec waituntilterminated; Verb: "runas"; Tasks: firewall
+
+[UninstallRun]
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""BAL - La Boite A Live"""; Flags: runhidden shellexec waituntilterminated; Verb: "runas"; RunOnceId: "BALFirewall"
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,La Boîte A Live}"; Flags: nowait postinstall skipifsilent

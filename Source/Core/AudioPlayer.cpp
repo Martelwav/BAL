@@ -332,7 +332,9 @@ namespace bal
 
     void AudioPlayer::go()
     {
-        if (! juce::isPositiveAndBelow (standby, (int) cues.size())) return;
+        if (cues.empty()) return;
+        // fin de la liste : GO repart du premier cue (jamais de GO « mort » en plein spectacle)
+        if (! juce::isPositiveAndBelow (standby, (int) cues.size())) standby = 0;
         for (;;)
         {
             auto cue = cues[(size_t) standby];

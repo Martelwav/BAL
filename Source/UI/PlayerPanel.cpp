@@ -1031,9 +1031,10 @@ namespace bal::ui
         }
         standbyLabel.setText (juce::isPositiveAndBelow (pl.standby, (int) pl.cues.size())
                                   ? juce::String (pl.standby + 1) + ".  " + pl.cues[(size_t) pl.standby]->name
-                                  : juce::String (BAL_TR ("Fin de la liste")), juce::dontSendNotification);
+                                  : (pl.cues.empty() ? juce::String (BAL_TR ("Fin de la liste"))
+                                                     : BAL_TR ("Fin de la liste · GO = retour au cue 1")), juce::dontSendNotification);
         standbyLabel.setColour (juce::Label::textColourId, juce::isPositiveAndBelow (pl.standby, (int) pl.cues.size()) ? col::accent : col::dim);
-        goBtn.setEnabled (juce::isPositiveAndBelow (pl.standby, (int) pl.cues.size()));
+        goBtn.setEnabled (! pl.cues.empty());
     }
 
     void PlayerPanel::paint (juce::Graphics& g)

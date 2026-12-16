@@ -4,7 +4,7 @@ Unicode true
 SetCompressor /SOLID lzma
 
 !ifndef VERSION
-  !define VERSION "1.8.0"
+  !define VERSION "1.8.1"
 !endif
 !ifndef BUILDDIR
   !define BUILDDIR "..\..\build-win\BAL_artefacts\Release"
@@ -37,6 +37,7 @@ VIAddVersionKey /LANG=1036 "Comments" "Conçu par French AV — développé avec
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "Lire le guide de démarrage"
 
 !insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -81,6 +82,13 @@ Section "BAL" SecMain
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd
 
+; Télécommande (téléphone / tablette) : autoriser BAL à recevoir les connexions du réseau local.
+; Sans cette règle, Windows bloque le téléphone (surtout si le Wi-Fi est classé « public »).
+Section "Télécommande : autoriser BAL dans le pare-feu Windows" SecFirewall
+  ExecShellWait "runas" "netsh" 'advfirewall firewall delete rule name="BAL - La Boite A Live"' SW_HIDE
+  ExecShellWait "runas" "netsh" 'advfirewall firewall add rule name="BAL - La Boite A Live" dir=in action=allow program="$INSTDIR\${EXENAME}" enable=yes profile=any' SW_HIDE
+SectionEnd
+
 Section "Uninstall"
   Delete "$INSTDIR\${EXENAME}"
   Delete "$INSTDIR\LISEZMOI.txt"
@@ -93,5 +101,6 @@ Section "Uninstall"
   DeleteRegKey HKCU "Software\Classes\BAL.Session"
   DeleteRegValue HKCU "Software\Classes\.bal" ""
   DeleteRegKey HKCU "${REGKEY}"
+  ExecShellWait "runas" "netsh" 'advfirewall firewall delete rule name="BAL - La Boite A Live"' SW_HIDE
   ; les sessions, sons et réglages de l'utilisateur sont conservés
 SectionEnd

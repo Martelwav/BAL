@@ -1100,8 +1100,27 @@ static void v17Tests (bal::PluginManager& pm)
         while (body.isEmpty() && juce::Time::getMillisecondCounter() - t0 < 4000) juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
         client.join();
         check (body.startsWith ("HTTP/1.1 200") && body.contains ("\"snapshots\""), BAL_TR ("Télécommande : réponse HTTP réelle sur le réseau"));
+        // page complète (≈ 20 Ko) reçue en entier, comme un téléphone ; essai intégré
+        juce::String selfTest;
+        std::thread tester ([&] { selfTest = rs.selfTest (4000); });
+        const auto t1 = juce::Time::getMillisecondCounter();
+        while (juce::Time::getMillisecondCounter() - t1 < 6000 && tester.joinable())
+        {
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+            if (juce::Time::getMillisecondCounter() - t1 > 4500) break;
+        }
+        tester.join();
+        check (selfTest.isEmpty(), BAL_TR ("Télécommande : page complète reçue (essai intégré) ") + selfTest);
+        // port occupé : BAL prend le suivant
+        bal::RemoteServer other (s);
+        check (other.start (18765, {}).isEmpty() && other.getPort() == 18766, BAL_TR ("Télécommande : port occupé -> port suivant"));
+        other.stop();
         rs.stop();
         check (! rs.isRunning(), BAL_TR ("Télécommande : arrêt propre"));
+        // GO en fin de liste : repart du premier cue (jamais grisé)
+        s.player->setStandby ((int) s.player->cues.size());
+        s.player->go();
+        check (s.player->standby == 1, BAL_TR ("GO en fin de liste : repart du cue 1"));
     }
     dir.deleteRecursively();
 }

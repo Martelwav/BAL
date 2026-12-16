@@ -3,6 +3,9 @@
 #include "AudioPlayer.h"
 #include "PluginRunner.h"
 #include <BalFonts.h>
+#if ! JUCE_WINDOWS
+ #include <sys/socket.h>
+#endif
 
 namespace bal
 {
@@ -17,17 +20,23 @@ namespace bal
     juce::String RemoteServer::start (int p, const juce::String& code)
     {
         stop();
-        port = juce::jlimit (1024, 65535, p);
         pin = code.retainCharacters ("0123456789");
-        listener = std::make_unique<juce::StreamingSocket>();
-        if (! listener->createListener (port))
+        // port demandé, sinon les suivants (8080 est souvent déjà pris sous Windows)
+        const int wanted = juce::jlimit (1024, 65525, p);
+        for (int candidate = wanted; candidate < wanted + 10; ++candidate)
         {
+            listener = std::make_unique<juce::StreamingSocket>();
+            if (listener->createListener (candidate))
+            {
+                port = candidate;
+                listening.store (true);
+                startThread (juce::Thread::Priority::low);
+                return {};
+            }
             listener.reset();
-            return BAL_TR ("Port ") + juce::String (port) + BAL_TR (" déjà utilisé ou refusé par le système");
         }
-        listening.store (true);
-        startThread (juce::Thread::Priority::low);
-        return {};
+        port = wanted;
+        return BAL_TR ("Ports ") + juce::String (wanted) + "-" + juce::String (wanted + 9) + BAL_TR (" déjà utilisés ou refusés par le système");
     }
 
     void RemoteServer::stop()
@@ -42,14 +51,49 @@ namespace bal
 
     juce::StringArray RemoteServer::getUrls() const
     {
-        juce::StringArray urls;
+        // Adresses du réseau local, la plus probable d'abord (box / routeur Wi-Fi : 192.168.x.x, puis 10.x,
+        // puis 172.16-31.x, souvent des cartes virtuelles : Hyper-V, WSL, VPN…).
+        std::vector<std::pair<int, juce::String>> found;
         for (auto& a : juce::IPAddress::getAllAddresses (false))
         {
             const auto t = a.toString();
-            if (t.startsWith ("127.") || t.startsWith ("169.254.") || t == "0.0.0.0") continue;
-            urls.addIfNotAlreadyThere ("http://" + t + (port == 80 ? juce::String() : ":" + juce::String (port)));
+            if (t.startsWith ("127.") || t.startsWith ("169.254.") || t == "0.0.0.0" || t.isEmpty()) continue;
+            int rank = 3;
+            if (t.startsWith ("192.168.")) rank = t.startsWith ("192.168.56.") ? 4 : 0;   // .56 = VirtualBox
+            else if (t.startsWith ("10.")) rank = 1;
+            else if (t.startsWith ("172.")) rank = 2;
+            found.push_back ({ rank, t });
         }
+        std::stable_sort (found.begin(), found.end(), [] (auto& a, auto& b) { return a.first < b.first; });
+        juce::StringArray urls;
+        for (auto& f : found) urls.addIfNotAlreadyThere ("http://" + f.second + (port == 80 ? juce::String() : ":" + juce::String (port)));
         return urls;
+    }
+
+    juce::String RemoteServer::selfTest (int timeoutMs)
+    {
+        // l'ordinateur se connecte à sa propre télécommande, comme le ferait un téléphone
+        if (! isRunning()) return BAL_TR ("arrêtée");
+        juce::StreamingSocket s;
+        if (! s.connect ("127.0.0.1", port, timeoutMs)) return BAL_TR ("connexion refusée sur le port ") + juce::String (port);
+        const juce::String req = "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        s.write (req.toRawUTF8(), (int) req.getNumBytesAsUTF8());
+        juce::MemoryBlock got;
+        char b[8192];
+        const double start = juce::Time::getMillisecondCounterHiRes();
+        while (juce::Time::getMillisecondCounterHiRes() - start < timeoutMs)
+        {
+            if (s.waitUntilReady (true, 500) <= 0) { if (! s.isConnected()) break; continue; }
+            const int n = s.read (b, (int) sizeof (b), false);
+            if (n <= 0) break;
+            got.append (b, (size_t) n);
+        }
+        const auto text = got.toString();
+        if (! text.startsWith ("HTTP/1.1 200")) return BAL_TR ("pas de réponse correcte");
+        const int expected = text.fromFirstOccurrenceOf ("Content-Length: ", false, true).getIntValue();
+        const int bodyLen = (int) got.getSize() - (text.indexOf ("\r\n\r\n") + 4);
+        if (expected <= 0 || bodyLen < expected) return BAL_TR ("page incomplète (") + juce::String (bodyLen) + " / " + juce::String (expected) + ")";
+        return {};
     }
 
     int RemoteServer::getNumRecentClients() const
@@ -83,6 +127,11 @@ namespace bal
 
     void RemoteServer::serveConnection (std::unique_ptr<juce::StreamingSocket> sock)
     {
+        ++connectionsReceived;
+        {
+            const juce::ScopedLock sl (clientsLock);
+            lastClient = sock->getHostName();
+        }
         // lecture de l'en-tête HTTP (≤ 8 Ko, 3 s max)
         juce::MemoryBlock data;
         char buf[2048];
@@ -111,9 +160,37 @@ namespace bal
              << "Content-Type: " << r.contentType << "\r\n"
              << "Content-Length: " << (int) len << "\r\n"
              << "Cache-Control: no-store\r\n"
+             << "Access-Control-Allow-Origin: *\r\n"
              << "Connection: close\r\n\r\n";
-        sock->write (head.toRawUTF8(), (int) head.getNumBytesAsUTF8());
-        if (len > 0) sock->write (body.getData(), (int) len);
+
+        // La lecture ci-dessus a mis la connexion en mode non bloquant (JUCE). Sous Windows, un envoi
+        // dans ce mode ne part qu'en partie (tampon réseau plus petit) : la page arrivait tronquée.
+        // On repasse en mode bloquant (lecture de 0 octet) et on envoie tout, morceau par morceau.
+        sock->read (buf, 0, true);
+       #if ! JUCE_WINDOWS
+        // essais : simuler le petit tampon d'envoi de Windows (BAL_REMOTE_SMALL_SNDBUF=1)
+        if (std::getenv ("BAL_REMOTE_SMALL_SNDBUF") != nullptr)
+        {
+            int sz = 2048;
+            setsockopt (sock->getRawSocketHandle(), SOL_SOCKET, SO_SNDBUF, &sz, sizeof (sz));
+        }
+       #endif
+        auto writeAll = [&] (const char* p, size_t n)
+        {
+            const double start = juce::Time::getMillisecondCounterHiRes();
+            while (n > 0 && juce::Time::getMillisecondCounterHiRes() - start < 8000.0)
+            {
+                if (sock->waitUntilReady (false, 1000) <= 0) { if (! sock->isConnected()) return false; continue; }
+                const int w = sock->write (p, (int) juce::jmin (n, (size_t) 16384));
+                if (w <= 0) { juce::Thread::sleep (3); continue; }
+                p += w; n -= (size_t) w;
+            }
+            return n == 0;
+        };
+        if (writeAll (head.toRawUTF8(), head.getNumBytesAsUTF8()) && len > 0)
+            writeAll (static_cast<const char*> (body.getData()), len);
+        // fermeture propre : laisser le temps au navigateur de tout recevoir avant de couper
+        juce::Thread::sleep (20);
         sock->close();
     }
 
@@ -141,6 +218,7 @@ namespace bal
         {
             r.contentType = "text/html; charset=utf-8";
             r.body = getPageHtml();
+            ++pagesServed;
             return r;
         }
         if (path == "/favicon.png" || path == "/icon.png")

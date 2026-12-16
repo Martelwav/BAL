@@ -453,6 +453,7 @@ namespace bal::ui
                 addAndMakeVisible (enable);
                 addAndMakeVisible (openBtn);
                 refreshInfo();
+                if (session.remote->isRunning()) runSelfTest();
                 startTimer (1000);
             }
 
@@ -474,6 +475,27 @@ namespace bal::ui
                 else session.remote->stop();
                 lastPin = pin.getText();
                 refreshInfo();
+                if (session.remote->isRunning()) runSelfTest(); else testResult.clear();
+            }
+
+            void runSelfTest()
+            {
+                testResult = BAL_TR ("essai en cours…");
+                testOk = false;
+                juce::Component::SafePointer<RemotePage> safe (this);
+                auto* rs = session.remote.get();
+                juce::Thread::launch ([safe, rs]
+                {
+                    const auto r = rs->selfTest (4000);
+                    juce::MessageManager::callAsync ([safe, r]
+                    {
+                        if (safe == nullptr) return;
+                        safe->testOk = r.isEmpty();
+                        safe->testResult = r.isEmpty() ? BAL_TR ("OK, la télécommande répond sur cet ordinateur") : BAL_TR ("ÉCHEC : ") + r;
+                        safe->repaint();
+                    });
+                });
+                repaint();
             }
 
             void refreshInfo()
@@ -512,7 +534,7 @@ namespace bal::ui
                 g.drawText (BAL_TR ("Port"), 20, 64, 120, 26, juce::Justification::centredLeft);
                 g.drawText (BAL_TR ("Code PIN"), 20, 104, 120, 26, juce::Justification::centredLeft);
 
-                auto info = juce::Rectangle<int> (20, 150, 460, 300);
+                auto info = juce::Rectangle<int> (20, 150, 460, 230);
                 g.setColour (col::dim);
                 g.setFont (uiFont (14.0f));
                 juce::String t;
@@ -526,9 +548,24 @@ namespace bal::ui
                     t << BAL_TR ("\nou scannez le QR code avec l'appareil photo. Pages : Lecteur (GO, STOP, cue list), ")
                       << BAL_TR ("Pads, Snapshots, Racks (MUTE). Les notes des cues et snapshots s'affichent en gros.\n\n")
                       << BAL_TR ("Astuce : « Ajouter à l'écran d'accueil » en fait une vraie appli plein écran.\n")
-                      << BAL_TR ("Appareils connectés : ") << session.remote->getNumRecentClients();
+                      << BAL_TR ("Appareils connectés : ") << session.remote->getNumRecentClients()
+                      << BAL_TR ("  ·  connexions reçues : ") << session.remote->connectionsReceived.load()
+                      << (session.remote->getLastClient().isNotEmpty() ? BAL_TR (" (dernière : ") + session.remote->getLastClient() + ")" : juce::String());
+                    if (session.remote->getPort() != port.getText().getIntValue())
+                        t << BAL_TR ("\nPort ") << port.getText() << BAL_TR (" occupé : BAL utilise le port ") << session.remote->getPort() << ".";
                 }
                 g.drawFittedText (t, info, juce::Justification::topLeft, 20);
+                if (testResult.isNotEmpty() && error.isEmpty())
+                {
+                    g.setColour (testOk ? col::green : col::red);
+                    g.setFont (titleFont (14.0f));
+                    g.drawFittedText (BAL_TR ("Essai sur cet ordinateur : ") + testResult, 20, info.getBottom() + 4, 460, 36, juce::Justification::topLeft, 2);
+                    g.setColour (col::dim);
+                    g.setFont (uiFont (12.0f));
+                    g.drawFittedText (BAL_TR ("Le téléphone n'y arrive pas ? Même Wi-Fi que l'ordinateur (pas un réseau invité), ")
+                                      + BAL_TR ("autoriser BAL dans le pare-feu (Windows : « réseaux privés et publics »), essayer les autres adresses listées."),
+                                      20, info.getBottom() + 40, 460, 48, juce::Justification::topLeft, 3);
+                }
                 if (url.isNotEmpty() && error.isEmpty())
                 {
                     g.setFont (titleFont (22.0f));
@@ -562,7 +599,8 @@ namespace bal::ui
             juce::ToggleButton enable;
             juce::TextEditor port, pin;
             juce::TextButton openBtn;
-            juce::String url, error, lastPin;
+            juce::String url, error, lastPin, testResult;
+            bool testOk = false;
             juce::StringArray allUrls;
             juce::Image qr;
         };

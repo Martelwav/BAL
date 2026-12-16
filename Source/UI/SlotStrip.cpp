@@ -364,7 +364,8 @@ namespace bal::ui
 
     bool SlotStrip::canEmbedInRack() const
     {
-        return slot->isLoaded() && ! slot->isSandboxed() && ! thirdPartyRefused;
+        // intégration dans le rack : plugins BAL uniquement (les plugins tiers s'ouvrent dans leur fenêtre)
+        return slot->isLoaded() && ! slot->isSandboxed() && InternalPlugins::isInternal (slot->getDescription());
     }
 
     int SlotStrip::maxEmbedWidth() const
@@ -707,7 +708,8 @@ namespace bal::ui
         m.addItem (1, BAL_TR ("Ouvrir l'éditeur"), slot->isLoaded());
         m.addItem (2, BAL_TR ("Paramètres / MIDI-OSC learn…"), slot->isLoaded());
         m.addItem (3, BAL_TR ("Routing entrées / sorties…"), slot->isLoaded());
-        m.addItem (4, BAL_TR ("Intégrer l'éditeur dans le rack (ou tirer le bord droit)"), canEmbedInRack(), embedded != nullptr);
+        if (InternalPlugins::isInternal (slot->getDescription()))
+            m.addItem (4, BAL_TR ("Intégrer l'éditeur dans le rack (ou tirer le bord droit)"), canEmbedInRack(), embedded != nullptr);
         juce::PopupMenu lanes;
         lanes.addItem (50, BAL_TR ("En série (normal)"), true, slot->lane.load() == 0);
         for (int L = 1; L <= 4; ++L)
