@@ -123,6 +123,11 @@ namespace bal
             if (crashed && info.isNotEmpty())
                 info = BAL_TR ("BAL ne s'était pas fermé normalement. ") + info;
             if (info.isNotEmpty()) session->notify (info);
+            if (AppSettings::get().getBoolValue ("remoteOn", false))
+            {
+                const auto err = session->remote->start (AppSettings::get().getIntValue ("remotePort", 8080), AppSettings::get().getValue ("remotePin"));
+                session->notify (err.isEmpty() ? BAL_TR ("Télécommande active : ") + session->remote->getUrls().joinIntoString ("  ") : BAL_TR ("Télécommande : ") + err);
+            }
             for (auto& e : errors) session->notify (e);
 
             mainWindow = std::make_unique<MainWindow> (*session);

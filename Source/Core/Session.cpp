@@ -24,6 +24,7 @@ namespace bal
         automation = std::make_unique<AutomationPlayer> (*this);
         player = std::make_unique<AudioPlayer> (*this);
         multitrack = std::make_unique<MultitrackRecorder> (*this);
+        remote = std::make_unique<RemoteServer> (*this);
         editorPoller = std::make_unique<EditorPoller> (*this);
         startTimerHz (10);
     }
@@ -31,6 +32,7 @@ namespace bal
     Session::~Session()
     {
         stopTimer();
+        remote.reset();   // avant tout le reste : plus aucune requête réseau ne touche la session
         editorPoller.reset();
         for (auto& e : engines) { e->inputTap.store (nullptr); e->outputSource.store (nullptr); e->inputStage.store (nullptr); }
         multitrack.reset();
@@ -621,8 +623,13 @@ namespace bal
             juce::ValueTree et ("ENGINE");
             et.setProperty ("id", e->getId(), nullptr);
             et.setProperty ("name", e->name, nullptr);
-            if (auto xml = e->saveDeviceState())
+            if (! e->isDeviceOpen() && e->loadedDeviceState.isNotEmpty())
+                et.setProperty ("device", e->loadedDeviceState, nullptr);   // carte absente : on garde la carte prévue
+            else if (auto xml = e->saveDeviceState())
                 et.setProperty ("device", xml->toString (juce::XmlElement::TextFormat().singleLine()), nullptr);
+            if (e->expectedDevice.isNotEmpty()) et.setProperty ("expectedDevice", e->expectedDevice, nullptr);
+            if (! e->expectedIns.isEmpty())  et.setProperty ("expectedIns", e->expectedIns.joinIntoString ("\n"), nullptr);
+            if (! e->expectedOuts.isEmpty()) et.setProperty ("expectedOuts", e->expectedOuts.joinIntoString ("\n"), nullptr);
             ev.appendChild (et, nullptr);
         }
         v.appendChild (ev, nullptr);
@@ -717,6 +724,14 @@ namespace bal
                 if (et.hasProperty ("device")) dev = juce::parseXML (et["device"].toString());
                 const auto err = e->initialise (dev.get());
                 if (err.isNotEmpty()) errors.add (et["name"].toString() + " : " + err);
+            }
+            if (! e->isDeviceOpen() || e->loadedDeviceState.isEmpty()) e->loadedDeviceState = et["device"].toString();
+            if (! e->hasEverOpened())
+            {
+                e->expectedDevice = et["expectedDevice"].toString();
+                e->expectedIns = juce::StringArray::fromLines (et["expectedIns"].toString());
+                e->expectedOuts = juce::StringArray::fromLines (et["expectedOuts"].toString());
+                e->expectedIns.removeEmptyStrings (false); e->expectedOuts.removeEmptyStrings (false);
             }
             e->name = et.getProperty ("name", "Moteur").toString();
             e->inputTap.store (&timecode);
@@ -966,6 +981,73 @@ namespace bal
                 for (int i = 0; s->getRunner (i) != nullptr; ++i) s->getRunner (i)->setEditorLocked (locked);
     }
 
+    std::map<int, juce::StringArray> Session::getChannelUse (int engineId, bool outputs) const
+    {
+        std::map<int, juce::StringArray> use;
+        auto add = [&] (int ch, const juce::String& who) { if (ch >= 0 && ch < 64) use[ch].addIfNotAlreadyThere (who); };
+        for (auto& r : getAllRacksOrdered())
+        {
+            const auto who = "Rack " + r->name;
+            for (int c = 0; c < r->getNumChannels(); ++c)
+            {
+                if (outputs && r->engineId == engineId)
+                {
+                    const auto m = r->getOutputMask (c);
+                    for (int b = 0; b < 64; ++b) if (m & ((juce::uint64) 1 << b)) add (b, who);
+                }
+                if (! outputs && r->getInputEngineId() == engineId) add (r->inputMap[(size_t) c].load(), who);
+            }
+        }
+        if (outputs)
+        {
+            auto* e = findEngine (engineId);
+            auto cueUse = [&] (const AudioCue& c, const juce::String& who)
+            {
+                if (findEngine (c.engineId) != e) return;
+                for (auto o : c.outputs) add (o, who);
+            };
+            for (size_t i = 0; i < player->cues.size(); ++i) cueUse (*player->cues[i], "Cue " + juce::String ((int) i + 1) + " " + player->cues[i]->name);
+            for (auto& p : player->pads) if (p) cueUse (*p, "Pad " + juce::String (p->padIndex + 1));
+        }
+        return use;
+    }
+
+    juce::StringArray Session::getPlannedChannelNames (const AudioEngine& e, bool outputs) const
+    {
+        const auto actual = outputs ? e.getOutputChannelNames() : e.getInputChannelNames();
+        const auto& expected = outputs ? e.expectedOuts : e.expectedIns;
+        const bool open = e.isDeviceOpen();
+        int maxUsed = -1;
+        for (auto& u : getChannelUse (e.getId(), outputs)) maxUsed = juce::jmax (maxUsed, u.first);
+        int n = juce::jmax (actual.size(), maxUsed + 1);
+        if (! open) n = juce::jmax (n, expected.size(), 8);   // préparation : canaux de la carte prévue (8 au minimum)
+        juce::StringArray names;
+        for (int i = 0; i < n; ++i)
+        {
+            if (i < actual.size()) { names.add (actual[i]); continue; }
+            const auto base = i < expected.size() ? expected[i] : juce::String();
+            names.add ((base.isNotEmpty() ? base + " " : juce::String()) + (open ? BAL_TR ("(absente)") : BAL_TR ("(prévue)")));
+        }
+        return names;
+    }
+
+    juce::StringArray Session::getMissingChannels (const AudioEngine& e, juce::StringArray* users) const
+    {
+        juce::StringArray missing;
+        if (! e.isDeviceOpen()) return missing;
+        for (bool outputs : { false, true })
+        {
+            const int have = outputs ? e.getOutputChannelNames().size() : e.getInputChannelNames().size();
+            for (auto& u : getChannelUse (e.getId(), outputs))
+                if (u.first >= have)
+                {
+                    missing.add ((outputs ? "Out " : "In ") + juce::String (u.first + 1));
+                    if (users != nullptr) for (auto& w : u.second) users->addIfNotAlreadyThere (w);
+                }
+        }
+        return missing;
+    }
+
     std::vector<Session::EngineAlert> Session::getEngineAlerts() const
     {
         std::vector<EngineAlert> v;
@@ -973,6 +1055,31 @@ namespace bal
         {
             const auto h = e->getLastHealth();
             const bool split = engineHasSplitDevices (e->getId());
+            if (! e->hasEverOpened() && ! e->isDeviceOpen())
+            {
+                // jamais de carte ouverte depuis le lancement : mode préparation (tout reste éditable)
+                EngineAlert a { e->getId(), e->name, h.state, {}, false };
+                a.kind = EngineAlert::Kind::preparation;
+                a.message = e->expectedDevice.isNotEmpty()
+                              ? BAL_TR ("carte prévue « ") + e->expectedDevice + BAL_TR (" » (") + juce::String (e->expectedIns.size()) + " in / "
+                                  + juce::String (e->expectedOuts.size()) + BAL_TR (" out) absente : tout reste éditable, le routage est conservé")
+                              : BAL_TR ("aucune carte son : tout reste éditable, le routage prévu est conservé");
+                v.push_back (a);
+                continue;
+            }
+            if (h.state == AudioEngine::Health::ok)
+            {
+                juce::StringArray users;
+                const auto missing = getMissingChannels (*e, &users);
+                if (! missing.isEmpty())
+                {
+                    EngineAlert a { e->getId(), e->name, AudioEngine::Health::unstable, {}, false };
+                    a.kind = EngineAlert::Kind::missingChannels;
+                    a.message = missing.joinIntoString (", ") + BAL_TR (" absente(s) de la carte actuelle — utilisée(s) par : ")
+                                + users.joinIntoString (", ");
+                    v.push_back (a);
+                }
+            }
             if (h.state != AudioEngine::Health::ok) v.push_back ({ e->getId(), e->name, h.state, h.message, split });
             else if (split)
                 v.push_back ({ e->getId(), e->name, AudioEngine::Health::unstable,
@@ -1081,6 +1188,25 @@ namespace bal
                     else notify (e->name + BAL_TR (" : audio rétabli"));
                     last = h.state;
                     sendChangeMessage();
+                }
+            }
+        }
+
+        // Routage : canaux utilisés absents de la carte ouverte (arrivée sur le lieu avec une autre carte)
+        if (healthCounter % 10 == 0)
+        {
+            juce::String sig;
+            for (auto& e : engines) sig << e->getId() << ":" << getMissingChannels (*e).joinIntoString (",") << ";";
+            if (sig != lastMissingSig)
+            {
+                lastMissingSig = sig;
+                for (auto& e : engines)
+                {
+                    juce::StringArray users;
+                    const auto m = getMissingChannels (*e, &users);
+                    if (! m.isEmpty())
+                        notify (BAL_TR ("ATTENTION ") + e->name + " : " + m.joinIntoString (", ") + BAL_TR (" absente(s) de la carte actuelle — utilisée(s) par : ")
+                                + users.joinIntoString (", "));
                 }
             }
         }

@@ -634,3 +634,241 @@ namespace bal
         sendChangeMessage();
     }
 }
+
+//==============================================================================
+// Cue list <-> CSV
+namespace bal
+{
+    namespace
+    {
+        const char* const csvColumns[] = { "N", "Nom", "Fichier", "Moteur", "Sorties", "Volume (dB)", "Fondu entree (s)", "Fondu sortie (s)",
+                                           "Entree (s)", "Sortie (s)", "Boucle", "Enchainement", "Snapshot au GO", "Couleur", "Touche", "Note" };
+
+        juce::String csvQuote (const juce::String& v, juce::juce_wchar sep)
+        {
+            if (v.containsChar (sep) || v.containsAnyOf ("\"\r\n") || v != v.trim())
+                return "\"" + v.replace ("\"", "\"\"") + "\"";
+            return v;
+        }
+
+        std::vector<juce::StringArray> csvParse (const juce::String& text, juce::juce_wchar sep)
+        {
+            std::vector<juce::StringArray> rows;
+            juce::StringArray row;
+            juce::String field;
+            bool inQuotes = false, any = false;
+            auto p = text.getCharPointer();
+            while (! p.isEmpty())
+            {
+                const auto c = p.getAndAdvance();
+                if (inQuotes)
+                {
+                    if (c == '"') { if (*p == '"') { field << '"'; ++p; } else inQuotes = false; }
+                    else if (c != '\r') field << juce::String::charToString (c);
+                    continue;
+                }
+                if (c == '"') { inQuotes = true; any = true; }
+                else if (c == sep) { row.add (field); field.clear(); any = true; }
+                else if (c == '\r') {}
+                else if (c == '\n')
+                {
+                    row.add (field); field.clear();
+                    if (any || row.size() > 1 || row[0].isNotEmpty()) rows.push_back (row);
+                    row.clear(); any = false;
+                }
+                else { field << juce::String::charToString (c); any = true; }
+            }
+            if (any || field.isNotEmpty()) { row.add (field); rows.push_back (row); }
+            return rows;
+        }
+
+        juce::String number (double v) { return juce::String (v, 3).trimCharactersAtEnd ("0").trimCharactersAtEnd (".").replaceCharacter ('.', ','); }
+        double parseNumber (const juce::String& s) { return s.trim().replaceCharacter (',', '.').retainCharacters ("0123456789.-").getDoubleValue(); }
+
+        juce::String normaliseHeader (juce::String h)
+        {
+            h = h.toLowerCase().trim();
+            const char* from[] = { "\xc3\xa9", "\xc3\xa8", "\xc3\xaa", "\xc3\xa0", "\xc3\xa2", "\xc3\xae", "\xc3\xb4", "\xc3\xbb", "\xc3\xa7" };
+            const char* to[]   = { "e", "e", "e", "a", "a", "i", "o", "u", "c" };
+            for (int i = 0; i < 9; ++i) h = h.replace (juce::String (juce::CharPointer_UTF8 (from[i])), to[i]);
+            return h.retainCharacters ("abcdefghijklmnopqrstuvwxyz0123456789");
+        }
+
+        /** Colonne logique d'un en-tête (FR ou EN), -1 si inconnu. */
+        int columnFor (const juce::String& header)
+        {
+            const auto h = normaliseHeader (header);
+            static const std::vector<std::pair<int, juce::StringArray>> keys = {
+                { 0, { "n", "no", "num", "numero", "number", "cue", "#" } },
+                { 1, { "nom", "name", "titre", "title" } },
+                { 2, { "fichier", "file", "chemin", "path", "son", "sound" } },
+                { 3, { "moteur", "engine" } },
+                { 4, { "sorties", "sortie", "outputs", "output", "out" } },
+                { 5, { "volumedb", "volume", "gain", "gaindb", "niveau", "level" } },
+                { 6, { "fonduentrees", "fonduentree", "fadeins", "fadein" } },
+                { 7, { "fondusorties", "fondusortie", "fadeouts", "fadeout" } },
+                { 8, { "entrees", "entree", "ins", "in", "inpoint", "start" } },
+                { 9, { "sorties2", "pointdesorties", "pointsortie", "outs", "outpoint", "end", "fin" } },
+                { 10, { "boucle", "loop" } },
+                { 11, { "enchainement", "follow", "suite" } },
+                { 12, { "snapshotaugo", "snapshot", "snap" } },
+                { 13, { "couleur", "colour", "color" } },
+                { 14, { "touche", "hotkey", "key", "raccourci" } },
+                { 15, { "note", "notes", "commentaire", "comment", "remarque" } } };
+            if (h == "sorties" && header.contains ("(s)")) return 9;   // « Sortie (s) » = point de sortie
+            if (h == "sorties" || h == "sortie") return header.containsIgnoreCase ("(s)") ? 9 : 4;
+            for (auto& k : keys) if (k.second.contains (h)) return k.first;
+            return -1;
+        }
+    }
+
+    bool AudioPlayer::exportCsv (const juce::File& f, juce::String& error) const
+    {
+        const juce::juce_wchar sep = ';';
+        juce::String out;
+        out << juce::String (juce::CharPointer_UTF8 ("\xef\xbb\xbf")); // BOM : Excel lit l'UTF-8
+        juce::StringArray head;
+        for (auto* c : csvColumns) head.add (c);
+        head.set (6, juce::String (juce::CharPointer_UTF8 ("Fondu entr\xc3\xa9" "e (s)")));
+        head.set (8, juce::String (juce::CharPointer_UTF8 ("Entr\xc3\xa9" "e (s)")));
+        head.set (11, juce::String (juce::CharPointer_UTF8 ("Encha\xc3\xae" "nement")));
+        out << head.joinIntoString (juce::String::charToString (sep)) << "\r\n";
+
+        const auto dir = f.getParentDirectory();
+        int n = 0;
+        for (auto& c : cues)
+        {
+            juce::StringArray v;
+            v.add (juce::String (++n));
+            v.add (c->name);
+            v.add (c->file.isAChildOf (dir) ? c->file.getRelativePathFrom (dir).replaceCharacter ('\\', '/') : c->file.getFullPathName());
+            auto* e = session.findEngineExact (c->engineId);
+            v.add (e != nullptr ? e->name : juce::String());
+            juce::StringArray outs;
+            if (c->outputs.size() == 2 && c->outputs[1] == c->outputs[0] + 1) outs.add (juce::String (c->outputs[0] + 1) + "-" + juce::String (c->outputs[1] + 1));
+            else for (auto o : c->outputs) outs.add (juce::String (o + 1));
+            v.add (outs.joinIntoString (" "));
+            v.add (number (c->gainDb.load()));
+            v.add (number (c->fadeIn));
+            v.add (number (c->fadeOut));
+            v.add (number (c->inPoint));
+            v.add (c->outPoint > 0.0 ? number (c->outPoint) : juce::String());
+            v.add (c->loop ? "oui" : "non");
+            v.add (c->follow == AudioCue::Follow::autoContinue ? "auto-continue" : c->follow == AudioCue::Follow::autoFollow ? "auto-follow" : "aucun");
+            juce::String snap;
+            for (auto& s : session.snapshots) if (s.id == c->snapshotId) snap = s.name;
+            v.add (snap);
+            v.add ("#" + c->colour.toDisplayString (false));
+            v.add (c->hotkey);
+            v.add (c->notes);
+            juce::StringArray q;
+            for (auto& x : v) q.add (csvQuote (x, sep));
+            out << q.joinIntoString (juce::String::charToString (sep)) << "\r\n";
+        }
+        if (! f.replaceWithText (out, false, false, "\r\n")) { error = f.getFullPathName(); return false; }
+        return true;
+    }
+
+    int AudioPlayer::importCsv (const juce::File& f, bool replace, juce::StringArray& warnings)
+    {
+        auto text = f.loadFileAsString();
+        if (text.isEmpty()) return -1;
+        if (text.startsWith (juce::String (juce::CharPointer_UTF8 ("\xef\xbb\xbf")))) text = text.substring (1);
+        // séparateur : celui qui revient le plus dans la 1re ligne
+        const auto first = text.upToFirstOccurrenceOf ("\n", false, false);
+        juce::juce_wchar sep = ';';
+        int best = -1;
+        for (auto cand : { (juce::juce_wchar) ';', (juce::juce_wchar) ',', (juce::juce_wchar) '\t' })
+        {
+            int k = 0;
+            for (auto ch : first) if (ch == cand) ++k;
+            if (k > best) { best = k; sep = cand; }
+        }
+        auto rows = csvParse (text, sep);
+        if (rows.size() < 1) return -1;
+
+        // en-têtes (sinon ordre de colonnes de BAL)
+        std::array<int, 16> col;
+        col.fill (-1);
+        int known = 0;
+        for (int i = 0; i < rows[0].size(); ++i)
+            if (const int c = columnFor (rows[0][i]); c >= 0 && col[(size_t) c] < 0) { col[(size_t) c] = i; ++known; }
+        size_t start = 1;
+        if (known < 2) { for (int i = 0; i < 16; ++i) col[(size_t) i] = i; start = 0; }
+        if (col[1] < 0 && col[2] < 0) return -1;
+
+        auto get = [&] (const juce::StringArray& r, int c) { return col[(size_t) c] >= 0 ? r[col[(size_t) c]].trim() : juce::String(); };
+
+        if (replace)
+        {
+            stopAll (0.0);
+            cues.clear();
+            standby = 0;
+        }
+        const auto dir = f.getParentDirectory();
+        const auto sessionDir = session.currentFile.getParentDirectory();
+        int imported = 0;
+        for (size_t ri = start; ri < rows.size(); ++ri)
+        {
+            const auto& r = rows[ri];
+            const auto name = get (r, 1), path = get (r, 2);
+            if (name.isEmpty() && path.isEmpty()) continue;
+            auto c = std::make_shared<AudioCue>();
+            if (path.isNotEmpty())
+            {
+                juce::File file = juce::File::isAbsolutePath (path) ? juce::File (path) : dir.getChildFile (path);
+                if (! file.existsAsFile() && ! juce::File::isAbsolutePath (path) && sessionDir.isDirectory())
+                    if (auto alt = sessionDir.getChildFile (path); alt.existsAsFile()) file = alt;
+                if (! file.existsAsFile())
+                    warnings.add (juce::String (juce::CharPointer_UTF8 ("Ligne ")) + juce::String ((int) ri + 1) + " : "
+                                  + juce::String (juce::CharPointer_UTF8 ("fichier introuvable ")) + path);
+                c->file = file;
+            }
+            c->name = name.isNotEmpty() ? name : c->file.getFileNameWithoutExtension();
+            const auto engs = session.getEngines();
+            if (! engs.empty()) c->engineId = engs.front()->getId();
+            for (auto* e : engs) if (e->name.equalsIgnoreCase (get (r, 3))) c->engineId = e->getId();
+            if (auto o = get (r, 4); o.isNotEmpty())
+            {
+                c->outputs.clear();
+                for (auto& t : juce::StringArray::fromTokens (o.replace (",", " ").replace ("+", " "), " ", ""))
+                {
+                    if (t.contains ("-"))
+                    {
+                        const int a = t.upToFirstOccurrenceOf ("-", false, false).getIntValue(), b = t.fromFirstOccurrenceOf ("-", false, false).getIntValue();
+                        for (int k = a; k <= b && k - a < 64; ++k) if (k > 0) c->outputs.add (k - 1);
+                    }
+                    else if (t.getIntValue() > 0) c->outputs.add (t.getIntValue() - 1);
+                }
+                if (c->outputs.isEmpty()) c->outputs = { 0, 1 };
+            }
+            if (auto v = get (r, 5); v.isNotEmpty()) c->gainDb.store ((float) juce::jlimit (-60.0, 12.0, parseNumber (v)));
+            if (auto v = get (r, 6); v.isNotEmpty()) c->fadeIn = juce::jlimit (0.0, 60.0, parseNumber (v));
+            if (auto v = get (r, 7); v.isNotEmpty()) c->fadeOut = juce::jlimit (0.0, 60.0, parseNumber (v));
+            if (auto v = get (r, 8); v.isNotEmpty()) c->inPoint = juce::jmax (0.0, parseNumber (v));
+            if (auto v = get (r, 9); v.isNotEmpty()) c->outPoint = juce::jmax (0.0, parseNumber (v));
+            const auto lp = normaliseHeader (get (r, 10));
+            c->loop = lp == "oui" || lp == "yes" || lp == "1" || lp == "x" || lp == "true" || lp == "vrai";
+            const auto fo = normaliseHeader (get (r, 11));
+            c->follow = fo.contains ("continue") ? AudioCue::Follow::autoContinue : fo.contains ("follow") || fo.contains ("suivant") ? AudioCue::Follow::autoFollow : AudioCue::Follow::none;
+            if (auto sn = get (r, 12); sn.isNotEmpty())
+            {
+                for (auto& s : session.snapshots) if (s.name.equalsIgnoreCase (sn)) c->snapshotId = s.id;
+                if (c->snapshotId == 0 && sn.getIntValue() > 0 && sn.getIntValue() <= (int) session.snapshots.size() && sn.containsOnly ("0123456789"))
+                    c->snapshotId = session.snapshots[(size_t) sn.getIntValue() - 1].id;
+                if (c->snapshotId == 0) warnings.add (juce::String (juce::CharPointer_UTF8 ("Ligne ")) + juce::String ((int) ri + 1) + " : snapshot inconnu " + sn);
+            }
+            if (auto col_ = get (r, 13); col_.isNotEmpty()) c->colour = juce::Colour::fromString ("ff" + col_.retainCharacters ("0123456789abcdefABCDEF").getLastCharacters (6));
+            else c->colour = juce::Colour (0xff4fc3f7);
+            c->hotkey = get (r, 14);
+            c->notes = col[15] >= 0 ? r[col[15]].trim() : juce::String();
+            cues.push_back (c);
+            if (c->file.existsAsFile()) loadAsync (c);
+            else c->loadError = "introuvable";
+            ++imported;
+        }
+        session.markDirty();
+        sendChangeMessage();
+        return imported;
+    }
+}

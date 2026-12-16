@@ -82,6 +82,14 @@ namespace bal::ui
             list.updateContent();
             list.repaint();
         }
+        {
+            const int c = session.currentSnapshot;
+            const auto cur = juce::isPositiveAndBelow (c, (int) session.snapshots.size()) ? session.snapshots[(size_t) c].notes : juce::String();
+            const int ni = c + 1;
+            const auto nxt = juce::isPositiveAndBelow (ni, (int) session.snapshots.size()) && session.snapshots[(size_t) ni].notes.isNotEmpty()
+                               ? session.snapshots[(size_t) ni].name + " : " + session.snapshots[(size_t) ni].notes : juce::String();
+            if (cur != currentNote || nxt != nextNote) { currentNote = cur; nextNote = nxt; resized(); repaint(); list.repaint(); }
+        }
         const int i = list.getSelectedRow();
         statesToggle.setEnabled (i >= 0);
         if (i >= 0 && i < (int) session.snapshots.size())
@@ -101,7 +109,16 @@ namespace bal::ui
         g.drawText (juce::String (row + 1), 6, 0, 28, h, juce::Justification::centredLeft);
         g.setColour (col::text);
         g.setFont (juce::FontOptions (14.0f, current ? juce::Font::bold : juce::Font::plain));
-        g.drawText (session.snapshots[(size_t) row].name, 34, 0, w - 60, h, juce::Justification::centredLeft);
+        const auto& sn = session.snapshots[(size_t) row];
+        g.drawText (sn.name, 34, 0, w - 60, h, juce::Justification::centredLeft);
+        if (sn.notes.isNotEmpty())
+        {
+            const int nameW = juce::roundToInt (juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), sn.name)) + 12;
+            g.setColour (col::yellow.withAlpha (0.85f));
+            g.setFont (juce::FontOptions (12.0f));
+            g.drawText (juce::String (juce::CharPointer_UTF8 ("\xe2\x9c\x8e ")) + sn.notes.replaceCharacters ("\r\n", "  "),
+                        34 + nameW, 0, w - 60 - nameW, h, juce::Justification::centredLeft, true);
+        }
         ControlTarget t; t.type = ControlTarget::Type::snapshotRecall; t.index = row;
         if (isTargetMapped (session, t)) { g.setColour (col::learn); g.fillEllipse ((float) w - 14, (float) h / 2 - 3, 6, 6); }
         g.setColour (col::line);
@@ -120,8 +137,9 @@ namespace bal::ui
     void SnapshotPanel::rename (int i)
     {
         if (i < 0) return;
-        auto* w = new juce::AlertWindow (BAL_TR ("Renommer le snapshot"), {}, juce::MessageBoxIconType::NoIcon);
-        w->addTextEditor ("name", session.snapshots[(size_t) i].name);
+        auto* w = new juce::AlertWindow (BAL_TR ("Nom et note du snapshot"), {}, juce::MessageBoxIconType::NoIcon);
+        w->addTextEditor ("name", session.snapshots[(size_t) i].name, BAL_TR ("Nom"));
+        w->addTextEditor ("notes", session.snapshots[(size_t) i].notes, BAL_TR ("Note (affichée en gros au rappel)"));
         w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
         w->addButton (BAL_TR ("Annuler"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
         w->enterModalState (true, juce::ModalCallbackFunction::create ([this, w, i] (int r)
@@ -129,6 +147,7 @@ namespace bal::ui
             if (r == 1 && i < (int) session.snapshots.size())
             {
                 session.snapshots[(size_t) i].name = w->getTextEditorContents ("name");
+                session.snapshots[(size_t) i].notes = w->getTextEditorContents ("notes").trim();
                 session.markDirty();
                 list.repaint();
             }
@@ -145,6 +164,29 @@ namespace bal::ui
         g.setColour (col::text);
         g.setFont (titleFont (20.0f));
         g.drawText ("SNAPSHOTS", 12, 6, getWidth() - 24, 22, juce::Justification::left);
+
+        if (! noteArea.isEmpty())   // note du snapshot en cours (en gros) et du suivant
+        {
+            auto a = noteArea;
+            g.setColour (col::yellow.withAlpha (0.16f));
+            g.fillRoundedRectangle (a.toFloat(), 6.0f);
+            g.setColour (col::yellow);
+            g.fillRoundedRectangle (a.removeFromLeft (5).toFloat(), 2.5f);
+            a = a.reduced (8, 4);
+            if (currentNote.isNotEmpty())
+            {
+                g.setColour (col::text);
+                g.setFont (titleFont (19.0f));
+                g.drawFittedText (currentNote, a.removeFromTop (nextNote.isNotEmpty() ? a.getHeight() * 3 / 5 : a.getHeight()),
+                                  juce::Justification::centredLeft, 2, 0.8f);
+            }
+            if (nextNote.isNotEmpty())
+            {
+                g.setColour (col::yellow.withAlpha (0.85f));
+                g.setFont (juce::FontOptions (13.0f));
+                g.drawFittedText (BAL_TR ("Ensuite : ") + nextNote, a, juce::Justification::centredLeft, 2, 0.8f);
+            }
+        }
     }
 
     void SnapshotPanel::resized()
@@ -155,6 +197,12 @@ namespace bal::ui
         prevBtn.setBounds (nav.removeFromLeft (nav.getWidth() / 2).reduced (2));
         nextBtn.setBounds (nav.reduced (2));
         r.removeFromTop (6);
+        noteArea = {};
+        if (currentNote.isNotEmpty() || nextNote.isNotEmpty())
+        {
+            noteArea = r.removeFromTop (currentNote.isNotEmpty() && nextNote.isNotEmpty() ? 72 : 52).reduced (2, 0);
+            r.removeFromTop (6);
+        }
 
         auto buttons = r.removeFromBottom (96);
         auto row1 = buttons.removeFromTop (28), row2 = buttons.removeFromTop (28), row3 = buttons.removeFromTop (28);

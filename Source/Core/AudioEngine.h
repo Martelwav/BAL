@@ -76,6 +76,16 @@ namespace bal
         juce::String lastError;
 
         //======================================================================
+        /** Carte son prévue (préparation sans carte) : dernière carte réellement ouverte avec ses canaux,
+            gardée dans la session pour que le routage reste éditable et lisible hors du lieu du spectacle. */
+        juce::String expectedDevice;
+        juce::StringArray expectedIns, expectedOuts;
+        /** État XML de la carte tel que chargé depuis la session (réécrit tel quel si la carte est absente). */
+        juce::String loadedDeviceState;
+        bool isDeviceOpen() const;
+        bool hasEverOpened() const                          { return hasGoodSetup; }
+
+        //======================================================================
         /** Santé du moteur, évaluée sur le thread message (≈ 3 fois par seconde). */
         enum class Health { ok = 0, unstable, disconnected };
         struct HealthReport { Health state = Health::ok; juce::String message; };

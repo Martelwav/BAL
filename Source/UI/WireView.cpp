@@ -41,8 +41,8 @@ namespace bal::ui
         sig << rack->getNumChannels() << "|" << rack->getInputEngineId() << "|";
         for (int c = 0; c < rack->getNumChannels(); ++c) sig << rack->inputMap[(size_t) c].load() << "," << (juce::int64) rack->getOutputMask (c) << ";";
         for (auto& s : rack->getSlots()) sig << s->getId() << ":" << s->lane.load() << ":" << (int) s->bypass.load() << ";";
-        if (auto* e = session.findEngineExact (rack->getInputEngineId())) sig << e->getNumInputChannels();
-        if (auto* e = session.findEngine (rack->engineId)) sig << "/" << e->getNumOutputChannels();
+        if (auto* e = session.findEngineExact (rack->getInputEngineId())) sig << session.getPlannedChannelNames (*e, false).size();
+        if (auto* e = session.findEngine (rack->engineId)) sig << "/" << session.getPlannedChannelNames (*e, true).size();
         return sig;
     }
 
@@ -60,8 +60,8 @@ namespace bal::ui
         auto* inEngine = session.findEngineExact (rack->getInputEngineId());
         if (inEngine == nullptr) inEngine = session.findEngine (rack->engineId);
         auto* outEngine = session.findEngine (rack->engineId);
-        const auto inNames = inEngine ? inEngine->getInputChannelNames() : juce::StringArray();
-        const auto outNames = outEngine ? outEngine->getOutputChannelNames() : juce::StringArray();
+        const auto inNames = inEngine ? session.getPlannedChannelNames (*inEngine, false) : juce::StringArray();
+        const auto outNames = outEngine ? session.getPlannedChannelNames (*outEngine, true) : juce::StringArray();
         const int nIn = juce::jmin (16, inNames.size()), nOut = juce::jmin (16, outNames.size());
 
         const float top = 46.0f, h = (float) juce::jmax (300, getHeight()) - top - 20.0f;

@@ -136,8 +136,8 @@ namespace bal::ui
         auto* engine = session.findEngine (rack->engineId);
         auto* inEngine = session.findEngineExact (rack->getInputEngineId());
         if (inEngine == nullptr) inEngine = engine;
-        const auto inNames = inEngine ? inEngine->getInputChannelNames() : juce::StringArray();
-        const auto outNames = engine ? engine->getOutputChannelNames() : juce::StringArray();
+        const auto inNames = inEngine ? session.getPlannedChannelNames (*inEngine, false) : juce::StringArray();
+        const auto outNames = engine ? session.getPlannedChannelNames (*engine, true) : juce::StringArray();
         for (int c = 0; c < rack->getNumChannels(); ++c)
         {
             auto* in = inputs.add (new juce::ComboBox());
@@ -168,7 +168,7 @@ namespace bal::ui
     void RackHeader::showOutputMenu (int c)
     {
         auto* engine = session.findEngine (rack->engineId);
-        const auto names = engine ? engine->getOutputChannelNames() : juce::StringArray();
+        const auto names = engine ? session.getPlannedChannelNames (*engine, true) : juce::StringArray();
         const auto mask = rack->getOutputMask (c);
         juce::PopupMenu m;
         m.addSectionHeader (BAL_TR ("Sorties du canal ") + juce::String (c + 1) + BAL_TR (" (plusieurs possibles)"));

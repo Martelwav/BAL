@@ -1,3 +1,4 @@
+#include "../ThirdParty/qrcodegen/qrcodegen.hpp"
 #include "SettingsWindows.h"
 #include "Shortcuts.h"
 #include "../Sandbox/SandboxRunner.h"
@@ -346,7 +347,7 @@ namespace bal::ui
             {
                 channel.clear (juce::dontSendNotification);
                 auto* e = session.findEngine (session.timecode.ltcEngineId.load());
-                const auto names = e ? e->getInputChannelNames() : juce::StringArray();
+                const auto names = e ? session.getPlannedChannelNames (*e, false) : juce::StringArray();
                 for (int c = 0; c < juce::jmax (1, names.size()); ++c)
                     channel.addItem ("In " + juce::String (c + 1) + "  " + names[c], c + 1);
                 channel.setSelectedId (session.timecode.ltcChannel.load() + 1, juce::dontSendNotification);
@@ -425,6 +426,147 @@ namespace bal::ui
         };
         //======================================================================
         /** Affichage : taille d'interface, taille du texte, mode clair « daylight », fenêtres de plugins. */
+        //======================================================================
+        /** Télécommande web : téléphone / tablette sur le même réseau Wi-Fi. */
+        class RemotePage : public juce::Component, private juce::Timer
+        {
+        public:
+            explicit RemotePage (Session& s) : session (s)
+            {
+                auto& st = AppSettings::get();
+                enable.setButtonText (BAL_TR ("Activer la télécommande (téléphone / tablette)"));
+                enable.setToggleState (session.remote->isRunning(), juce::dontSendNotification);
+                enable.onClick = [this] { apply(); };
+                port.setText (st.getValue ("remotePort", "8080"), false);
+                port.setInputRestrictions (5, "0123456789");
+                pin.setText (st.getValue ("remotePin", ""), false);
+                pin.setInputRestrictions (8, "0123456789");
+                pin.setTextToShowWhenEmpty (BAL_TR ("aucun (réseau de confiance)"), col::dim);
+                for (auto* e : { &port, &pin })
+                {
+                    e->onReturnKey = [this] { apply(); };
+                    e->onFocusLost = [this] { apply(); };
+                    addAndMakeVisible (e);
+                }
+                openBtn.setButtonText (BAL_TR ("Ouvrir dans le navigateur de cet ordinateur"));
+                openBtn.onClick = [this] { if (url.isNotEmpty()) juce::URL (url).launchInDefaultBrowser(); };
+                addAndMakeVisible (enable);
+                addAndMakeVisible (openBtn);
+                refreshInfo();
+                startTimer (1000);
+            }
+
+            void apply()
+            {
+                auto& st = AppSettings::get();
+                st.setValue ("remotePort", port.getText().getIntValue() > 0 ? port.getText() : juce::String ("8080"));
+                st.setValue ("remotePin", pin.getText());
+                st.setValue ("remoteOn", enable.getToggleState());
+                st.saveIfNeeded();
+                error.clear();
+                if (enable.getToggleState())
+                {
+                    const int p = juce::jlimit (1024, 65535, port.getText().getIntValue() > 0 ? port.getText().getIntValue() : 8080);
+                    if (! session.remote->isRunning() || session.remote->getPort() != p || lastPin != pin.getText())
+                        error = session.remote->start (p, pin.getText());
+                    if (error.isNotEmpty()) enable.setToggleState (false, juce::dontSendNotification);
+                }
+                else session.remote->stop();
+                lastPin = pin.getText();
+                refreshInfo();
+            }
+
+            void refreshInfo()
+            {
+                const auto urls = session.remote->isRunning() ? session.remote->getUrls() : juce::StringArray();
+                const auto u = urls.isEmpty() ? juce::String() : urls[0];
+                allUrls = urls;
+                if (u != url)
+                {
+                    url = u;
+                    qr = makeQr (url);
+                }
+                openBtn.setEnabled (url.isNotEmpty());
+                repaint();
+            }
+
+            static juce::Image makeQr (const juce::String& text)
+            {
+                if (text.isEmpty()) return {};
+                const auto code = qrcodegen::QrCode::encodeText (text.toRawUTF8(), qrcodegen::QrCode::Ecc::MEDIUM);
+                const int n = code.getSize(), border = 3, scale = 8;
+                juce::Image img (juce::Image::RGB, (n + 2 * border) * scale, (n + 2 * border) * scale, true);
+                juce::Graphics g (img);
+                g.fillAll (juce::Colours::white);
+                g.setColour (juce::Colours::black);
+                for (int y = 0; y < n; ++y)
+                    for (int x = 0; x < n; ++x)
+                        if (code.getModule (x, y)) g.fillRect ((x + border) * scale, (y + border) * scale, scale, scale);
+                return img;
+            }
+
+            void paint (juce::Graphics& g) override
+            {
+                g.setColour (col::text);
+                g.setFont (uiFont (15.0f));
+                g.drawText (BAL_TR ("Port"), 20, 64, 120, 26, juce::Justification::centredLeft);
+                g.drawText (BAL_TR ("Code PIN"), 20, 104, 120, 26, juce::Justification::centredLeft);
+
+                auto info = juce::Rectangle<int> (20, 150, 460, 300);
+                g.setColour (col::dim);
+                g.setFont (uiFont (14.0f));
+                juce::String t;
+                if (error.isNotEmpty()) { g.setColour (col::red); t = error; }
+                else if (! session.remote->isRunning()) t = BAL_TR ("Télécommande arrêtée.");
+                else if (allUrls.isEmpty()) t = BAL_TR ("Aucun réseau détecté : connectez cet ordinateur au Wi-Fi (ou au routeur) de la régie.");
+                else
+                {
+                    t << BAL_TR ("Sur le téléphone ou la tablette, connecté au même réseau Wi-Fi, ouvrez :\n\n");
+                    for (auto& a : allUrls) t << "      " << a << "\n";
+                    t << BAL_TR ("\nou scannez le QR code avec l'appareil photo. Pages : Lecteur (GO, STOP, cue list), ")
+                      << BAL_TR ("Pads, Snapshots, Racks (MUTE). Les notes des cues et snapshots s'affichent en gros.\n\n")
+                      << BAL_TR ("Astuce : « Ajouter à l'écran d'accueil » en fait une vraie appli plein écran.\n")
+                      << BAL_TR ("Appareils connectés : ") << session.remote->getNumRecentClients();
+                }
+                g.drawFittedText (t, info, juce::Justification::topLeft, 20);
+                if (url.isNotEmpty() && error.isEmpty())
+                {
+                    g.setFont (titleFont (22.0f));
+                    g.setColour (col::accent);
+                    g.drawText (url, 500, 104, getWidth() - 520, 30, juce::Justification::centred);
+                }
+                if (qr.isValid() && error.isEmpty())
+                {
+                    auto r = juce::Rectangle<int> (500, 144, getWidth() - 520, getHeight() - 220).reduced (10);
+                    const int side = juce::jmin (r.getWidth(), r.getHeight());
+                    g.drawImage (qr, r.withSizeKeepingCentre (side, side).toFloat(), juce::RectanglePlacement::centred, false);
+                }
+                g.setColour (col::dim);
+                g.setFont (uiFont (12.0f));
+                g.drawFittedText (BAL_TR ("Sécurité : la télécommande n'est accessible que sur le réseau local. Sur un réseau partagé (public, festival), ")
+                                  + BAL_TR ("mettez un code PIN. Rouvrir le son d'un rack depuis la télécommande demande une confirmation."),
+                                  20, getHeight() - 60, getWidth() - 40, 44, juce::Justification::topLeft, 3);
+            }
+
+            void resized() override
+            {
+                enable.setBounds (20, 18, 460, 28);
+                port.setBounds (150, 64, 110, 26);
+                pin.setBounds (150, 104, 110, 26);
+                openBtn.setBounds (500, 18, getWidth() - 520, 30);
+            }
+
+        private:
+            void timerCallback() override { if (session.remote->isRunning()) refreshInfo(); }
+            Session& session;
+            juce::ToggleButton enable;
+            juce::TextEditor port, pin;
+            juce::TextButton openBtn;
+            juce::String url, error, lastPin;
+            juce::StringArray allUrls;
+            juce::Image qr;
+        };
+
         class DisplayPage : public juce::Component
         {
         public:
@@ -677,6 +819,7 @@ namespace bal::ui
         tabs->addTab ("Sandbox", col::bg, new SandboxPage(), true);
         tabs->addTab (BAL_TR ("Affichage"), col::bg, new DisplayPage(), true);
         tabs->addTab (BAL_TR ("Raccourcis"), col::bg, new ShortcutsPage (s), true);
+        tabs->addTab (BAL_TR ("Télécommande"), col::bg, new RemotePage (s), true);
         tabs->setCurrentTabIndex (tab);
         holder->setSize (900, 662);
         setContentOwned (holder, true);

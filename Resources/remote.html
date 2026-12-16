@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0d1117">
+<title>BAL · Télécommande</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b24; --row:#1c2230; --line:#2a3242; --text:#e8ecf3; --dim:#8b95a7;
+          --accent:#f2b53a; --green:#22b866; --red:#e5484d; --cyan:#33d6ff; --violet:#9b6bff; --yellow:#f2b53a; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text);
+              font:15px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Barlow",sans-serif; }
+  body { display:flex; flex-direction:column; padding-bottom:env(safe-area-inset-bottom); user-select:none; -webkit-user-select:none; }
+  header { display:flex; align-items:center; gap:10px; padding:calc(8px + env(safe-area-inset-top)) 12px 8px; background:var(--panel); border-bottom:1px solid var(--line); }
+  .logo { font-weight:800; letter-spacing:.5px; padding:3px 7px; border-radius:6px; background:#0b0f16;
+          border:1px solid var(--cyan); box-shadow:0 0 10px rgba(51,214,255,.35); }
+  .sess { flex:1; min-width:0; }
+  .sess b { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .sess small { color:var(--dim); font-family:ui-monospace,Menlo,monospace; }
+  .dot { width:11px; height:11px; border-radius:50%; background:var(--red); flex:none; }
+  .dot.ok { background:var(--green); box-shadow:0 0 8px var(--green); }
+  .live { font-size:12px; font-weight:700; color:#fff; background:var(--red); padding:3px 7px; border-radius:5px; display:none; }
+  .alert { display:none; background:#b4372f; color:#fff; padding:6px 12px; font-size:13px; }
+  nav { display:flex; background:var(--panel); border-bottom:1px solid var(--line); }
+  nav button { flex:1; background:none; border:0; color:var(--dim); font:600 14px inherit; font-family:inherit; padding:11px 4px; border-bottom:3px solid transparent; }
+  nav button.on { color:var(--text); border-bottom-color:var(--accent); }
+  main { flex:1; overflow:auto; padding:12px; }
+  section { display:none; } section.on { display:block; }
+  .big { display:flex; gap:10px; margin-bottom:12px; }
+  .btn { border:0; border-radius:12px; color:#fff; font:800 22px inherit; font-family:inherit; padding:22px 10px; flex:1; letter-spacing:.5px; }
+  .btn:active { filter:brightness(1.25); transform:scale(.98); }
+  .go { background:linear-gradient(#2bcc74,#1c9a55); font-size:34px; flex:1.6; }
+  .stop { background:linear-gradient(#ef5a5f,#c13338); }
+  .sec { background:#2a3242; font-size:18px; padding:16px 10px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:12px; }
+  .cap { color:var(--dim); font-size:11px; font-weight:700; letter-spacing:.8px; text-transform:uppercase; margin-bottom:4px; }
+  .sb { font-size:24px; font-weight:700; color:var(--accent); }
+  .note { display:none; margin-top:10px; padding:10px 12px; border-left:5px solid var(--yellow); background:rgba(242,181,58,.14); border-radius:6px;
+          font-size:22px; font-weight:700; white-space:pre-wrap; }
+  .list { border-radius:12px; overflow:hidden; border:1px solid var(--line); }
+  .item { display:flex; align-items:center; gap:10px; padding:13px 12px; background:var(--row); border-bottom:1px solid var(--line); position:relative; }
+  .item:last-child { border-bottom:0; }
+  .item .n { color:var(--dim); width:24px; text-align:right; font-weight:700; }
+  .item .t { flex:1; min-width:0; }
+  .item .t b { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:16px; }
+  .item .t i { display:block; color:var(--yellow); font-style:normal; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .item .d { color:var(--dim); font-family:ui-monospace,Menlo,monospace; font-size:13px; }
+  .item.sby { outline:2px solid var(--accent); outline-offset:-2px; }
+  .item.cur { background:rgba(242,181,58,.16); }
+  .item .bar { position:absolute; left:0; top:0; bottom:0; background:rgba(34,184,102,.22); pointer-events:none; }
+  .item .tag { width:5px; align-self:stretch; border-radius:3px; }
+  .play { background:#2a3242; color:#fff; border:0; border-radius:8px; padding:9px 12px; font:700 13px inherit; font-family:inherit; }
+  .pads { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; }
+  .pad { aspect-ratio:1; border-radius:12px; background:var(--row); border:1px solid var(--line); display:flex; flex-direction:column;
+         justify-content:space-between; padding:8px; position:relative; overflow:hidden; color:var(--text); font:inherit; text-align:left; }
+  .pad .pn { color:var(--dim); font-size:12px; font-weight:700; }
+  .pad .pt { font-weight:700; font-size:14px; line-height:1.15; overflow:hidden; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; }
+  .pad .pc { position:absolute; left:0; right:0; top:0; height:5px; }
+  .pad .pp { position:absolute; left:0; bottom:0; height:5px; background:var(--green); }
+  .pad.empty { opacity:.35; }
+  .pad.playing { border-color:var(--green); box-shadow:0 0 14px rgba(34,184,102,.55) inset; }
+  .pad:active { transform:scale(.96); }
+  .pad { touch-action:manipulation; }
+  .rack { display:flex; align-items:center; gap:12px; padding:12px; background:var(--row); border-bottom:1px solid var(--line); }
+  .rack b { flex:1; font-size:17px; }
+  .meter { width:70px; height:8px; background:#0b0f16; border-radius:4px; overflow:hidden; }
+  .meter div { height:100%; background:var(--green); width:0; }
+  .mute { min-width:104px; border:2px solid var(--line); background:#202838; color:var(--dim); border-radius:10px; padding:12px 8px; font:800 16px inherit; font-family:inherit; }
+  .mute.on { background:var(--red); border-color:#ff8a8e; color:#fff; box-shadow:0 0 12px rgba(229,72,77,.6); }
+  .pinbox { position:fixed; inset:0; background:rgba(5,8,12,.92); display:none; align-items:center; justify-content:center; z-index:9; }
+  .pinbox .card { width:min(320px,90vw); text-align:center; }
+  .pinbox input { width:100%; font-size:30px; text-align:center; letter-spacing:10px; padding:10px; border-radius:10px; border:1px solid var(--line);
+                  background:#0b0f16; color:var(--text); margin:10px 0; }
+  .empty-msg { color:var(--dim); text-align:center; padding:30px 10px; }
+  footer { text-align:center; color:var(--dim); font-size:11px; padding:6px; }
+  .confirm { position:fixed; left:12px; right:12px; bottom:calc(12px + env(safe-area-inset-bottom)); display:none; z-index:5; }
+</style>
+</head>
+<body>
+<header>
+  <span class="logo">BAL</span>
+  <div class="sess"><b id="sess">…</b><small id="tc">--:--:--:--</small></div>
+  <span class="live" id="live">LIVE</span>
+  <span class="dot" id="dot"></span>
+</header>
+<div class="alert" id="alert"></div>
+<nav>
+  <button data-tab="player" class="on" id="t-player">Lecteur</button>
+  <button data-tab="pads" id="t-pads">Pads</button>
+  <button data-tab="snaps" id="t-snaps">Snapshots</button>
+  <button data-tab="racks" id="t-racks">Racks</button>
+</nav>
+<main>
+  <section id="player" class="on">
+    <div class="big">
+      <button class="btn go" data-cmd="go">GO</button>
+      <button class="btn stop" data-cmd="stopall" id="stopall">STOP TOUT</button>
+    </div>
+    <div class="card">
+      <div class="cap" id="cap-next">Prochain cue (standby)</div>
+      <div class="sb" id="sb">—</div>
+      <div class="note" id="sbnote"></div>
+    </div>
+    <div class="cap" id="cap-list">Cue list · toucher = mettre en standby</div>
+    <div class="list" id="cues"></div>
+  </section>
+  <section id="pads"><div class="pads" id="padgrid"></div></section>
+  <section id="snaps">
+    <div class="big">
+      <button class="btn sec" data-cmd="snapprev" id="prev">◀ PRÉCÉDENT</button>
+      <button class="btn go" style="font-size:20px" data-cmd="snapnext" id="next">SUIVANT ▶</button>
+    </div>
+    <div class="card" id="snapcard" style="display:none"><div class="cap" id="cap-cursnap">En cours</div><div class="sb" id="cursnap"></div><div class="note" id="snapnote"></div></div>
+    <div class="cap" id="cap-snaps">Toucher un snapshot puis « Rappeler »</div>
+    <div class="list" id="snaplist"></div>
+  </section>
+  <section id="racks"><div class="list" id="racklist"></div></section>
+</main>
+<div class="confirm" id="confirm"><button class="btn go" style="width:100%;font-size:20px" id="confirmbtn"></button></div>
+<footer>BAL — La Boîte A Live · made by French AV 🇫🇷</footer>
+<div class="pinbox" id="pinbox"><div class="card">
+  <div class="cap" id="pin-cap">Code de la télécommande</div>
+  <input id="pin" inputmode="numeric" maxlength="8" autocomplete="off">
+  <button class="btn go" style="width:100%;font-size:20px" id="pinok">OK</button>
+</div></div>
+<script>
+(function () {
+  const $ = id => document.getElementById(id);
+  let pin = localStorage.getItem("balpin") || "";
+  let state = null, lang = "fr", snapSel = -1, failures = 0, busy = false;
+  const T = {
+    fr: { player:"Lecteur", pads:"Pads", snaps:"Snapshots", racks:"Racks", next:"Prochain cue (standby)", end:"Fin de la liste",
+          list:"Cue list · toucher = mettre en standby", stop:"STOP TOUT", prev:"◀ PRÉCÉDENT", nxt:"SUIVANT ▶", cur:"En cours",
+          snapsHelp:"Toucher un snapshot puis « Rappeler »", recall:"Rappeler", noCues:"Aucun cue", noSnaps:"Aucun snapshot",
+          noRacks:"Aucun rack", unmute:"Rouvrir le son de « %s » ?", pinCap:"Code de la télécommande", play:"▶", empty:"vide" },
+    en: { player:"Player", pads:"Pads", snaps:"Snapshots", racks:"Racks", next:"Next cue (standby)", end:"End of list",
+          list:"Cue list · tap = set standby", stop:"STOP ALL", prev:"◀ PREVIOUS", nxt:"NEXT ▶", cur:"Current",
+          snapsHelp:"Tap a snapshot then « Recall »", recall:"Recall", noCues:"No cue", noSnaps:"No snapshot",
+          noRacks:"No rack", unmute:"Unmute « %s »?", pinCap:"Remote code", play:"▶", empty:"empty" } };
+  const tr = k => (T[lang] || T.fr)[k];
+  const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" })[c]);
+  const fmt = s => { s = Math.max(0, s || 0); const m = Math.floor(s / 60); return m + ":" + (s - m * 60).toFixed(1).padStart(4, "0"); };
+
+  function api(path, params) {
+    const q = new URLSearchParams(params || {}); if (pin) q.set("pin", pin);
+    return fetch(path + "?" + q.toString(), { cache:"no-store" }).then(r => {
+      if (r.status === 401) { showPin(); throw new Error("pin"); }
+      return r.json();
+    });
+  }
+  function cmd(params) { if (navigator.vibrate) navigator.vibrate(15); return api("/api/cmd", params).then(poll).catch(() => {}); }
+  function showPin() { $("pinbox").style.display = "flex"; $("pin").focus(); }
+  $("pinok").onclick = () => { pin = $("pin").value.trim(); localStorage.setItem("balpin", pin); $("pinbox").style.display = "none"; poll(); };
+
+  document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+    document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
+    document.querySelectorAll("section").forEach(s => s.classList.toggle("on", s.id === b.dataset.tab));
+    snapSel = -1; $("confirm").style.display = "none";
+    localStorage.setItem("baltab", b.dataset.tab);
+  });
+  const savedTab = location.pathname === "/pads" ? "pads" : localStorage.getItem("baltab");
+  if (savedTab && $("t-" + savedTab)) $("t-" + savedTab).click();
+  document.querySelectorAll("[data-cmd]").forEach(b => b.onclick = () => cmd({ action:b.dataset.cmd }));
+
+  function renderTexts() {
+    $("t-player").textContent = tr("player"); $("t-pads").textContent = tr("pads"); $("t-snaps").textContent = tr("snaps"); $("t-racks").textContent = tr("racks");
+    $("cap-next").textContent = tr("next"); $("cap-list").textContent = tr("list"); $("stopall").textContent = tr("stop");
+    $("prev").textContent = tr("prev"); $("next").textContent = tr("nxt"); $("cap-cursnap").textContent = tr("cur");
+    $("cap-snaps").textContent = tr("snapsHelp"); $("pin-cap").textContent = tr("pinCap");
+    document.documentElement.lang = lang;
+  }
+
+  function render(s) {
+    if (s.lang !== lang) { lang = s.lang; renderTexts(); }
+    $("sess").textContent = s.session; $("tc").textContent = s.timecode;
+    $("live").style.display = s.live ? "inline-block" : "none";
+    $("alert").style.display = s.alerts.length ? "block" : "none"; $("alert").textContent = s.alerts.join("  ·  ");
+    $("alert").style.background = s.alertLevel === "info" ? "#2f6fcf" : "#b4372f";
+
+    // lecteur
+    const sb = s.cues[s.standby];
+    $("sb").textContent = sb ? sb.n + ".  " + sb.name : tr("end");
+    $("sbnote").style.display = sb && sb.note ? "block" : "none"; $("sbnote").textContent = sb ? sb.note : "";
+    $("cues").innerHTML = s.cues.length ? s.cues.map((c, i) =>
+      `<div class="item${i === s.standby ? " sby" : ""}" data-i="${i}">
+         ${c.playing ? `<div class="bar" style="width:${(100 * c.pos / Math.max(.001, c.dur)).toFixed(1)}%"></div>` : ""}
+         <span class="tag" style="background:${c.colour}"></span><span class="n">${c.n}</span>
+         <span class="t"><b>${esc(c.name)}</b>${c.note ? `<i>✎ ${esc(c.note)}</i>` : ""}</span>
+         <span class="d">${c.playing ? "-" + fmt(c.dur - c.pos) : fmt(c.dur)}</span>
+         <button class="play" data-play="${i}">${c.playing ? "■" : "▶"}</button></div>`).join("")
+      : `<div class="empty-msg">${tr("noCues")}</div>`;
+
+    // pads
+    $("padgrid").innerHTML = s.pads.map((p, i) => p
+      ? `<button class="pad${p.playing ? " playing" : ""}" data-pad="${i}"><span class="pc" style="background:${p.colour}"></span>
+           <span class="pn">${i + 1}</span><span class="pt">${esc(p.name)}</span>
+           ${p.playing ? `<span class="pp" style="width:${(100 * p.pos / Math.max(.001, p.dur)).toFixed(1)}%"></span>` : ""}</button>`
+      : `<button class="pad empty" disabled><span class="pn">${i + 1}</span><span class="pt">${tr("empty")}</span></button>`).join("");
+
+    // snapshots
+    const cs = s.snapshots[s.currentSnapshot];
+    $("snapcard").style.display = cs ? "block" : "none";
+    if (cs) { $("cursnap").textContent = cs.n + ".  " + cs.name; $("snapnote").style.display = cs.note ? "block" : "none"; $("snapnote").textContent = cs.note; }
+    $("snaplist").innerHTML = s.snapshots.length ? s.snapshots.map((x, i) =>
+      `<div class="item${i === s.currentSnapshot ? " cur" : ""}${i === snapSel ? " sby" : ""}" data-snap="${i}"><span class="n">${x.n}</span>
+         <span class="t"><b>${esc(x.name)}</b>${x.note ? `<i>✎ ${esc(x.note)}</i>` : ""}</span></div>`).join("")
+      : `<div class="empty-msg">${tr("noSnaps")}</div>`;
+
+    // racks
+    $("racklist").innerHTML = s.racks.length ? s.racks.map(r =>
+      `<div class="rack"><b>${esc(r.name)}</b><div class="meter"><div style="width:${(r.level * 100).toFixed(0)}%"></div></div>
+         <button class="mute${r.mute ? " on" : ""}" data-rack="${r.id}" data-on="${r.mute ? 0 : 1}" data-name="${esc(r.name)}">MUTE</button></div>`).join("")
+      : `<div class="empty-msg">${tr("noRacks")}</div>`;
+  }
+
+  document.addEventListener("click", e => {
+    const play = e.target.closest("[data-play]");
+    if (play) { const i = +play.dataset.play; const c = state && state.cues[i]; cmd({ action: c && c.playing ? "stopcue" : "playcue", i }); return; }
+    const item = e.target.closest("#cues .item"); if (item) { cmd({ action:"standby", i:item.dataset.i }); return; }
+    const sn = e.target.closest("[data-snap]");
+    if (sn) {
+      snapSel = +sn.dataset.snap;
+      $("confirmbtn").textContent = tr("recall") + " : " + state.snapshots[snapSel].n + ". " + state.snapshots[snapSel].name;
+      $("confirm").style.display = "block"; render(state); return;
+    }
+    const m = e.target.closest("[data-rack]");
+    if (m) {
+      if (m.dataset.on === "0" && !confirm(tr("unmute").replace("%s", m.dataset.name))) return;   // rouvrir le son : confirmation (larsen)
+      cmd({ action:"mute", rack:m.dataset.rack, on:m.dataset.on }); return;
+    }
+  });
+  // pads : déclenchement à l'appui (réactif, comme un vrai pad)
+  document.addEventListener("pointerdown", e => {
+    const pad = e.target.closest("[data-pad]");
+    if (pad) { e.preventDefault(); cmd({ action:"pad", i:pad.dataset.pad }); }
+  });
+  // pas de rafraîchissement pendant qu'un doigt est posé (sinon le toucher peut se perdre)
+  let touching = false, touchTimer = 0;
+  const release = () => { clearTimeout (touchTimer); touchTimer = setTimeout(() => touching = false, 350); };
+  document.addEventListener("pointerdown", () => { touching = true; clearTimeout (touchTimer); }, true);
+  document.addEventListener("pointerup", release, true);
+  document.addEventListener("pointercancel", release, true);
+
+  $("confirmbtn").onclick = () => { if (snapSel >= 0) cmd({ action:"snap", i:snapSel }); snapSel = -1; $("confirm").style.display = "none"; };
+
+  function poll() {
+    if (busy) return Promise.resolve(); busy = true;
+    return api("/api/state").then(s => { state = s; failures = 0; $("dot").className = "dot ok"; if (! touching) render(s); })
+      .catch(e => { if (e.message !== "pin" && ++failures > 2) $("dot").className = "dot"; })
+      .finally(() => { busy = false; });
+  }
+  setInterval(poll, 400); poll();
+})();
+</script>
+</body>
+</html>

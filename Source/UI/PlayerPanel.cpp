@@ -232,8 +232,19 @@ namespace bal::ui
             g.drawText (juce::String (row + 1), 30, 0, 30, h, juce::Justification::centredLeft);
             g.setColour (c.media ? col::text : (c.loadError.isNotEmpty() ? col::red : col::dim));
             g.setFont (uiFont (17.0f, playing || standby));
-            g.drawText (c.name + (c.media == nullptr ? (c.loadError.isNotEmpty() ? BAL_TR ("  (introuvable)") : BAL_TR ("  (chargement…)")) : juce::String()),
-                        60, 0, w - 400, h, juce::Justification::centredLeft);
+            const auto shownName = c.name + (c.media == nullptr ? (c.loadError.isNotEmpty() ? BAL_TR ("  (introuvable)") : BAL_TR ("  (chargement…)")) : juce::String());
+            g.drawText (shownName, 60, 0, w - 400, h, juce::Justification::centredLeft);
+            if (c.notes.isNotEmpty())   // note du cue, à la suite du nom
+            {
+                const int nameW = juce::roundToInt (juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), shownName)) + 18;
+                if (nameW < w - 420)
+                {
+                    g.setColour (col::yellow.withAlpha (0.85f));
+                    g.setFont (uiFont (14.0f));
+                    g.drawText (juce::String (juce::CharPointer_UTF8 ("\xe2\x9c\x8e ")) + c.notes.replaceCharacters ("\r\n", "  "),
+                                60 + nameW, 0, w - 400 - nameW, h, juce::Justification::centredLeft, true);
+                }
+            }
 
             // badges
             float bx = (float) w - 340.0f;
@@ -401,7 +412,11 @@ namespace bal::ui
             styleCaption (lName, BAL_TR ("NOM")); styleCaption (lEngine, BAL_TR ("MOTEUR AUDIO")); styleCaption (lOut, BAL_TR ("SORTIE"));
             styleCaption (lGain, "VOLUME"); styleCaption (lFadeIn, BAL_TR ("FONDU D'ENTRÉE")); styleCaption (lFadeOut, BAL_TR ("FONDU DE SORTIE"));
             styleCaption (lFollow, BAL_TR ("ENCHAÎNEMENT")); styleCaption (lSnap, BAL_TR ("SNAPSHOT AU GO")); styleCaption (lWave, BAL_TR ("FORME D'ONDE · POINTS D'ENTRÉE / SORTIE"));
-            for (auto* l : { &lName, &lEngine, &lOut, &lGain, &lFadeIn, &lFadeOut, &lFollow, &lSnap, &lWave }) addAndMakeVisible (l);
+            styleCaption (lNote, BAL_TR ("NOTE (affichée en gros au standby / GO)"));
+            for (auto* l : { &lName, &lEngine, &lOut, &lGain, &lFadeIn, &lFadeOut, &lFollow, &lSnap, &lWave, &lNote }) addAndMakeVisible (l);
+            note.setTextToShowWhenEmpty (BAL_TR ("ex. Attendre le top régie"), col::dim);
+            note.onTextChange = [this] { if (cue) { cue->notes = note.getText(); changed(); } };
+            addAndMakeVisible (note);
             title.setFont (titleFont (18.0f));
             addAndMakeVisible (title);
             times.setFont (uiFont (13.0f));
@@ -490,6 +505,7 @@ namespace bal::ui
             {
                 title.setText (BAL_TR ("INSPECTEUR"), juce::dontSendNotification);
                 name.setText ({}, false);
+                note.setText ({}, false);
                 fileLabel.setText (BAL_TR ("Sélectionnez un cue ou un pad (clic droit sur un pad > Réglages)"), juce::dontSendNotification);
                 times.setText ({}, juce::dontSendNotification);
                 repaint();
@@ -499,6 +515,7 @@ namespace bal::ui
                            + (c->hotkey.isNotEmpty() ? BAL_TR ("  [") + Shortcuts::describe (juce::KeyPress::createFromDescription (c->hotkey)) + "]" : juce::String()),
                            juce::dontSendNotification);
             name.setText (c->name, false);
+            note.setText (c->notes, false);
             fileLabel.setText (c->file.getFullPathName() + (c->media ? BAL_TR ("   ·   ") + juce::String (c->media->numChannels) + BAL_TR (" can. · ")
                                + juce::String (c->media->sampleRate / 1000.0, 1) + " kHz" : juce::String()), juce::dontSendNotification);
             engine.clear (juce::dontSendNotification);
@@ -554,7 +571,7 @@ namespace bal::ui
             if (! cue) return;
             outputs.clear (juce::dontSendNotification);
             auto* e = owner.session.findEngine (cue->engineId);
-            const auto names = e ? e->getOutputChannelNames() : juce::StringArray();
+            const auto names = e ? owner.session.getPlannedChannelNames (*e, true) : juce::StringArray();
             const int n = juce::jmax (2, names.size());
             for (int k = 0; k + 1 < n; k += 2) outputs.addItem ("Out " + juce::String (k + 1) + "-" + juce::String (k + 2) + BAL_TR ("  (stéréo)"), 1000 + k / 2);
             for (int k = 0; k < n; ++k) outputs.addItem ("Out " + juce::String (k + 1) + "  " + names[k], 2000 + k);
@@ -599,6 +616,8 @@ namespace bal::ui
             colourBtn.setBounds (row1.removeFromLeft (80).withTrimmedTop (15).withHeight (26));
             row1.removeFromLeft (10);
             loop.setBounds (row1.removeFromLeft (100).withTrimmedTop (15).withHeight (26));
+            row1.removeFromLeft (10);
+            fileLabel.setBounds (row1.withTrimmedTop (15).withHeight (26));
 
             auto row2 = r.removeFromTop (44);
             field (row2, 150, lEngine, engine);
@@ -612,7 +631,8 @@ namespace bal::ui
 
             auto row4 = r.removeFromTop (44);
             field (row4, 240, lSnap, snapshot);
-            fileLabel.setBounds (row4.withTrimmedTop (15).withHeight (26));
+            lNote.setBounds (row4.removeFromTop (15));
+            note.setBounds (row4.withHeight (26));
         }
 
     private:
@@ -684,9 +704,9 @@ namespace bal::ui
 
         PlayerPanel& owner;
         std::shared_ptr<AudioCue> cue;
-        juce::Label title, times, lName, lEngine, lOut, lGain, lFadeIn, lFadeOut, lFollow, lSnap, lWave, fileLabel;
+        juce::Label title, times, lName, lEngine, lOut, lGain, lFadeIn, lFadeOut, lFollow, lSnap, lWave, lNote, fileLabel;
         Waveform wave;
-        juce::TextEditor name;
+        juce::TextEditor name, note;
         juce::TextButton fileBtn { BAL_TR ("Fichier…") }, colourBtn { BAL_TR ("Couleur") }, playBtn { BAL_TR ("Écouter") }, stopBtn { "Stop" },
                          resetBtn { BAL_TR ("Tout le fichier") }, loop { BAL_TR ("Boucle") };
         IconButton assignBtn { Icon::assign, BAL_TR ("Assigner"), BAL_TR ("Déclencher ce cue / pad avec une touche du clavier, un contrôleur MIDI ou une commande OSC") },
@@ -846,7 +866,8 @@ namespace bal::ui
         upBtn.onClick = [this] { const int i = list->getSelected(); if (i > 0) { session.player->moveCue (i, i - 1); list->selectRow (i - 1); } };
         downBtn.onClick = [this] { const int i = list->getSelected(); if (i >= 0) { session.player->moveCue (i, i + 1); list->selectRow (juce::jmin (i + 1, (int) session.player->cues.size() - 1)); } };
         detachBtn.onClick = [this] { if (onToggleDetach) onToggleDetach(); };
-        for (auto* b : std::initializer_list<juce::Component*> { &goBtn, &stopAllBtn, &addBtn, &removeBtn, &upBtn, &downBtn, &detachBtn }) addAndMakeVisible (b);
+        csvBtn.onClick = [this] { showCsvMenu(); };
+        for (auto* b : std::initializer_list<juce::Component*> { &goBtn, &stopAllBtn, &addBtn, &removeBtn, &upBtn, &downBtn, &detachBtn, &csvBtn }) addAndMakeVisible (b);
 
         styleCaption (standbyCaption, BAL_TR ("PROCHAIN CUE (STANDBY)"));
         standbyLabel.setFont (titleFont (24.0f));
@@ -889,6 +910,74 @@ namespace bal::ui
     {
         inspector->setCue (c);
         for (auto* p : pads) { p->selected = c != nullptr && p->cue() == c; p->repaint(); }
+    }
+
+    void PlayerPanel::showCsvMenu()
+    {
+        juce::PopupMenu m;
+        m.addItem (1, BAL_TR ("Exporter la cue list (CSV)…"), ! session.player->cues.empty());
+        m.addSeparator();
+        m.addItem (2, BAL_TR ("Importer : remplacer la cue list…"));
+        m.addItem (3, BAL_TR ("Importer : ajouter à la fin…"));
+        m.addSeparator();
+        m.addItem (4, BAL_TR ("Créer un modèle vide à remplir…"));
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&csvBtn), [this] (int r)
+        {
+            if (r == 0) return;
+            if (r >= 2 && r <= 3 && blockedByLiveLock (&csvBtn)) return;
+            const auto base = session.currentFile.existsAsFile() ? session.currentFile.getParentDirectory()
+                                                                  : juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+            if (r == 1 || r == 4)
+            {
+                const auto name = r == 4 ? BAL_TR ("Modèle cue list BAL.csv")
+                                         : (session.currentFile.existsAsFile() ? session.currentFile.getFileNameWithoutExtension() : juce::String ("BAL")) + " - cue list.csv";
+                chooser = std::make_unique<juce::FileChooser> (BAL_TR ("Exporter la cue list"), base.getChildFile (name), "*.csv");
+                chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
+                                      [this, r] (const juce::FileChooser& fc)
+                {
+                    auto f = fc.getResult();
+                    if (f == juce::File()) return;
+                    if (! f.hasFileExtension ("csv")) f = f.withFileExtension ("csv");
+                    juce::String err;
+                    bool ok;
+                    if (r == 4)
+                    {
+                        AudioPlayer tmp (session);   // modèle : en-têtes + une ligne d'exemple
+                        auto c = std::make_shared<AudioCue>();
+                        c->name = BAL_TR ("Musique d'entrée"); c->file = f.getParentDirectory().getChildFile ("sons/entree.wav");
+                        c->fadeOut = 2.0; c->notes = BAL_TR ("Au noir salle");
+                        if (! session.getEngines().empty()) c->engineId = session.getEngines().front()->getId();
+                        tmp.cues.push_back (c);
+                        ok = tmp.exportCsv (f, err);
+                    }
+                    else ok = session.player->exportCsv (f, err);
+                    if (! ok) juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "BAL", BAL_TR ("Écriture impossible : ") + err);
+                    else session.notify (BAL_TR ("Cue list exportée : ") + f.getFullPathName());
+                });
+                return;
+            }
+            chooser = std::make_unique<juce::FileChooser> (BAL_TR ("Importer une cue list"), base, "*.csv;*.txt;*.tsv");
+            chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this, replace = r == 2] (const juce::FileChooser& fc)
+            {
+                const auto f = fc.getResult();
+                if (! f.existsAsFile()) return;
+                juce::StringArray warnings;
+                const int n = session.player->importCsv (f, replace, warnings);
+                if (n < 0)
+                {
+                    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "BAL", BAL_TR ("Fichier CSV illisible ou sans colonne Nom / Fichier."));
+                    return;
+                }
+                list->update();
+                select (nullptr);
+                auto msg = juce::String (n) + BAL_TR (" cue(s) importé(s) depuis ") + f.getFileName();
+                session.notify (msg);
+                if (! warnings.isEmpty())
+                    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, BAL_TR ("Import de la cue list"),
+                        msg + "\n\n" + warnings.joinIntoString ("\n").substring (0, 1500));
+            });
+        });
     }
 
     void PlayerPanel::addFiles()
@@ -936,6 +1025,10 @@ namespace bal::ui
         const bool playing = pl.getNumPlaying() > 0;
         if (playing || lastPlaying) { list->update(); repaintPads(); inspector->refreshPlayhead(); }
         lastPlaying = playing;
+        {
+            const auto n = juce::isPositiveAndBelow (pl.standby, (int) pl.cues.size()) ? pl.cues[(size_t) pl.standby]->notes.trim() : juce::String();
+            if (n != standbyNote) { standbyNote = n; resized(); repaint(); }
+        }
         standbyLabel.setText (juce::isPositiveAndBelow (pl.standby, (int) pl.cues.size())
                                   ? juce::String (pl.standby + 1) + ".  " + pl.cues[(size_t) pl.standby]->name
                                   : juce::String (BAL_TR ("Fin de la liste")), juce::dontSendNotification);
@@ -947,6 +1040,20 @@ namespace bal::ui
     {
         g.fillAll (col::bg);
         panelBg (g, goArea);
+        if (! noteArea.isEmpty())   // note du cue en standby, lisible de loin
+        {
+            g.setColour (col::yellow.withAlpha (0.16f));
+            g.fillRoundedRectangle (noteArea.toFloat(), 6.0f);
+            g.setColour (col::yellow);
+            g.fillRoundedRectangle (noteArea.removeFromLeft (6).toFloat(), 3.0f);
+            auto r = noteArea.reduced (14, 4);
+            g.setFont (titleFont (13.0f));
+            g.setColour (col::yellow.withAlpha (0.8f));
+            g.drawText (BAL_TR ("NOTE"), r.removeFromLeft (50), juce::Justification::centredLeft);
+            g.setColour (col::text);
+            g.setFont (titleFont (juce::jlimit (18.0f, 30.0f, r.getHeight() * 0.62f)));
+            g.drawFittedText (standbyNote, r, juce::Justification::centredLeft, 2, 0.8f);
+        }
     }
 
     void PlayerPanel::resized()
@@ -962,19 +1069,35 @@ namespace bal::ui
         bar.removeFromLeft (8);
         stopAllBtn.setBounds (bar.removeFromLeft (120));
         bar.removeFromLeft (16);
-        auto info = bar.removeFromLeft (juce::jmax (150, bar.getWidth() - 500));
-        standbyCaption.setBounds (info.removeFromTop (16));
-        standbyLabel.setBounds (info);
-        detachBtn.setBounds (bar.removeFromRight (bar.getWidth() > 720 ? 150 : 40).reduced (0, 10));
-        detachBtn.setButtonText (detachBtn.getWidth() > 60 ? (detached ? BAL_TR ("Rattacher") : BAL_TR ("Fenêtre séparée")) : juce::String());
+        // boutons à droite, compacts (icônes seules) si la place manque ; le standby prend le reste
+        const int full = 150 + 6 + 72 + 6 + 90 + 6 + 36 + 36 + 10 + 150;
+        const bool roomy = bar.getWidth() - full >= 220;
+        const bool medium = ! roomy && bar.getWidth() - (150 + 6 + 72 + 6 + 90 + 6 + 72 + 10 + 40) >= 200;
+        detachBtn.setBounds (bar.removeFromRight (roomy ? 150 : 40).reduced (0, 10));
+        detachBtn.setButtonText (roomy ? (detached ? BAL_TR ("Rattacher") : BAL_TR ("Fenêtre séparée")) : juce::String());
         bar.removeFromRight (10);
         downBtn.setBounds (bar.removeFromRight (36).reduced (0, 10));
         upBtn.setBounds (bar.removeFromRight (36).reduced (0, 10));
         bar.removeFromRight (6);
-        removeBtn.setBounds (bar.removeFromRight (90).reduced (0, 10));
+        removeBtn.setBounds (bar.removeFromRight (roomy || medium ? 90 : 40).reduced (0, 10));
+        removeBtn.setButtonText (roomy || medium ? BAL_TR ("Supprimer") : juce::String());
         bar.removeFromRight (6);
-        addBtn.setBounds (bar.removeFromRight (150).reduced (0, 10));
+        csvBtn.setBounds (bar.removeFromRight (roomy || medium ? 72 : 44).reduced (0, 10));
+        csvBtn.setButtonText (roomy || medium ? "CSV" : juce::String());
+        bar.removeFromRight (6);
+        addBtn.setBounds (bar.removeFromRight (roomy || medium ? 150 : 44).reduced (0, 10));
+        addBtn.setButtonText (roomy || medium ? BAL_TR ("Ajouter des sons") : juce::String());
+        bar.removeFromRight (10);
+        auto info = bar;
+        standbyCaption.setBounds (info.removeFromTop (16));
+        standbyLabel.setBounds (info);
 
+        noteArea = {};
+        if (standbyNote.isNotEmpty())
+        {
+            r.removeFromTop (6);
+            noteArea = r.removeFromTop (standbyNote.containsAnyOf ("\r\n") || standbyNote.length() > 70 ? 64 : 44);
+        }
         r.removeFromTop (8);
         inspector->setBounds (r.removeFromBottom (juce::jlimit (330, 430, r.getHeight() * 11 / 20)));
         r.removeFromBottom (8);

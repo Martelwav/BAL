@@ -725,6 +725,8 @@ namespace bal::ui
         m.addItem (13, BAL_TR ("Timecode…"));
         m.addItem (14, BAL_TR ("Sandbox…"));
         m.addSeparator();
+        m.addItem (22, BAL_TR ("Télécommande (téléphone / tablette)…") + (session.remote->isRunning() ? BAL_TR ("  · active") : juce::String()));
+        m.addSeparator();
         m.addItem (20, BAL_TR ("Lecteur audio : GO"));
         m.addItem (21, BAL_TR ("Lecteur audio : stop tout (fondu)"));
         m.addSeparator();
@@ -753,6 +755,7 @@ namespace bal::ui
                 case 14: SettingsWindow::show (session, 4); break;
                 case 20: session.player->go(); break;
                 case 21: session.player->stopAll (1.0); break;
+                case 22: SettingsWindow::show (session, 7); break;
                 case 30: PluginManager::getSettingsDirectory().startAsProcess(); break;
                 case 31: session.currentFile.revealToUser(); break;
                 case 40: showAbout(); break;

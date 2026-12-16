@@ -36,13 +36,19 @@ namespace bal::ui
         bool shouldShow() const { return ! alerts.empty() && ! dismissed; }
         bool hasDisconnected() const
         {
-            for (auto& x : alerts) if (x.state == AudioEngine::Health::disconnected) return true;
+            for (auto& x : alerts) if (x.state == AudioEngine::Health::disconnected && x.kind != Session::EngineAlert::Kind::preparation) return true;
             return false;
+        }
+        bool onlyKind (Session::EngineAlert::Kind k) const
+        {
+            for (auto& x : alerts) if (x.kind != k) return false;
+            return ! alerts.empty();
         }
         void paint (juce::Graphics& g) override
         {
             const bool disc = hasDisconnected();
-            auto base = disc ? col::red : juce::Colour (0xffe8892b);
+            const bool prep = onlyKind (Session::EngineAlert::Kind::preparation);
+            auto base = disc ? col::red : prep ? juce::Colour (0xff2f6fcf) : juce::Colour (0xffe8892b);
             auto r = getLocalBounds().toFloat();
             g.setColour (base.withAlpha (disc && blink ? 0.95f : 0.75f));
             g.fillRect (r);
@@ -57,7 +63,10 @@ namespace bal::ui
             g.fillEllipse (ic.getCentreX() - 1.8f, ic.getBottom() - 5.0f, 3.6f, 3.6f);
 
             auto t = getLocalBounds().withTrimmedLeft (48).withTrimmedRight (syncBtn.isVisible() ? 490 : 330);
-            juce::String title = disc ? BAL_TR ("MOTEUR AUDIO DÉCONNECTÉ") : BAL_TR ("MOTEUR AUDIO INSTABLE");
+            juce::String title = disc ? BAL_TR ("MOTEUR AUDIO DÉCONNECTÉ")
+                               : prep ? BAL_TR ("MODE PRÉPARATION (SANS CARTE SON)")
+                               : onlyKind (Session::EngineAlert::Kind::missingChannels) ? BAL_TR ("ENTRÉES / SORTIES MANQUANTES")
+                               : BAL_TR ("MOTEUR AUDIO INSTABLE");
             juce::StringArray lines;
             for (auto& x : alerts) lines.add (x.engineName + " : " + x.message);
             g.setColour (juce::Colours::white);

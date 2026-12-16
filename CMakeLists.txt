@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(BAL VERSION 1.6.1 LANGUAGES C CXX)
+project(BAL VERSION 1.7.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -51,6 +51,8 @@ set(BAL_CORE_SOURCES
     Source/Core/Automation.cpp
     Source/Core/Timecode.cpp
     Source/Core/AudioPlayer.cpp
+    Source/Core/RemoteServer.cpp
+    Source/ThirdParty/qrcodegen/qrcodegen.cpp
     Source/Core/Multitrack.cpp
     Source/Sandbox/IpcSemaphore.cpp
     Source/Sandbox/SandboxRunner.cpp
@@ -123,7 +125,8 @@ juce_add_binary_data(BALFonts HEADER_NAME BalFonts.h NAMESPACE BalFonts SOURCES
     Resources/fonts/BarlowCondensed_600.ttf
     Resources/fonts/BarlowCondensed_700.ttf
     Resources/logo_128.png
-    Resources/fav_logo.png)
+    Resources/fav_logo.png
+    Resources/remote.html)
 set_target_properties(BALFonts PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # ---------------------------------------------------------------- application
@@ -164,7 +167,7 @@ if(BAL_BUILD_TESTS)
     if(BAL_ASIO_ENABLED)
         target_include_directories(BALTests PRIVATE "${BAL_ASIO_INCLUDE}")
     endif()
-    target_link_libraries(BALTests PRIVATE ${BAL_JUCE_MODULES} juce::juce_gui_extra
+    target_link_libraries(BALTests PRIVATE ${BAL_JUCE_MODULES} juce::juce_gui_extra BALFonts
         PUBLIC juce::juce_recommended_config_flags)
     if(UNIX AND NOT APPLE)
         target_link_libraries(BALTests PRIVATE pthread rt)

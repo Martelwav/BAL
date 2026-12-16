@@ -64,6 +64,12 @@ namespace bal
         return racks.get();
     }
 
+    bool AudioEngine::isDeviceOpen() const
+    {
+        auto* d = deviceManager.getCurrentAudioDevice();
+        return d != nullptr && d->isOpen();
+    }
+
     int AudioEngine::getNumInputChannels() const  { return numInputs.load(); }
     int AudioEngine::getNumOutputChannels() const { return numOutputs.load(); }
 
@@ -254,6 +260,10 @@ namespace bal
         hasGoodSetup = true;
         goodType = deviceManager.getCurrentAudioDeviceType();
         goodSetup = deviceManager.getAudioDeviceSetup();
+        expectedDevice = dev->getName();
+        expectedIns = getInputChannelNames();
+        expectedOuts = getOutputChannelNames();
+        if (auto xml = deviceManager.createStateXml()) loadedDeviceState = xml->toString (juce::XmlElement::TextFormat().singleLine());
 
         // instabilité : décrochages récents ou CPU saturé
         const int x = dev->getXRunCount();

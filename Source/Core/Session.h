@@ -7,6 +7,7 @@
 #include "Automation.h"
 #include "AudioPlayer.h"
 #include "Multitrack.h"
+#include "RemoteServer.h"
 
 namespace bal
 {
@@ -35,6 +36,8 @@ namespace bal
         std::unique_ptr<AutomationPlayer> automation;
         std::unique_ptr<AudioPlayer> player;
         std::unique_ptr<MultitrackRecorder> multitrack;
+        /** Télécommande web (téléphone / tablette), arrêtée par défaut. */
+        std::unique_ptr<RemoteServer> remote;
         std::shared_ptr<int> aliveToken = std::make_shared<int> (0);
 
         //======================================================================
@@ -141,7 +144,18 @@ namespace bal
         juce::StringArray consumeNotifications();
 
         /** Alertes des moteurs audio (vide si tout va bien). */
-        struct EngineAlert { int engineId; juce::String engineName; AudioEngine::Health state; juce::String message; bool canSplit = false; };
+        struct EngineAlert
+        {
+            int engineId; juce::String engineName; AudioEngine::Health state; juce::String message; bool canSplit = false;
+            enum class Kind { health, preparation, missingChannels } kind = Kind::health;
+        };
+        /** Canaux physiques utilisés (racks, cues, pads) -> qui les utilise. */
+        std::map<int, juce::StringArray> getChannelUse (int engineId, bool outputs) const;
+        /** Noms des canaux à proposer dans les menus : ceux de la carte + ceux de la carte prévue / utilisés
+            par le routage, marqués « (prévue) » sans carte ou « (absente) » s'ils manquent. */
+        juce::StringArray getPlannedChannelNames (const AudioEngine& e, bool outputs) const;
+        /** Canaux utilisés par le routage mais absents de la carte ouverte (« Out 5 », « In 3 »…). */
+        juce::StringArray getMissingChannels (const AudioEngine& e, juce::StringArray* users = nullptr) const;
         std::vector<EngineAlert> getEngineAlerts() const;
         void notify (const juce::String& message);
 
@@ -165,7 +179,7 @@ namespace bal
         std::map<int, int> lastCrashCounts;
         int autosaveCounter = 0, healthCounter = 0, autosaveSoon = -1;
         bool lastDirtySeen = false;
-        juce::String lastUiStateSeen;
+        juce::String lastUiStateSeen, lastMissingSig;
         juce::int64 lastAutosaveHash = 0;
         ControlTarget lastTouchedTarget;
         std::map<const void*, juce::uint32> sandboxTouchCounters;

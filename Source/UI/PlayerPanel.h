@@ -45,15 +45,18 @@ namespace bal::ui
         void addFiles();
 
         TargetButton goBtn, stopAllBtn;
-        IconButton addBtn { Icon::plus, BAL_TR ("Ajouter des sons") }, removeBtn { Icon::none, BAL_TR ("Supprimer") },
+        IconButton addBtn { Icon::plus, BAL_TR ("Ajouter des sons") }, removeBtn { Icon::close, BAL_TR ("Supprimer") },
                    upBtn { Icon::up, {}, BAL_TR ("Monter le cue") }, downBtn { Icon::down, {}, BAL_TR ("Descendre le cue") },
-                   detachBtn { Icon::window, BAL_TR ("Fenêtre séparée") };
+                   detachBtn { Icon::window, BAL_TR ("Fenêtre séparée") },
+                   csvBtn { Icon::menu, "CSV", BAL_TR ("Cue list en tableur : exporter / importer (Excel, LibreOffice, Google Sheets)") };
+        void showCsvMenu();
         std::unique_ptr<CueList> list;
         std::unique_ptr<Inspector> inspector;
         juce::OwnedArray<Pad> pads;
         juce::Label standbyCaption, standbyLabel, listCaption, padsCaption, padsHelp;
         std::unique_ptr<juce::FileChooser> chooser;
-        juce::Rectangle<int> padArea, goArea;
+        juce::Rectangle<int> padArea, goArea, noteArea;
+        juce::String standbyNote;
         bool lastPlaying = false, detached = false;
     };
 

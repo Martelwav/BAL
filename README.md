@@ -2,7 +2,7 @@
 
 <img src="Resources/icon.png" width="128" alt="logo BAL">
 
-*made by French AV 🇫🇷 · logiciel libre (AGPLv3) · version 1.6.1*
+*made by French AV 🇫🇷 · logiciel libre (AGPLv3) · version 1.7.0*
 
 Hôte de plugins pour le spectacle vivant (Windows / macOS, Linux en bonus), dans l'esprit de Live Professor :
 chaînes de plugins VST3 / AU / LV2, plusieurs moteurs audio simultanés, sandbox anti-crash,
@@ -28,6 +28,10 @@ une banque de 10 plugins maison à faible latence, et un lecteur audio façon QL
 - **Presets .balrack** : rack entier ou suite de plugins avec tous les réglages.
 - **Automation** de n'importe quel paramètre de n'importe quel plugin, y compris depuis son interface.
 
+- **Télécommande web** : téléphone / tablette sur le Wi-Fi (GO, cues, pads, snapshots, mutes), QR code, PIN.
+- **Notes** par cue et par snapshot, affichées en gros.
+- **Cue list ↔ tableur** (CSV : Excel, LibreOffice, Google Sheets).
+- **Préparation sans carte son** : routage prévu conservé, alerte des canaux manquants à l'arrivée.
 - **Interface français / anglais** : bouton « EN · English » dans le pied de page ou Réglages > Affichage.
 
 ### Moteur audio
@@ -138,7 +142,7 @@ une banque de 10 plugins maison à faible latence, et un lecteur audio façon QL
 
 ## Installation
 
-Installeurs fournis : **Windows** `Installer BAL 1.6.1.exe` (sans droits administrateur, ASIO inclus).
+Installeurs fournis : **Windows** `Installer BAL 1.7.0.exe` (sans droits administrateur, ASIO inclus).
 Pour macOS, voir ci-dessous (pipeline GitHub ou compilation sur Mac). Guide rapide : `LISEZMOI.txt`.
 
 ### Installeurs Windows et macOS via GitHub (recommandé)
@@ -226,6 +230,9 @@ propriétaire gratuite de Steinberg). Distribué tel quel, le projet doit donc r
 pour une distribution propriétaire il faut une licence JUCE commerciale et la licence ASIO propriétaire.
 
 ## Crédits
+
+Générateur de QR code : [Nayuki QR Code generator](https://www.nayuki.io/page/qr-code-generator-library) (licence MIT).
+
 
 Conçu par **French AV** 🇫🇷 — développé avec **Claude** (Anthropic).
 Construit avec JUCE (AGPLv3). ASIO est une marque de Steinberg Media Technologies GmbH.

@@ -1,3 +1,4 @@
+#include <thread>
 /*  Suite de tests BAL : DSP de la banque, timecode LTC/MTC, routing des racks, snapshots,
     sauvegarde de session, OSC / MIDI learn, automation et cues, sandbox (crash et blocage).
     L'exécutable sert aussi de process sandbox pour ses propres tests. */
@@ -955,6 +956,157 @@ static void autosaveTests (bal::PluginManager& pm)
 }
 
 //==============================================================================
+static void v17Tests (bal::PluginManager& pm)
+{
+    std::cout << "\n== 1.7 : notes, CSV, préparation sans carte, télécommande ==\n";
+    const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("bal-v17-test");
+    dir.deleteRecursively(); dir.createDirectory();
+    const auto wav = writeTestWav ("bal_csv1.wav", 48000.0, 1.0, 440.0, 2);
+    const auto local = dir.getChildFile ("sons/entree.wav");
+    local.getParentDirectory().createDirectory();
+    wav.copyFileTo (local);
+
+    // --- notes : sauvegarde / rechargement
+    {
+        bal::Session s (pm);
+        s.newSession();
+        auto c = s.player->addCue (local);
+        c->notes = BAL_TR ("Attendre le top régie");
+        s.storeSnapshot ("Couplet");
+        s.snapshots[0].notes = BAL_TR ("Reverb longue");
+        const auto f = dir.getChildFile ("notes.bal");
+        s.saveToFile (f);
+        bal::Session t (pm);
+        juce::StringArray err;
+        t.loadFromFile (f, err);
+        check (t.player->cues.size() == 1 && t.player->cues[0]->notes == BAL_TR ("Attendre le top régie")
+               && t.snapshots.size() == 1 && t.snapshots[0].notes == BAL_TR ("Reverb longue"),
+               BAL_TR ("Notes des cues et des snapshots gardées dans la session"));
+    }
+
+    // --- CSV : export puis import identique, et import d'un tableur fait à la main
+    {
+        bal::Session s (pm);
+        s.newSession();
+        s.storeSnapshot ("Intro");
+        auto c = s.player->addCue (local);
+        c->name = BAL_TR ("Musique d'entrée; « fin »");
+        c->outputs = { 2, 3 };
+        c->gainDb.store (-4.5f);
+        c->fadeIn = 1.5; c->fadeOut = 3.0; c->loop = true;
+        c->follow = bal::AudioCue::Follow::autoContinue;
+        c->snapshotId = s.snapshots[0].id;
+        c->notes = "Ligne 1\nLigne \"2\"";
+        auto c2 = s.player->addCue (local);
+        c2->name = "Gong"; c2->outputs = { 4 };
+        const auto csv = dir.getChildFile ("liste.csv");
+        juce::String err;
+        check (s.player->exportCsv (csv, err) && csv.loadFileAsString().contains ("sons/entree.wav"),
+               BAL_TR ("Export CSV (chemins relatifs au dossier du CSV)"));
+
+        bal::Session t (pm);
+        t.newSession();
+        t.storeSnapshot ("Intro");
+        juce::StringArray warn;
+        const int n = t.player->importCsv (csv, true, warn);
+        const auto& cs = t.player->cues;
+        const bool same = n == 2 && cs.size() == 2 && cs[0]->name == c->name && cs[0]->file == local
+                          && cs[0]->outputs == juce::Array<int> { 2, 3 } && std::abs (cs[0]->gainDb.load() + 4.5f) < 0.01f
+                          && std::abs (cs[0]->fadeIn - 1.5) < 1e-6 && cs[0]->loop && cs[0]->follow == bal::AudioCue::Follow::autoContinue
+                          && cs[0]->snapshotId == t.snapshots[0].id && cs[0]->notes == c->notes && cs[1]->outputs == juce::Array<int> { 4 };
+        check (same && warn.isEmpty(), BAL_TR ("Import CSV : la cue list revient à l'identique (noms, sorties, fondus, notes…)"));
+
+        const auto hand = dir.getChildFile ("main.csv");
+        hand.replaceWithText (BAL_TR ("Name,File,Output,Volume,Note\nIntro,sons/entree.wav,1-2,-3,\"Top, régie\"\nAbsent,manque.wav,5,0,\n"));
+        warn.clear();
+        const int m = t.player->importCsv (hand, false, warn);
+        check (m == 2 && t.player->cues.size() == 4 && t.player->cues[2]->outputs == juce::Array<int> { 0, 1 }
+               && std::abs (t.player->cues[2]->gainDb.load() + 3.0f) < 0.01f && t.player->cues[2]->notes == BAL_TR ("Top, régie")
+               && warn.size() == 1,
+               BAL_TR ("Import d'un tableur fait à la main (virgules, en-têtes anglais, fichier manquant signalé)"));
+    }
+
+    // --- préparation sans carte son : routage conservé et canaux prévus
+    {
+        bal::Session s (pm);
+        s.newSession();
+        auto* e = s.getEngines().front();
+        e->expectedDevice = "Fireface UCX";
+        for (int i = 0; i < 18; ++i) e->expectedOuts.add ("Out " + juce::String (i + 1));
+        auto r = s.addRack (e->getId(), "Retours", 1);
+        r->setOutputMask (0, (juce::uint64) 1 << 11);   // Out 12
+        auto c = s.player->addCue (local);
+        c->outputs = { 19 };                               // Out 20 (au-delà de la carte prévue)
+        const auto names = s.getPlannedChannelNames (*e, true);
+        check (! e->isDeviceOpen() && names.size() == 20 && names[11].contains (BAL_TR ("(prévue)")),
+               BAL_TR ("Sans carte : sorties de la carte prévue + celles utilisées proposées dans les menus"));
+        const auto use = s.getChannelUse (e->getId(), true);
+        check (use.count (11) == 1 && use.at (11).contains ("Rack Retours") && use.count (19) == 1,
+               BAL_TR ("Routage : qui utilise quelle sortie (racks, cues)"));
+        const auto f = dir.getChildFile ("prep.bal");
+        s.saveToFile (f);
+        bal::Session t (pm);
+        juce::StringArray err;
+        t.loadFromFile (f, err);
+        auto* te = t.getEngines().front();
+        check (te->expectedDevice == "Fireface UCX" && te->expectedOuts.size() == 18
+               && t.getAllRacksOrdered().front()->getOutputMask (0) == ((juce::uint64) 1 << 11),
+               BAL_TR ("Carte prévue et routage gardés dans la session même sans carte"));
+        bool prep = false;
+        for (auto& a : t.getEngineAlerts()) prep |= a.kind == bal::Session::EngineAlert::Kind::preparation;
+        check (prep, BAL_TR ("Alerte « mode préparation » (bleue) au lieu de « déconnecté »"));
+    }
+
+    // --- télécommande : page, PIN, état, commandes (sans réseau), puis vrai serveur HTTP
+    {
+        bal::Session s (pm);
+        s.newSession();
+        auto c = s.player->addCue (local);
+        c->notes = "Top";
+        s.storeSnapshot ("A"); s.storeSnapshot ("B");
+        auto r = s.addRack (s.getEngines().front()->getId(), "FOH", 2);
+        r->mute.store (true);
+        auto& rs = *s.remote;
+        check (rs.start (18765, "2468").isEmpty() && rs.isRunning(), BAL_TR ("Télécommande : serveur démarré"));
+        auto page = rs.handle ("GET", "/", "t");
+        check (page.status == 200 && page.body.contains ("BAL") && page.body.contains ("data-cmd=\"go\""), BAL_TR ("Télécommande : page web servie"));
+        check (rs.handle ("GET", "/api/state", "t").status == 401, BAL_TR ("Télécommande : code PIN exigé"));
+        auto st = rs.handle ("GET", "/api/state?pin=2468", "t");
+        auto js = juce::JSON::parse (st.body);
+        check (st.status == 200 && js["cues"].size() == 1 && js["cues"][0]["note"] == "Top" && js["snapshots"].size() == 2
+               && js["pads"].size() == bal::AudioPlayer::numPads && (bool) js["racks"][0]["mute"],
+               BAL_TR ("Télécommande : état complet (cues, notes, pads, snapshots, racks)"));
+        rs.handle ("GET", "/api/cmd?pin=2468&action=mute&rack=" + juce::String (r->getId()) + "&on=0", "t");
+        rs.handle ("GET", "/api/cmd?pin=2468&action=snap&i=1", "t");
+        rs.handle ("GET", "/api/cmd?pin=2468&action=standby&i=0", "t");
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+        check (! r->mute.load() && s.currentSnapshot == 1, BAL_TR ("Télécommande : MUTE de rack et rappel de snapshot"));
+        check (rs.handle ("GET", "/api/cmd?pin=2468&action=snap&i=9", "t").status == 400, BAL_TR ("Télécommande : commande invalide refusée"));
+
+        // vraie requête HTTP sur le port (thread réseau -> thread message)
+        juce::String body;
+        std::thread client ([&]
+        {
+            juce::StreamingSocket sock;
+            if (sock.connect ("127.0.0.1", 18765, 2000))
+            {
+                const juce::String req = "GET /api/state?pin=2468 HTTP/1.1\r\nHost: x\r\n\r\n";
+                sock.write (req.toRawUTF8(), (int) req.getNumBytesAsUTF8());
+                char b[8192];
+                for (int k = 0; k < 50; ++k) { if (sock.waitUntilReady (true, 3000) <= 0) break; const int n = sock.read (b, sizeof (b), false); if (n <= 0) break; body += juce::String::fromUTF8 (b, n); }
+            }
+        });
+        const auto t0 = juce::Time::getMillisecondCounter();
+        while (body.isEmpty() && juce::Time::getMillisecondCounter() - t0 < 4000) juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+        client.join();
+        check (body.startsWith ("HTTP/1.1 200") && body.contains ("\"snapshots\""), BAL_TR ("Télécommande : réponse HTTP réelle sur le réseau"));
+        rs.stop();
+        check (! rs.isRunning(), BAL_TR ("Télécommande : arrêt propre"));
+    }
+    dir.deleteRecursively();
+}
+
+//==============================================================================
 static void makeDemoSession (const juce::File& f)
 {
     bal::PluginManager pm;
@@ -988,6 +1140,8 @@ static void makeDemoSession (const juce::File& f)
     s.storeSnapshot ("Couplet 1");
     s.storeSnapshot ("Refrain");
     s.storeSnapshot ("Final");
+    s.snapshots[1].notes = BAL_TR ("Voix lead : reverb longue");
+    s.snapshots[2].notes = BAL_TR ("Guitare solo au 2e refrain");
     s.currentSnapshot = 1;
     bal::ControlTarget t; t.type = bal::ControlTarget::Type::slotBypass; t.slotId = voice->getSlot (2)->getId();
     s.control->startLearn (t); s.control->handleMidi (juce::MidiMessage::controllerEvent (1, 64, 127));
@@ -1010,9 +1164,9 @@ static void makeDemoSession (const juce::File& f)
     const auto audio = f.getParentDirectory().getChildFile ("Audio");
     auto& pl = *s.player;
     auto top = pl.addCue (audio.getChildFile ("Top depart.wav"));      top->name = BAL_TR ("Top départ régie");
-    auto music = pl.addCue (audio.getChildFile ("Musique entree.wav")); music->name = BAL_TR ("Musique d'entrée"); music->fadeOut = 3.0;
+    auto music = pl.addCue (audio.getChildFile ("Musique entree.wav")); music->name = BAL_TR ("Musique d'entrée"); music->fadeOut = 3.0; music->notes = BAL_TR ("Au noir salle, attendre le top régie");
     top->follow = bal::AudioCue::Follow::autoFollow;
-    auto amb = pl.addCue (audio.getChildFile ("Ambiance salle.wav"));  amb->name = "Ambiance salle (boucle)"; amb->loop = true; amb->fadeIn = 2.0; amb->fadeOut = 4.0;
+    auto amb = pl.addCue (audio.getChildFile ("Ambiance salle.wav"));  amb->name = "Ambiance salle (boucle)"; amb->loop = true; amb->fadeIn = 2.0; amb->fadeOut = 4.0; amb->notes = BAL_TR ("Pendant l'entracte");
     amb->outputs = { 2, 3 };
     auto gong = pl.addCue (audio.getChildFile ("Gong.wav"));            gong->name = "Gong fin d'acte"; gong->snapshotId = s.snapshots[3].id;
     pl.setStandby (1);
@@ -1095,6 +1249,7 @@ int main (int argc, char* argv[])
         playerTests (pm);
         multitrackTests (pm);
         autosaveTests (pm);
+        v17Tests (pm);
         sandboxTests (pm);
     }
     std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n");

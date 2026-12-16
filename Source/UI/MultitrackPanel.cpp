@@ -480,8 +480,8 @@ namespace bal::ui
     {
         rows.clear();
         auto* e = session.findEngine (mt.engineId);
-        const auto ins = e ? e->getInputChannelNames() : juce::StringArray();
-        const auto outs = e ? e->getOutputChannelNames() : juce::StringArray();
+        const auto ins = e ? session.getPlannedChannelNames (*e, false) : juce::StringArray();
+        const auto outs = e ? session.getPlannedChannelNames (*e, true) : juce::StringArray();
         for (int i = 0; i < mt.getNumTracks(); ++i)
         {
             auto* r = rows.add (new TrackRow (*this, i));

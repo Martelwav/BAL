@@ -29,9 +29,11 @@ namespace bal::ui
         Session& session;
         juce::ListBox list;
         juce::TextButton storeBtn { BAL_TR ("Stocker") }, updateBtn { BAL_TR ("Mettre à jour") }, recallBtn { BAL_TR ("Rappeler") },
-                         renameBtn { BAL_TR ("Renommer") }, deleteBtn { BAL_TR ("Supprimer") }, upBtn { BAL_TR ("Monter") }, downBtn { BAL_TR ("Descendre") };
+                         renameBtn { BAL_TR ("Nom · note") }, deleteBtn { BAL_TR ("Supprimer") }, upBtn { BAL_TR ("Monter") }, downBtn { BAL_TR ("Descendre") };
         juce::ToggleButton statesToggle { BAL_TR ("Rappeler l'état complet des plugins") };
         TargetButton prevBtn, nextBtn;
         int lastCount = -1, lastCurrent = -2;
+        juce::Rectangle<int> noteArea;
+        juce::String currentNote, nextNote;
     };
 }

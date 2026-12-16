@@ -120,6 +120,13 @@ namespace bal
         std::shared_ptr<AudioCue> addCue (const juce::File& f, int insertIndex = -1);
         std::shared_ptr<AudioCue> assignPad (int padIndex, const juce::File& f);
         void removeCue (int cueId);
+
+        /** Cue list en tableur (CSV ; UTF-8, compatible Excel / LibreOffice / Google Sheets).
+            Chemins des fichiers relatifs au dossier du CSV quand c'est possible. */
+        bool exportCsv (const juce::File& f, juce::String& error) const;
+        /** Importe un CSV exporté par BAL ou préparé à la main (en-têtes FR ou EN, séparateur ; , ou tabulation).
+            replace = remplace la liste, sinon ajoute à la fin. Renvoie le nombre de cues importés (-1 = illisible). */
+        int importCsv (const juce::File& f, bool replace, juce::StringArray& warnings);
         void moveCue (int from, int to);
         std::shared_ptr<AudioCue> findCue (int cueId) const;
         void reload (AudioCue& c);
