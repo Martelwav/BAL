@@ -73,9 +73,9 @@ namespace baltest
 
     inline float rmsDb (const std::vector<float>& v, size_t from, size_t to)
     {
-        double s = 0; to = juce::jmin (to, v.size());
+        double s = 0; to = std::min (to, v.size());
         for (size_t i = from; i < to; ++i) s += (double) v[i] * v[i];
-        return bal::gainToDb ((float) std::sqrt (s / juce::jmax<size_t> (1, to - from)));
+        return bal::gainToDb ((float) std::sqrt (s / std::max<size_t> (1, to - from)));
     }
 
     inline auto sine (double f, float amp) { return [f, amp] (int i, int) { return amp * (float) std::sin (2.0 * juce::MathConstants<double>::pi * f * i / SR); }; }

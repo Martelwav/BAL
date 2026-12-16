@@ -801,7 +801,7 @@ static void playerTests (bal::PluginManager& pm)
     }
     // fréquence après rééchantillonnage 44,1 -> 48 kHz (passages par zéro)
     int zc = 0;
-    const size_t zEnd = juce::jmin (rec.size(), (size_t) 48000 * 5);
+    const size_t zEnd = std::min (rec.size(), (size_t) 48000 * 5);
     for (size_t i = 48000 * 4; i < zEnd; ++i) if ((rec[i - 1] < 0) != (rec[i] < 0)) ++zc;
     const double measured = zc / 2.0 / ((double) (zEnd - 48000 * 4) / 48000.0);
     check (silentBlocks == 0, BAL_TR ("Lecture continue sur 5 s (flux disque après 3 s en RAM) : ") + juce::String (silentBlocks) + " trou(s)");
