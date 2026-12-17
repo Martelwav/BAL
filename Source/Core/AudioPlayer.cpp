@@ -99,10 +99,14 @@ namespace bal
         v.setProperty ("key", hotkey, nullptr);
         {
             juce::StringArray f;
-            for (auto x : { (float) fx.eqOn, fx.hpfHz, fx.lowDb, fx.midDb, fx.highDb, fx.midHz, (float) fx.compOn,
-                            fx.threshDb, fx.ratio, fx.attackMs, fx.releaseMs, fx.makeupDb })
+            for (auto x : { (float) fx.eqOn, fx.hpfHz })
                 f.add (juce::String (x, 3));
-            v.setProperty ("fx", f.joinIntoString (","), nullptr);
+            for (auto& b : fx.bands)
+                for (auto x : { (float) b.on, (float) b.type, b.freq, b.gainDb, b.q })
+                    f.add (juce::String (x, 3));
+            for (auto x : { (float) fx.compOn, fx.threshDb, fx.ratio, fx.attackMs, fx.releaseMs, fx.makeupDb, fx.kneeDb })
+                f.add (juce::String (x, 3));
+            v.setProperty ("fx2", f.joinIntoString (","), nullptr);
         }
         return v;
     }
@@ -130,13 +134,31 @@ namespace bal
         c->notes = v["notes"].toString();
         c->hotkey = v["key"].toString();
         {
-            auto f = juce::StringArray::fromTokens (v["fx"].toString(), ",", "");
-            if (f.size() >= 12)
+            auto& fx = c->fx;
+            const auto f2 = juce::StringArray::fromTokens (v["fx2"].toString(), ",", "");
+            const auto f = juce::StringArray::fromTokens (v["fx"].toString(), ",", "");
+            auto num = [] (const juce::StringArray& a, int i, float lo, float hi) { return juce::jlimit (lo, hi, a[i].getFloatValue()); };
+            if (f2.size() >= 2 + 5 * AudioCue::Processing::numBands + 7)
             {
-                c->fx.eqOn = f[0].getFloatValue() > 0.5f; c->fx.hpfHz = f[1].getFloatValue(); c->fx.lowDb = f[2].getFloatValue();
-                c->fx.midDb = f[3].getFloatValue(); c->fx.highDb = f[4].getFloatValue(); c->fx.midHz = f[5].getFloatValue();
-                c->fx.compOn = f[6].getFloatValue() > 0.5f; c->fx.threshDb = f[7].getFloatValue(); c->fx.ratio = f[8].getFloatValue();
-                c->fx.attackMs = f[9].getFloatValue(); c->fx.releaseMs = f[10].getFloatValue(); c->fx.makeupDb = f[11].getFloatValue();
+                int i = 0;
+                fx.eqOn = f2[i++].getFloatValue() > 0.5f; fx.hpfHz = num (f2, i++, 20.0f, 1000.0f);
+                for (auto& b : fx.bands)
+                {
+                    b.on = f2[i++].getFloatValue() > 0.5f; b.type = (int) num (f2, i++, 0.0f, 4.0f);
+                    b.freq = num (f2, i++, 20.0f, 20000.0f); b.gainDb = num (f2, i++, -24.0f, 24.0f); b.q = num (f2, i++, 0.1f, 18.0f);
+                }
+                fx.compOn = f2[i++].getFloatValue() > 0.5f; fx.threshDb = num (f2, i++, -60.0f, 0.0f); fx.ratio = num (f2, i++, 1.0f, 30.0f);
+                fx.attackMs = num (f2, i++, 0.1f, 500.0f); fx.releaseMs = num (f2, i++, 1.0f, 5000.0f); fx.makeupDb = num (f2, i++, -12.0f, 30.0f);
+                fx.kneeDb = num (f2, i++, 0.0f, 24.0f);
+            }
+            else if (f.size() >= 12)   // sessions 1.8.5 et avant : graves / médium / aigus
+            {
+                fx.eqOn = f[0].getFloatValue() > 0.5f; fx.hpfHz = num (f, 1, 20.0f, 1000.0f);
+                fx.bands[0] = { true, AudioCue::Processing::lowShelf, 150.0f, num (f, 2, -24.0f, 24.0f), 0.707f };
+                fx.bands[2] = { true, AudioCue::Processing::bell, num (f, 5, 20.0f, 20000.0f), num (f, 3, -24.0f, 24.0f), 0.9f };
+                fx.bands[4] = { true, AudioCue::Processing::highShelf, 6000.0f, num (f, 4, -24.0f, 24.0f), 0.707f };
+                fx.compOn = f[6].getFloatValue() > 0.5f; fx.threshDb = num (f, 7, -60.0f, 0.0f); fx.ratio = num (f, 8, 1.0f, 30.0f);
+                fx.attackMs = num (f, 9, 0.1f, 500.0f); fx.releaseMs = num (f, 10, 1.0f, 5000.0f); fx.makeupDb = num (f, 11, -12.0f, 30.0f);
             }
         }
         return c;
@@ -392,22 +414,74 @@ namespace bal
     }
 
     //==========================================================================
+    namespace
+    {
+        dsp::BiquadCoeffs bandCoeffs (const AudioCue::Processing::Band& b, double sr)
+        {
+            using P = AudioCue::Processing;
+            if (! b.on) return {};
+            switch (b.type)
+            {
+                case P::lowShelf:  return dsp::makeCoeffs (dsp::FilterType::lowShelf, sr, b.freq, b.q, b.gainDb);
+                case P::highShelf: return dsp::makeCoeffs (dsp::FilterType::highShelf, sr, b.freq, b.q, b.gainDb);
+                case P::lowCut:    return dsp::makeCoeffs (dsp::FilterType::lowCut, sr, b.freq, b.q, 0.0);
+                case P::highCut:   return dsp::makeCoeffs (dsp::FilterType::highCut, sr, b.freq, b.q, 0.0);
+                default:           return std::abs (b.gainDb) < 0.01f ? dsp::BiquadCoeffs() : dsp::makeCoeffs (dsp::FilterType::bell, sr, b.freq, b.q, b.gainDb);
+            }
+        }
+        dsp::BiquadCoeffs hpfCoeffs (float hz, double sr)
+        {
+            return hz > 21.0f ? dsp::makeCoeffs (dsp::FilterType::lowCut, sr, hz, 0.707, 0.0) : dsp::BiquadCoeffs();
+        }
+    }
+
+    double AudioCue::Processing::responseDb (double f, double sr) const
+    {
+        double mag = hpfCoeffs (hpfHz, sr).magnitude (f, sr);
+        for (auto& b : bands) mag *= bandCoeffs (b, sr).magnitude (f, sr);
+        return 20.0 * std::log10 (juce::jmax (1.0e-9, mag));
+    }
+
+    float AudioCue::Processing::compOutDb (float inDb) const
+    {
+        return inDb + dsp::compressorGainDb (inDb, threshDb, juce::jmax (1.0f, ratio), kneeDb) + makeupDb;
+    }
+
+    bool AudioCue::Processing::sameEq (const Processing& o) const
+    {
+        if (hpfHz != o.hpfHz) return false;
+        for (int i = 0; i < numBands; ++i)
+        {
+            const auto& x = bands[(size_t) i]; const auto& y = o.bands[(size_t) i];
+            if (x.on != y.on || x.type != y.type || x.freq != y.freq || x.gainDb != y.gainDb || x.q != y.q) return false;
+        }
+        return true;
+    }
+
     void AudioPlayer::processCueFx (Voice& v, int nch, int n, double sr)
     {
-        const auto fx = v.cue->fx;   // copie (réglée depuis l'interface)
-        const bool eqChanged = ! v.fxInit || v.fxRate != sr || fx.hpfHz != v.fxState.hpfHz || fx.lowDb != v.fxState.lowDb
-                               || fx.midDb != v.fxState.midDb || fx.highDb != v.fxState.highDb || fx.midHz != v.fxState.midHz;
-        if (eqChanged)
+        auto& cue = *v.cue;
+        const auto fx = cue.fx;   // copie (réglée depuis l'interface)
+        nch = juce::jmin (nch, (int) v.eq.size(), v.out.getNumChannels());
+        if (! v.fxInit || v.fxRate != sr || ! fx.sameEq (v.fxState))
         {
-            const dsp::BiquadCoeffs c[4] = {
-                fx.hpfHz > 21.0f ? dsp::makeCoeffs (dsp::FilterType::lowCut, sr, fx.hpfHz, 0.707, 0.0) : dsp::BiquadCoeffs(),
-                dsp::makeCoeffs (dsp::FilterType::lowShelf, sr, 150.0, 0.707, fx.lowDb),
-                dsp::makeCoeffs (dsp::FilterType::bell, sr, fx.midHz, 0.9, fx.midDb),
-                dsp::makeCoeffs (dsp::FilterType::highShelf, sr, 6000.0, 0.707, fx.highDb) };
+            std::array<dsp::BiquadCoeffs, 1 + AudioCue::Processing::numBands> c;
+            c[0] = hpfCoeffs (fx.hpfHz, sr);
+            for (int k = 0; k < AudioCue::Processing::numBands; ++k) c[(size_t) k + 1] = bandCoeffs (fx.bands[(size_t) k], sr);
             for (auto& ch : v.eq)
-                for (int k = 0; k < 4; ++k) { auto& b = ch[(size_t) k]; b.b0 = c[k].b0; b.b1 = c[k].b1; b.b2 = c[k].b2; b.a1 = c[k].a1; b.a2 = c[k].a2; }
+                for (size_t k = 0; k < c.size(); ++k)
+                {
+                    auto& b = ch[k];
+                    const bool wasBypass = b.b0 == 1.0 && b.b1 == 0.0 && b.b2 == 0.0 && b.a1 == 0.0 && b.a2 == 0.0;
+                    b.b0 = c[k].b0; b.b1 = c[k].b1; b.b2 = c[k].b2; b.a1 = c[k].a1; b.a2 = c[k].a2;
+                    if (wasBypass) b.z1 = b.z2 = 0.0;   // bande réactivée : pas de reste d'un ancien état
+                }
             v.fxState = fx; v.fxRate = sr; v.fxInit = true;
         }
+
+        float inPk = 0.0f;
+        for (int c = 0; c < nch; ++c) inPk = juce::jmax (inPk, v.out.getMagnitude (c, 0, n));
+
         if (fx.eqOn)
             for (int c = 0; c < nch; ++c)
             {
@@ -424,8 +498,10 @@ namespace bal
                     }
                     if (std::abs (b.z1) < 1.0e-20) b.z1 = 0;
                     if (std::abs (b.z2) < 1.0e-20) b.z2 = 0;
+                    if (! std::isfinite (b.z1) || ! std::isfinite (b.z2)) { b.z1 = b.z2 = 0; juce::FloatVectorOperations::clear (d, n); }
                 }
             }
+        float maxGr = 0.0f;
         if (fx.compOn)
         {
             const double att = std::exp (-1.0 / (0.001 * juce::jmax (0.1f, fx.attackMs) * sr));
@@ -436,13 +512,23 @@ namespace bal
                 float pk = 0.0f;
                 for (int c = 0; c < nch; ++c) pk = juce::jmax (pk, std::abs (v.out.getSample (c, i)));   // détection liée (stéréo)
                 const double inDb = 20.0 * std::log10 (pk + 1.0e-9);
-                const double target = dsp::compressorGainDb ((float) inDb, fx.threshDb, juce::jmax (1.0f, fx.ratio), 6.0f);
+                const double target = dsp::compressorGainDb ((float) inDb, fx.threshDb, juce::jmax (1.0f, fx.ratio), fx.kneeDb);
                 const double coef = target < v.compGrDb ? att : rel;
                 v.compGrDb = target + coef * (v.compGrDb - target);
+                if (! std::isfinite (v.compGrDb)) v.compGrDb = 0.0;
+                maxGr = juce::jmin (maxGr, (float) v.compGrDb);
                 const float g = (float) std::pow (10.0, v.compGrDb / 20.0) * makeup;
                 for (int c = 0; c < nch; ++c) v.out.getWritePointer (c)[i] *= g;
             }
         }
+        else v.compGrDb = 0.0;
+        float outPk = 0.0f;
+        for (int c = 0; c < nch; ++c) outPk = juce::jmax (outPk, v.out.getMagnitude (c, 0, n));
+        auto toDb = [] (float x) { return x > 1.0e-5f ? 20.0f * std::log10 (x) : -100.0f; };
+        // mesures pour l'interface : crête maintenue, relâchée par l'interface
+        cue.fxInDb.store (juce::jmax (cue.fxInDb.load (std::memory_order_relaxed), toDb (inPk)), std::memory_order_relaxed);
+        cue.fxOutDb.store (juce::jmax (cue.fxOutDb.load (std::memory_order_relaxed), toDb (outPk)), std::memory_order_relaxed);
+        cue.fxGrDb.store (juce::jmin (cue.fxGrDb.load (std::memory_order_relaxed), maxGr), std::memory_order_relaxed);
     }
 
     void AudioPlayer::renderVoice (Voice& v, float* const* out, int numOut, int n, double sr)

@@ -393,72 +393,442 @@ namespace bal::ui
     //==========================================================================
     //==========================================================================
     /** EQ 3 bandes + passe-haut et compresseur d'un cue (comme dans Point Vidéo). */
-    class CueFxComponent : public juce::Component
+    //==========================================================================
+    // EQ paramétrique 5 bandes + compresseur d'un cue (fenêtre « EQ · Comp »)
+    namespace fxdraw
+    {
+        inline float freqToX (double f, juce::Rectangle<float> r) { return r.getX() + (float) (std::log (f / 20.0) / std::log (1000.0)) * r.getWidth(); }
+        inline double xToFreq (float x, juce::Rectangle<float> r) { return 20.0 * std::pow (1000.0, (double) ((x - r.getX()) / r.getWidth())); }
+        inline float dbToY (float db, juce::Rectangle<float> r, float range) { return r.getCentreY() - db / range * r.getHeight() * 0.5f; }
+        inline void neonStroke (juce::Graphics& g, const juce::Path& p, juce::Colour c, float w = 2.0f)
+        {
+            g.setColour (c.withAlpha (0.10f)); g.strokePath (p, juce::PathStrokeType (w * 5.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.setColour (c.withAlpha (0.25f)); g.strokePath (p, juce::PathStrokeType (w * 2.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.setColour (c); g.strokePath (p, juce::PathStrokeType (w, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+        inline void panel (juce::Graphics& g, juce::Rectangle<float> r)
+        {
+            g.setGradientFill (juce::ColourGradient (juce::Colour (0xff10141b), 0, r.getY(), juce::Colour (0xff0b0e13), 0, r.getBottom(), false));
+            g.fillRoundedRectangle (r, 6.0f);
+            g.setColour (col::neonCyan.withAlpha (0.22f));
+            g.drawRoundedRectangle (r, 6.0f, 1.0f);
+        }
+        inline juce::Colour bandColour (int b)
+        {
+            static const juce::Colour c[] = { juce::Colour (0xffff5a7a), juce::Colour (0xfff2b53a), juce::Colour (0xff3fe08a), col::neonCyan, col::neonViolet };
+            return c[juce::jlimit (0, 4, b)];
+        }
+    }
+
+    class CueEqGraph : public juce::Component
     {
     public:
-        CueFxComponent (Session& s, std::shared_ptr<AudioCue> c) : session (s), cue (std::move (c))
+        CueEqGraph (std::shared_ptr<AudioCue> c, std::function<void()> changedFn) : cue (std::move (c)), changed (std::move (changedFn)) {}
+        int selected = 0;
+        std::function<void (int)> onSelect;
+        static constexpr float range = 18.0f;
+
+        void paint (juce::Graphics& g) override
         {
-            auto knob = [this] (juce::Slider& k, juce::Label& l, const juce::String& name, double lo, double hi, double v, double mid,
-                                const juce::String& suffix, std::function<void (float)> set)
+            using namespace fxdraw;
+            auto r = getLocalBounds().toFloat().reduced (1.0f);
+            fxdraw::panel (g, r);
+            auto pr = plotArea();
+            g.setColour (juce::Colours::white.withAlpha (0.06f));
+            for (double f : { 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0 }) g.drawVerticalLine ((int) freqToX (f, pr), pr.getY(), pr.getBottom());
+            for (float db : { -12.0f, -6.0f, 6.0f, 12.0f }) g.drawHorizontalLine ((int) dbToY (db, pr, range), pr.getX(), pr.getRight());
+            g.setColour (juce::Colours::white.withAlpha (0.14f));
+            g.drawHorizontalLine ((int) pr.getCentreY(), pr.getX(), pr.getRight());
+            g.setFont (uiFont (10.0f));
+            g.setColour (col::faint);
+            for (auto [f, t] : { std::pair<double, const char*> { 50.0, "50" }, { 100.0, "100" }, { 200.0, "200" }, { 500.0, "500" }, { 1000.0, "1k" },
+                                 { 2000.0, "2k" }, { 5000.0, "5k" }, { 10000.0, "10k" } })
+                g.drawText (t, juce::Rectangle<float> (freqToX (f, pr) + 2, pr.getBottom() - 13, 30, 12), juce::Justification::left);
+            for (float db : { -12.0f, 12.0f })
+                g.drawText ((db > 0 ? "+" : "") + juce::String ((int) db), juce::Rectangle<float> (pr.getX() + 2, dbToY (db, pr, range) - 12, 30, 12), juce::Justification::left);
+
+            const auto& fx = cue->fx;
+            const double sr = 48000.0;
+            const auto accent = fx.eqOn ? col::neonCyan : col::faint;
+            // une courbe fine par bande, puis la courbe totale en néon
+            for (int b = 0; b < AudioCue::Processing::numBands; ++b)
             {
-                k.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-                k.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 70, 16);
-                k.setRange (lo, hi, 0.1);
-                if (mid > lo && mid < hi) k.setSkewFactorFromMidPoint (mid);   // milieu hors bornes = facteur infini (NaN, gel puis plantage)
-                k.setValue (v, juce::dontSendNotification);
-                k.setTextValueSuffix (suffix);
-                k.onValueChange = [this, &k, set] { set ((float) k.getValue()); session.markDirty(); };
-                k.getProperties().set ("neon", true);
-                addAndMakeVisible (k);
-                styleCaption (l, name, juce::Justification::centred);
-                addAndMakeVisible (l);
+                const auto& band = fx.bands[(size_t) b];
+                if (! band.on) continue;
+                AudioCue::Processing one; one.hpfHz = 20.0f;
+                for (auto& x : one.bands) x.on = false;
+                one.bands[(size_t) b] = band;
+                juce::Path p;
+                for (float x = pr.getX(); x <= pr.getRight(); x += 3.0f)
+                {
+                    const float y = juce::jlimit (pr.getY(), pr.getBottom(), dbToY ((float) one.responseDb (xToFreq (x, pr), sr), pr, range));
+                    if (x == pr.getX()) p.startNewSubPath (x, y); else p.lineTo (x, y);
+                }
+                g.setColour (bandColour (b).withAlpha (fx.eqOn ? (b == selected ? 0.55f : 0.25f) : 0.12f));
+                g.strokePath (p, juce::PathStrokeType (1.2f));
+            }
+            juce::Path p;
+            for (float x = pr.getX(); x <= pr.getRight(); x += 2.0f)
+            {
+                const float y = juce::jlimit (pr.getY(), pr.getBottom(), dbToY ((float) fx.responseDb (xToFreq (x, pr), sr), pr, range));
+                if (x == pr.getX()) p.startNewSubPath (x, y); else p.lineTo (x, y);
+            }
+            {
+                juce::Path fill (p);
+                fill.lineTo (pr.getRight(), pr.getCentreY()); fill.lineTo (pr.getX(), pr.getCentreY()); fill.closeSubPath();
+                g.setGradientFill (juce::ColourGradient (accent.withAlpha (0.20f), 0, pr.getY(), accent.withAlpha (0.02f), 0, pr.getCentreY(), false));
+                g.fillPath (fill);
+            }
+            neonStroke (g, p, accent, 2.0f);
+
+            // passe-haut
+            if (fx.hpfHz > 21.0f)
+            {
+                const float x = freqToX (fx.hpfHz, pr);
+                g.setColour (col::faint.withAlpha (0.6f));
+                g.drawVerticalLine ((int) x, pr.getY(), pr.getBottom());
+                g.setFont (uiFont (10.0f, true));
+                g.drawText ("HPF", juce::Rectangle<float> (x + 3, pr.getY() + 2, 30, 12), juce::Justification::left);
+            }
+            for (int b = 0; b < AudioCue::Processing::numBands; ++b)
+            {
+                const auto pt = nodePos (b, pr);
+                const auto c = fx.bands[(size_t) b].on ? bandColour (b) : col::faint;
+                const float rad = b == selected ? 9.0f : 7.0f;
+                g.setColour (c.withAlpha (0.22f)); g.fillEllipse (pt.x - rad * 1.8f, pt.y - rad * 1.8f, rad * 3.6f, rad * 3.6f);
+                g.setColour (c); g.fillEllipse (pt.x - rad, pt.y - rad, rad * 2, rad * 2);
+                if (b == selected) { g.setColour (juce::Colours::white); g.drawEllipse (pt.x - rad, pt.y - rad, rad * 2, rad * 2, 1.5f); }
+                g.setColour (juce::Colours::black);
+                g.setFont (uiFont (10.0f, true));
+                g.drawText (juce::String (b + 1), juce::Rectangle<float> (pt.x - rad, pt.y - rad, rad * 2, rad * 2), juce::Justification::centred);
+            }
+            g.setColour (col::faint);
+            g.setFont (uiFont (10.5f));
+            g.drawText (BAL_TR ("glisser : fréquence / gain  ·  molette : largeur (Q)  ·  double-clic : bande on / off"),
+                        juce::Rectangle<float> (pr.getX(), r.getY() + 2, pr.getWidth() - 4, 13), juce::Justification::right);
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            drag = hit (e.position);
+            if (drag >= 0) select (drag);
+        }
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (drag < 0) return;
+            auto pr = plotArea();
+            auto& b = cue->fx.bands[(size_t) drag];
+            b.freq = (float) juce::jlimit (20.0, 20000.0, fxdraw::xToFreq (e.position.x, pr));
+            if (hasGain (b)) b.gainDb = juce::jlimit (-range, range, (pr.getCentreY() - e.position.y) / (pr.getHeight() * 0.5f) * range);
+            if (e.mods.isShiftDown() && hasGain (b)) b.gainDb = 0.0f;
+            changed();
+        }
+        void mouseUp (const juce::MouseEvent&) override { drag = -1; }
+        void mouseDoubleClick (const juce::MouseEvent& e) override
+        {
+            const int b = hit (e.position);
+            if (b < 0) return;
+            cue->fx.bands[(size_t) b].on = ! cue->fx.bands[(size_t) b].on;
+            select (b);
+            changed();
+        }
+        void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
+        {
+            int b = hit (e.position);
+            if (b < 0) b = selected;
+            auto& band = cue->fx.bands[(size_t) b];
+            band.q = juce::jlimit (0.2f, 12.0f, band.q * (w.deltaY > 0 ? 1.12f : 1.0f / 1.12f));
+            select (b);
+            changed();
+        }
+
+    private:
+        static bool hasGain (const AudioCue::Processing::Band& b) { return b.type <= AudioCue::Processing::highShelf; }
+        juce::Rectangle<float> plotArea() const { return getLocalBounds().toFloat().reduced (8.0f, 18.0f).withTrimmedBottom (-6.0f); }
+        juce::Point<float> nodePos (int b, juce::Rectangle<float> pr) const
+        {
+            const auto& band = cue->fx.bands[(size_t) b];
+            return { fxdraw::freqToX (band.freq, pr), fxdraw::dbToY (hasGain (band) ? band.gainDb : 0.0f, pr, range) };
+        }
+        int hit (juce::Point<float> p) const
+        {
+            auto pr = plotArea();
+            int best = -1; float bestD = 16.0f;
+            for (int b = 0; b < AudioCue::Processing::numBands; ++b)
+                if (const float d = p.getDistanceFrom (nodePos (b, pr)); d < bestD) { bestD = d; best = b; }
+            return best;
+        }
+        void select (int b) { selected = b; if (onSelect) onSelect (b); repaint(); }
+        std::shared_ptr<AudioCue> cue;
+        std::function<void()> changed;
+        int drag = -1;
+    };
+
+    /** Courbe de transfert du compresseur + point du niveau courant, vumètres entrée / réduction / sortie. */
+    class CueCompView : public juce::Component
+    {
+    public:
+        explicit CueCompView (std::shared_ptr<AudioCue> c) : cue (std::move (c)) {}
+        float inDb = -100.0f, outDb = -100.0f, grDb = 0.0f, inHold = -100.0f;
+
+        void paint (juce::Graphics& g) override
+        {
+            using namespace fxdraw;
+            auto r = getLocalBounds().toFloat().reduced (1.0f);
+            fxdraw::panel (g, r);
+            auto area = r.reduced (10.0f, 12.0f);
+            auto meters = area.removeFromRight (78.0f);
+            area.removeFromRight (8.0f);
+            auto pr = area;
+            const auto& fx = cue->fx;
+            const float lo = -60.0f;
+            auto toX = [&] (float db) { return pr.getX() + (db - lo) / -lo * pr.getWidth(); };
+            auto toY = [&] (float db) { return pr.getBottom() - (db - lo) / -lo * pr.getHeight(); };
+            g.setColour (juce::Colours::white.withAlpha (0.06f));
+            for (float d = -48.0f; d < 0.0f; d += 12.0f) { g.drawVerticalLine ((int) toX (d), pr.getY(), pr.getBottom()); g.drawHorizontalLine ((int) toY (d), pr.getX(), pr.getRight()); }
+            g.setColour (juce::Colours::white.withAlpha (0.12f));
+            g.drawLine (pr.getX(), pr.getBottom(), pr.getRight(), pr.getY(), 1.0f);   // 1:1
+            // seuil
+            g.setColour (col::accent.withAlpha (0.35f));
+            const float tx = toX (fx.threshDb);
+            g.drawVerticalLine ((int) tx, pr.getY(), pr.getBottom());
+            g.setFont (uiFont (10.0f, true));
+            g.drawText (BAL_TR ("SEUIL"), juce::Rectangle<float> (tx + 3, pr.getBottom() - 14, 50, 12), juce::Justification::left);
+            const auto accent = fx.compOn ? col::neonViolet : col::faint;
+            juce::Path p;
+            for (float d = lo; d <= 0.0f; d += 0.5f)
+            {
+                const float y = juce::jlimit (pr.getY(), pr.getBottom(), toY (fx.compOn ? fx.compOutDb (d) : d));
+                if (d == lo) p.startNewSubPath (toX (d), y); else p.lineTo (toX (d), y);
+            }
+            neonStroke (g, p, accent, 2.0f);
+            if (inHold > lo)
+            {
+                const float x = toX (juce::jmin (0.0f, inHold)), y = juce::jlimit (pr.getY(), pr.getBottom(), toY (fx.compOn ? fx.compOutDb (juce::jmin (0.0f, inHold)) : inHold));
+                g.setColour (juce::Colours::white.withAlpha (0.25f)); g.fillEllipse (x - 8, y - 8, 16, 16);
+                g.setColour (juce::Colours::white); g.fillEllipse (x - 4, y - 4, 8, 8);
+            }
+            g.setColour (col::faint);
+            g.setFont (uiFont (10.0f));
+            g.drawText (BAL_TR ("entrée"), juce::Rectangle<float> (pr.getRight() - 50, pr.getBottom() + 0, 50, 12), juce::Justification::right);
+            g.drawText (BAL_TR ("sortie"), juce::Rectangle<float> (pr.getX() + 2, pr.getY(), 50, 12), juce::Justification::left);
+
+            // vumètres néon : entrée, réduction de gain, sortie
+            const float w = (meters.getWidth() - 8.0f) / 3.0f;
+            auto bar = [&] (juce::Rectangle<float> m, float value01, juce::Colour c, const juce::String& label, const juce::String& val, bool fromTop)
+            {
+                auto lab = m.removeFromBottom (24.0f);
+                g.setColour (juce::Colour (0xff0a0d12)); g.fillRoundedRectangle (m, 3.0f);
+                g.setColour (c.withAlpha (0.25f)); g.drawRoundedRectangle (m, 3.0f, 1.0f);
+                const float h = m.getHeight() * juce::jlimit (0.0f, 1.0f, value01);
+                auto fill = fromTop ? m.withHeight (h) : m.withTrimmedTop (m.getHeight() - h);
+                if (h > 0.5f)
+                {
+                    g.setColour (c.withAlpha (0.18f)); g.fillRoundedRectangle (fill.expanded (2.5f, 0.0f), 3.0f);
+                    g.setGradientFill (juce::ColourGradient (c.brighter (0.4f), fill.getCentreX(), fromTop ? fill.getBottom() : fill.getY(),
+                                                             c.darker (0.3f), fill.getCentreX(), fromTop ? fill.getY() : fill.getBottom(), false));
+                    g.fillRoundedRectangle (fill.reduced (1.5f, 0.0f), 2.0f);
+                }
+                // graduations
+                g.setColour (juce::Colours::white.withAlpha (0.10f));
+                for (int k = 1; k < 6; ++k) g.drawHorizontalLine ((int) (m.getY() + m.getHeight() * k / 6.0f), m.getX() + 1, m.getRight() - 1);
+                g.setColour (col::dim); g.setFont (uiFont (9.5f, true));
+                g.drawText (label, lab.removeFromTop (12.0f), juce::Justification::centred);
+                g.setColour (col::text); g.setFont (uiFont (9.5f));
+                g.drawText (val, lab, juce::Justification::centred);
             };
+            auto dbTxt = [] (float d) { return d <= -99.0f ? juce::String ("-inf") : juce::String (d, 1); };
+            const float meterLo = -48.0f;
+            auto m1 = meters.removeFromLeft (w); meters.removeFromLeft (4.0f);
+            auto m2 = meters.removeFromLeft (w); meters.removeFromLeft (4.0f);
+            auto m3 = meters;
+            auto levelCol = [] (float d) { return d > -3.0f ? col::red : d > -12.0f ? col::accent : col::neonCyan; };
+            bar (m1, (inDb - meterLo) / -meterLo, levelCol (inDb), "IN", dbTxt (inDb), false);
+            bar (m2, -grDb / 24.0f, col::neonViolet, "GR", grDb < -0.05f ? juce::String (grDb, 1) : juce::String ("0.0"), true);
+            bar (m3, (outDb - meterLo) / -meterLo, levelCol (outDb), "OUT", dbTxt (outDb), false);
+        }
+    private:
+        std::shared_ptr<AudioCue> cue;
+    };
+
+    class CueFxComponent : public juce::Component, private juce::Timer
+    {
+    public:
+        CueFxComponent (Session& s, std::shared_ptr<AudioCue> c)
+            : session (s), cue (std::move (c)), graph (cue, [this] { bandChanged(); }), comp (cue)
+        {
             auto& f = cue->fx;
-            knob (hpf, lHpf, BAL_TR ("PASSE-HAUT"), 20, 400, f.hpfHz, 80, " Hz", [this] (float x) { cue->fx.hpfHz = x; });
-            knob (low, lLow, BAL_TR ("GRAVES"), -15, 15, f.lowDb, 0, " dB", [this] (float x) { cue->fx.lowDb = x; });
-            knob (midF, lMidF, BAL_TR ("MÉDIUM FRÉQ."), 200, 8000, f.midHz, 1200, " Hz", [this] (float x) { cue->fx.midHz = x; });
-            knob (mid, lMid, BAL_TR ("MÉDIUM"), -15, 15, f.midDb, 0, " dB", [this] (float x) { cue->fx.midDb = x; });
-            knob (high, lHigh, BAL_TR ("AIGUS"), -15, 15, f.highDb, 0, " dB", [this] (float x) { cue->fx.highDb = x; });
-            knob (thr, lThr, BAL_TR ("SEUIL"), -50, 0, f.threshDb, 0, " dB", [this] (float x) { cue->fx.threshDb = x; });
-            knob (ratio, lRatio, "RATIO", 1, 20, f.ratio, 4, ":1", [this] (float x) { cue->fx.ratio = x; });
-            knob (att, lAtt, BAL_TR ("ATTAQUE"), 0.1, 100, f.attackMs, 10, " ms", [this] (float x) { cue->fx.attackMs = x; });
-            knob (rel, lRel, BAL_TR ("RELÂCHE"), 10, 1000, f.releaseMs, 150, " ms", [this] (float x) { cue->fx.releaseMs = x; });
-            knob (mk, lMk, "GAIN", 0, 24, f.makeupDb, 0, " dB", [this] (float x) { cue->fx.makeupDb = x; });
-            for (auto* k : { &low, &mid, &high }) k->setDoubleClickReturnValue (true, 0.0);
+            addAndMakeVisible (graph);
+            addAndMakeVisible (comp);
+            graph.onSelect = [this] (int b) { showBand (b); };
+
             eqOn.setButtonText ("EQ"); compOn.setButtonText (BAL_TR ("COMPRESSEUR"));
             styleToggle (eqOn, col::green); styleToggle (compOn, col::green);
             eqOn.setToggleState (f.eqOn, juce::dontSendNotification);
             compOn.setToggleState (f.compOn, juce::dontSendNotification);
-            eqOn.onClick = [this] { cue->fx.eqOn = eqOn.getToggleState(); session.markDirty(); };
-            compOn.onClick = [this] { cue->fx.compOn = compOn.getToggleState(); session.markDirty(); };
+            eqOn.onClick = [this] { cue->fx.eqOn = eqOn.getToggleState(); changedAll(); };
+            compOn.onClick = [this] { cue->fx.compOn = compOn.getToggleState(); changedAll(); };
             addAndMakeVisible (eqOn); addAndMakeVisible (compOn);
-            setSize (5 * 92 + 24, 2 * 130 + 24);
+            resetEq.setButtonText (BAL_TR ("EQ à plat"));
+            resetEq.onClick = [this]
+            {
+                AudioCue::Processing def;
+                cue->fx.bands = def.bands; cue->fx.hpfHz = def.hpfHz;
+                showBand (graph.selected); hpf.setValue (cue->fx.hpfHz, juce::dontSendNotification);
+                changedAll();
+            };
+            addAndMakeVisible (resetEq);
+
+            for (int b = 0; b < AudioCue::Processing::numBands; ++b)
+            {
+                auto& t = bandBtn[(size_t) b];
+                t.setButtonText (juce::String (b + 1));
+                t.setClickingTogglesState (false);
+                t.onClick = [this, b] { showBand (b); graph.selected = b; graph.repaint(); };
+                addAndMakeVisible (t);
+            }
+            bandOn.setButtonText (BAL_TR ("BANDE ACTIVE"));
+            styleToggle (bandOn, col::green);
+            bandOn.onClick = [this] { band().on = bandOn.getToggleState(); bandChanged(); };
+            addAndMakeVisible (bandOn);
+            for (auto t : { BAL_TR ("Cloche"), BAL_TR ("Plateau grave"), BAL_TR ("Plateau aigu"), BAL_TR ("Passe-haut"), BAL_TR ("Passe-bas") })
+                type.addItem (t, type.getNumItems() + 1);
+            type.onChange = [this] { band().type = type.getSelectedId() - 1; updateKnobState(); bandChanged(); };
+            addAndMakeVisible (type);
+
+            knob (freq, lFreq, BAL_TR ("FRÉQUENCE"), 20, 20000, 1000, " Hz", [this] (float x) { band().freq = x; bandChanged(); });
+            knob (gain, lGain, "GAIN", -18, 18, 0, " dB", [this] (float x) { band().gainDb = x; bandChanged(); });
+            knob (q, lQ, BAL_TR ("LARGEUR (Q)"), 0.2, 12, 1.0, "", [this] (float x) { band().q = x; bandChanged(); });
+            knob (hpf, lHpf, BAL_TR ("PASSE-HAUT"), 20, 400, 80, " Hz", [this] (float x) { cue->fx.hpfHz = x; changedAll(); });
+            gain.setDoubleClickReturnValue (true, 0.0);
+            hpf.setValue (f.hpfHz, juce::dontSendNotification);
+
+            knob (thr, lThr, BAL_TR ("SEUIL"), -50, 0, -18, " dB", [this] (float x) { cue->fx.threshDb = x; changedAll(); });
+            knob (ratio, lRatio, "RATIO", 1, 20, 4, ":1", [this] (float x) { cue->fx.ratio = x; changedAll(); });
+            knob (att, lAtt, BAL_TR ("ATTAQUE"), 0.1, 100, 10, " ms", [this] (float x) { cue->fx.attackMs = x; changedAll(); });
+            knob (rel, lRel, BAL_TR ("RELÂCHE"), 10, 1000, 150, " ms", [this] (float x) { cue->fx.releaseMs = x; changedAll(); });
+            knob (knee, lKnee, BAL_TR ("GENOU"), 0, 18, 6, " dB", [this] (float x) { cue->fx.kneeDb = x; changedAll(); });
+            knob (mk, lMk, BAL_TR ("GAIN COMP."), 0, 24, 6, " dB", [this] (float x) { cue->fx.makeupDb = x; changedAll(); });
+            thr.setValue (f.threshDb, juce::dontSendNotification); ratio.setValue (f.ratio, juce::dontSendNotification);
+            att.setValue (f.attackMs, juce::dontSendNotification); rel.setValue (f.releaseMs, juce::dontSendNotification);
+            knee.setValue (f.kneeDb, juce::dontSendNotification); mk.setValue (f.makeupDb, juce::dontSendNotification);
+
+            showBand (0);
+            setSize (820, 560);
+            startTimerHz (30);
         }
+
         void paint (juce::Graphics& g) override
         {
             g.fillAll (col::panel);
             drawRackUnit (g, getLocalBounds().toFloat().reduced (2.0f), true, false);
+            g.setColour (fxdraw::bandColour (graph.selected));
+            auto sel = bandBtn[(size_t) graph.selected].getBounds().toFloat();
+            g.drawRoundedRectangle (sel.expanded (2.0f), 4.0f, 1.5f);
         }
+
         void resized() override
         {
             auto r = getLocalBounds().reduced (12);
-            auto place = [] (juce::Rectangle<int> row, std::initializer_list<std::pair<juce::Slider*, juce::Label*>> ks)
+            auto top = r.removeFromTop (26);
+            eqOn.setBounds (top.removeFromLeft (70));
+            top.removeFromLeft (8);
+            resetEq.setBounds (top.removeFromRight (110));
+            r.removeFromTop (6);
+            graph.setBounds (r.removeFromTop (200));
+            r.removeFromTop (8);
+            auto bandRow = r.removeFromTop (96);
+            auto btns = bandRow.removeFromLeft (190);
             {
-                const int w = row.getWidth() / 5;
-                for (auto [k, l] : ks) { auto a = row.removeFromLeft (w); l->setBounds (a.removeFromTop (14)); k->setBounds (a.reduced (4, 0)); }
-            };
-            auto row1 = r.removeFromTop (r.getHeight() / 2);
-            eqOn.setBounds (row1.removeFromTop (24).withWidth (90));
-            place (row1, { { &hpf, &lHpf }, { &low, &lLow }, { &midF, &lMidF }, { &mid, &lMid }, { &high, &lHigh } });
-            compOn.setBounds (r.removeFromTop (24).withWidth (140));
-            place (r, { { &thr, &lThr }, { &ratio, &lRatio }, { &att, &lAtt }, { &rel, &lRel }, { &mk, &lMk } });
+                auto row1 = btns.removeFromTop (30);
+                const int w = row1.getWidth() / AudioCue::Processing::numBands;
+                for (auto& b : bandBtn) b.setBounds (row1.removeFromLeft (w).reduced (2));
+                btns.removeFromTop (6);
+                bandOn.setBounds (btns.removeFromTop (26).reduced (2, 0));
+                btns.removeFromTop (6);
+                type.setBounds (btns.removeFromTop (26).reduced (2, 0));
+            }
+            bandRow.removeFromLeft (10);
+            const int kw = bandRow.getWidth() / 4;
+            for (auto [k, l] : { std::pair<juce::Slider*, juce::Label*> { &freq, &lFreq }, { &gain, &lGain }, { &q, &lQ }, { &hpf, &lHpf } })
+            {
+                auto a = bandRow.removeFromLeft (kw);
+                l->setBounds (a.removeFromTop (14)); k->setBounds (a.reduced (6, 0));
+            }
+            r.removeFromTop (10);
+            compOn.setBounds (r.removeFromTop (26).withWidth (150));
+            r.removeFromTop (6);
+            comp.setBounds (r.removeFromLeft (360));
+            r.removeFromLeft (10);
+            const int cw = r.getWidth() / 3, ch = r.getHeight() / 2;
+            auto row1 = r.removeFromTop (ch), row2 = r;
+            for (auto [k, l] : { std::pair<juce::Slider*, juce::Label*> { &thr, &lThr }, { &ratio, &lRatio }, { &knee, &lKnee } })
+            { auto a = row1.removeFromLeft (cw); l->setBounds (a.removeFromTop (14)); k->setBounds (a.reduced (6, 0)); }
+            for (auto [k, l] : { std::pair<juce::Slider*, juce::Label*> { &att, &lAtt }, { &rel, &lRel }, { &mk, &lMk } })
+            { auto a = row2.removeFromLeft (cw); l->setBounds (a.removeFromTop (14)); k->setBounds (a.reduced (6, 0)); }
         }
+
     private:
+        void knob (juce::Slider& k, juce::Label& l, const juce::String& name, double lo, double hi, double mid, const juce::String& suffix,
+                   std::function<void (float)> set)
+        {
+            k.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+            k.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 70, 16);
+            k.setRange (lo, hi, hi - lo > 100 ? 1.0 : 0.1);
+            if (mid > lo && mid < hi && std::abs (mid - (lo + hi) * 0.5) > 1.0e-9) k.setSkewFactorFromMidPoint (mid);   // milieu strictement dans les bornes
+            k.setTextValueSuffix (suffix);
+            k.onValueChange = [&k, set] { set ((float) k.getValue()); };
+            k.getProperties().set ("neon", true);
+            addAndMakeVisible (k);
+            styleCaption (l, name, juce::Justification::centred);
+            addAndMakeVisible (l);
+        }
+        AudioCue::Processing::Band& band() { return cue->fx.bands[(size_t) juce::jlimit (0, AudioCue::Processing::numBands - 1, graph.selected)]; }
+        void showBand (int b)
+        {
+            graph.selected = juce::jlimit (0, AudioCue::Processing::numBands - 1, b);
+            const auto& x = band();
+            bandOn.setToggleState (x.on, juce::dontSendNotification);
+            type.setSelectedId (x.type + 1, juce::dontSendNotification);
+            freq.setValue (x.freq, juce::dontSendNotification);
+            gain.setValue (x.gainDb, juce::dontSendNotification);
+            q.setValue (x.q, juce::dontSendNotification);
+            for (int i = 0; i < AudioCue::Processing::numBands; ++i)
+            {
+                const auto c = fxdraw::bandColour (i);
+                bandBtn[(size_t) i].setColour (juce::TextButton::buttonColourId, cue->fx.bands[(size_t) i].on ? c.darker (0.5f) : col::panel2);
+                bandBtn[(size_t) i].setColour (juce::TextButton::textColourOffId, cue->fx.bands[(size_t) i].on ? c.brighter (0.6f) : col::faint);
+            }
+            updateKnobState();
+            repaint();
+        }
+        void updateKnobState() { gain.setEnabled (band().type <= AudioCue::Processing::highShelf); }
+        void bandChanged()
+        {
+            if (! cue->fx.eqOn) { cue->fx.eqOn = true; eqOn.setToggleState (true, juce::dontSendNotification); }   // toucher l'EQ l'active
+            showBand (graph.selected);
+            changedAll();
+        }
+        void changedAll() { graph.repaint(); comp.repaint(); session.markDirty(); }
+        void timerCallback() override
+        {
+            const float in = cue->fxInDb.exchange (-100.0f), out = cue->fxOutDb.exchange (-100.0f), gr = cue->fxGrDb.exchange (0.0f);
+            comp.inDb = juce::jmax (comp.inDb - 1.2f, in);
+            comp.outDb = juce::jmax (comp.outDb - 1.2f, out);
+            comp.grDb = juce::jmin (gr, juce::jmin (0.0f, comp.grDb + 0.8f));
+            comp.inHold = in > -99.0f ? in : juce::jmax (-100.0f, comp.inHold - 1.2f);
+            comp.repaint();
+        }
+
         Session& session;
         std::shared_ptr<AudioCue> cue;
-        juce::Slider hpf, low, midF, mid, high, thr, ratio, att, rel, mk;
-        juce::Label lHpf, lLow, lMidF, lMid, lHigh, lThr, lRatio, lAtt, lRel, lMk;
-        juce::TextButton eqOn, compOn;
+        CueEqGraph graph;
+        CueCompView comp;
+        std::array<juce::TextButton, AudioCue::Processing::numBands> bandBtn;
+        juce::TextButton eqOn, compOn, bandOn, resetEq;
+        juce::ComboBox type;
+        juce::Slider freq, gain, q, hpf, thr, ratio, att, rel, knee, mk;
+        juce::Label lFreq, lGain, lQ, lHpf, lThr, lRatio, lAtt, lRel, lKnee, lMk;
     };
 
     class PlayerPanel::Inspector : public juce::Component

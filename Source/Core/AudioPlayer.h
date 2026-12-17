@@ -72,16 +72,28 @@ namespace bal
         /** Touche clavier qui déclenche ce cue / pad (description JUCE, vide = aucune). */
         juce::String hotkey;
 
-        /** Traitement simple par cue (comme Point Vidéo) : EQ 3 bandes + passe-haut, compresseur. */
+        /** Traitement par cue : passe-haut + égaliseur paramétrique 5 bandes, compresseur. */
         struct Processing
         {
+            enum BandType { bell = 0, lowShelf, highShelf, lowCut, highCut };
+            struct Band { bool on = true; int type = bell; float freq = 1000.0f, gainDb = 0.0f, q = 0.9f; };
+            static constexpr int numBands = 5;
             bool eqOn = false;
             float hpfHz = 20.0f;                     // 20 Hz = coupé
-            float lowDb = 0.0f, midDb = 0.0f, highDb = 0.0f;
-            float midHz = 1000.0f;
+            std::array<Band, numBands> bands { { { true, lowShelf, 100.0f, 0.0f, 0.707f }, { true, bell, 250.0f, 0.0f, 0.9f },
+                                                 { true, bell, 1000.0f, 0.0f, 0.9f }, { true, bell, 3500.0f, 0.0f, 0.9f },
+                                                 { true, highShelf, 10000.0f, 0.0f, 0.707f } } };
             bool compOn = false;
-            float threshDb = -18.0f, ratio = 3.0f, attackMs = 10.0f, releaseMs = 150.0f, makeupDb = 0.0f;
+            float threshDb = -18.0f, ratio = 3.0f, attackMs = 10.0f, releaseMs = 150.0f, makeupDb = 0.0f, kneeDb = 6.0f;
+
+            /** Réponse de l'égaliseur (dB) à la fréquence f, passe-haut compris. */
+            double responseDb (double f, double sr) const;
+            /** Courbe du compresseur : niveau de sortie (dB) pour un niveau d'entrée donné, gain compris. */
+            float compOutDb (float inDb) const;
+            bool sameEq (const Processing& o) const;
         } fx;
+        /** Mesures du traitement en lecture (thread audio -> interface). */
+        std::atomic<float> fxInDb { -100.0f }, fxGrDb { 0.0f }, fxOutDb { -100.0f };
 
         std::shared_ptr<CueMedia> media;         // fichier chargé
         juce::String loadError;
@@ -183,7 +195,7 @@ namespace bal
             int fadeInSamples = 0;
             // traitement du cue (EQ + compresseur), état temps réel
             struct Bq { double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0; double z1 = 0, z2 = 0; };
-            std::array<std::array<Bq, 4>, maxRackChannels> eq {};
+            std::array<std::array<Bq, 1 + AudioCue::Processing::numBands>, maxRackChannels> eq {};
             double compEnv = 0.0, compGrDb = 0.0;
             AudioCue::Processing fxState;
             double fxRate = 0.0;

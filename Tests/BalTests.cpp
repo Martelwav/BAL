@@ -995,6 +995,36 @@ static juce::File writeTestWav (const juce::String& name, double sr, double seco
     return f;
 }
 
+
+/** EQ paramétrique 5 bandes + compresseur des cues : sauvegarde, reprise des anciennes sessions, réponse. */
+static void cueFxTests()
+{
+    std::cout << BAL_TR ("\n== Lecteur audio : EQ 5 bandes + compresseur ==\n");
+    bal::AudioCue c;
+    c.fx.eqOn = true; c.fx.hpfHz = 80.0f;
+    c.fx.bands[2] = { true, bal::AudioCue::Processing::bell, 2000.0f, 9.0f, 2.0f };
+    c.fx.bands[4] = { true, bal::AudioCue::Processing::highCut, 8000.0f, 0.0f, 0.707f };
+    c.fx.compOn = true; c.fx.threshDb = -24.0f; c.fx.ratio = 4.0f; c.fx.kneeDb = 0.0f; c.fx.makeupDb = 3.0f;
+    auto back = bal::AudioCue::fromValueTree (c.toValueTree());
+    const auto& b = back->fx;
+    check (b.eqOn && std::abs (b.hpfHz - 80.0f) < 0.01f && b.bands[2].type == bal::AudioCue::Processing::bell && std::abs (b.bands[2].gainDb - 9.0f) < 0.01f
+           && std::abs (b.bands[2].q - 2.0f) < 0.01f && b.bands[4].type == bal::AudioCue::Processing::highCut && b.compOn && std::abs (b.threshDb + 24.0f) < 0.01f,
+           BAL_TR ("EQ 5 bandes et compresseur sauvegardés dans la session"));
+    const double at2k = b.responseDb (2000.0, 48000.0), at40 = b.responseDb (40.0, 48000.0), at16k = b.responseDb (16000.0, 48000.0);
+    check (std::abs (at2k - 9.0) < 0.6 && at40 < -8.0 && at16k < -9.0,
+           BAL_TR ("Réponse de l'EQ : +") + juce::String (at2k, 1) + BAL_TR (" dB à 2 kHz, ") + juce::String (at40, 1) + BAL_TR (" dB à 40 Hz (passe-haut), ")
+           + juce::String (at16k, 1) + BAL_TR (" dB à 16 kHz (passe-bas)"));
+    check (std::abs (b.compOutDb (-12.0f) - (-24.0f + 12.0f / 4.0f + 3.0f)) < 0.01f && std::abs (b.compOutDb (-40.0f) - (-37.0f)) < 0.01f,
+           BAL_TR ("Courbe du compresseur : 4:1 au-dessus du seuil, gain de compensation appliqué"));
+    // session 1.8.5 : graves / médium / aigus
+    juce::ValueTree old ("CUE");
+    old.setProperty ("fx", "1,60,4,-3,2,1500,0,-18,3,10,150,0", nullptr);
+    auto o = bal::AudioCue::fromValueTree (old);
+    check (o->fx.eqOn && std::abs (o->fx.bands[0].gainDb - 4.0f) < 0.01f && std::abs (o->fx.bands[2].freq - 1500.0f) < 0.1f
+           && std::abs (o->fx.bands[2].gainDb + 3.0f) < 0.01f && std::abs (o->fx.bands[4].gainDb - 2.0f) < 0.01f && std::abs (o->fx.hpfHz - 60.0f) < 0.01f,
+           BAL_TR ("Ancien EQ graves / médium / aigus repris dans les bandes 1, 3 et 5"));
+}
+
 static void playerTests (bal::PluginManager& pm)
 {
     std::cout << "\n== Lecteur audio (cue list + pads) ==\n";
@@ -1591,6 +1621,7 @@ int main (int argc, char* argv[])
         bal::PluginManager pm;
         sessionTests (pm);
         playerTests (pm);
+        cueFxTests();
         multitrackTests (pm);
         multitrackHardeningTests (pm);
         autosaveTests (pm);
