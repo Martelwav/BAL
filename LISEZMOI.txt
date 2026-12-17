@@ -1,4 +1,4 @@
-BAL — La Boîte A Live 1.8.7
+BAL — La Boîte A Live 1.8.8
 made by French AV
 
 Hôte de plugins pour le spectacle vivant, gratuit et open source (AGPLv3).
@@ -7,7 +7,7 @@ Logiciel fourni tel quel : testez-le avant votre premier show.
 
 INSTALLATION
 ------------
-Windows : lancez « Installer BAL 1.8.7.exe ». Aucun droit administrateur n'est nécessaire.
+Windows : lancez « Installer BAL 1.8.8.exe ». Aucun droit administrateur n'est nécessaire.
   Le logiciel n'est pas signé : si Windows affiche « Windows a protégé votre ordinateur »,
   cliquez sur « Informations complémentaires » puis « Exécuter quand même ».
 Mac : ouvrez l'archive, glissez « La Boite A Live » dans Applications.
@@ -17,6 +17,20 @@ Mac : ouvrez l'archive, glissez « La Boite A Live » dans Applications.
 Une session de démonstration (racks, snapshots, cue list, pads et sons) est fournie :
 Windows : Documents\BAL\Exemples\Demo_Concert.bal      Mac : dans l'image disque / l'archive.
 
+
+NOUVEAUTÉS 1.8.8
+----------------
+- Lecteur audio, inspecteur : automation de volume sur chaque média (bouton « Volume » sur la forme
+  d'onde : clic = point, glisser = déplacer, double-clic / clic droit = supprimer ; clic droit dans le
+  vide : tout effacer, fondu de sortie sur 2 s).
+- Lecteur audio, « EQ · Comp » : EQ dynamique BAL (DynEQ4) en plus de l'EQ et du compresseur.
+- Multipiste : « Grille de patch » (entrées et sorties de toutes les pistes, une piste peut aller vers
+  plusieurs sorties), bouton « Réinitialiser » (état d'origine, fichiers enregistrés conservés).
+- Multipiste : forme d'onde de piste plus fine, zoom + / − / Tout (et Ctrl + molette) pour choisir un
+  point précis ; message bien visible tant que la forme d'onde se calcule.
+- Racks d'effets : le nom du rack se modifie d'un clic (et via « Renommer le rack… »), il est demandé à
+  la création d'un rack.
+- Un learn MIDI / OSC encore en attente est annulé quand on change d'onglet (racks / lecteur / multipiste).
 
 NOUVEAUTÉS 1.8.7
 ----------------

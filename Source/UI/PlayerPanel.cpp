@@ -2,6 +2,7 @@
 #include "Shortcuts.h"
 #include "LiveLock.h"
 #include "../BalBranding.h"
+#include "../Core/PluginRunner.h"
 
 namespace bal::ui
 {
@@ -45,6 +46,12 @@ namespace bal::ui
             zoomOutBtn.setTooltip (BAL_TR ("Zoom arrière (Ctrl + molette)"));
             zoomFitBtn.setTooltip (BAL_TR ("Afficher tout le fichier"));
             for (auto* b : { &zoomInBtn, &zoomOutBtn, &zoomFitBtn }) addAndMakeVisible (b);
+            volBtn.setButtonText (BAL_TR ("Volume"));
+            volBtn.setClickingTogglesState (true);
+            volBtn.setColour (juce::TextButton::buttonOnColourId, col::yellow);
+            volBtn.setTooltip (BAL_TR ("Automation de volume : clic = ajouter un point, glisser = déplacer, double-clic ou clic droit sur un point = supprimer"));
+            volBtn.onClick = [this] { repaint(); };
+            addAndMakeVisible (volBtn);
         }
 
         void resized() override
@@ -53,6 +60,8 @@ namespace bal::ui
             zoomFitBtn.setBounds (r.removeFromRight (52)); r.removeFromRight (3);
             zoomOutBtn.setBounds (r.removeFromRight (34)); r.removeFromRight (3);
             zoomInBtn.setBounds (r.removeFromRight (34));
+            r.removeFromRight (8);
+            volBtn.setBounds (r.removeFromRight (90));
         }
 
         void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
@@ -139,6 +148,50 @@ namespace bal::ui
             if (visible (cue->inPoint)) marker (xin, col::accent, "E");
             if (visible (cue->outPoint > 0 ? juce::jmin (cue->outPoint, len) : len)) marker (xout, col::red, "S");
 
+            // automation de volume
+            const bool volMode = volBtn.getToggleState();
+            if (volMode || ! cue->volPoints.empty())
+            {
+                const auto& pts = cue->volPoints;
+                const auto env = envArea();
+                if (volMode)
+                {
+                    g.setColour (col::bg.withAlpha (0.35f));
+                    g.fillRect (env);
+                    g.setColour (col::yellow.withAlpha (0.25f));
+                    const float y0 = dbToY (0.0f);
+                    g.drawHorizontalLine ((int) y0, env.getX(), env.getRight());
+                    g.setFont (uiFont (10.0f, true));
+                    g.drawText ("0 dB", (int) env.getX() + 4, (int) y0 - 12, 40, 11, juce::Justification::left);
+                }
+                juce::Path p;
+                const float step = 2.0f;
+                for (float x = env.getX(); x <= env.getRight(); x += step)
+                {
+                    const float y = dbToY (pts.empty() ? 0.0f : AudioCue::volumeDbAt (pts, xToTime (x)));
+                    if (x == env.getX()) p.startNewSubPath (x, y); else p.lineTo (x, y);
+                }
+                g.setColour (col::yellow.withAlpha (volMode ? 1.0f : 0.55f));
+                g.strokePath (p, juce::PathStrokeType (volMode ? 2.0f : 1.4f));
+                for (size_t i = 0; i < pts.size(); ++i)
+                {
+                    const juce::Point<float> c (timeToX (pts[i].t), dbToY (pts[i].db));
+                    if (c.x < env.getX() - 6 || c.x > env.getRight() + 6) continue;
+                    g.setColour (col::bg);
+                    g.fillEllipse (juce::Rectangle<float> (9.0f, 9.0f).withCentre (c));
+                    g.setColour ((int) i == volDrag ? col::accent : col::yellow);
+                    g.drawEllipse (juce::Rectangle<float> (9.0f, 9.0f).withCentre (c), 2.0f);
+                }
+                if (volMode && volDrag >= 0 && volDrag < (int) pts.size())
+                {
+                    const auto& pt = pts[(size_t) volDrag];
+                    g.setColour (col::yellow);
+                    g.setFont (uiFont (11.0f, true));
+                    g.drawText ((pt.db <= AudioCue::volFloorDb + 0.01f ? juce::String ("-inf") : juce::String (pt.db, 1)) + " dB  @ " + formatTime (pt.t),
+                                juce::Rectangle<int> ((int) timeToX (pt.t) + 8, (int) dbToY (pt.db) - 16, 140, 14), juce::Justification::left);
+                }
+            }
+
             auto& pl = *owner.session.player;
             if (pl.isPlaying (cue->id))
             {
@@ -164,6 +217,7 @@ namespace bal::ui
         void mouseDown (const juce::MouseEvent& e) override
         {
             if (cue == nullptr || thumb.getTotalLength() <= 0.0) return;
+            if (volBtn.getToggleState()) { volMouseDown (e); return; }
             const float xin = timeToX (cue->inPoint), xout = timeToX (cue->outPoint > 0 ? cue->outPoint : thumb.getTotalLength());
             dragging = std::abs (e.x - xin) <= std::abs (e.x - xout) ? 1 : 2;
             if (e.mods.isShiftDown()) dragging = 2;
@@ -172,6 +226,21 @@ namespace bal::ui
 
         void mouseDrag (const juce::MouseEvent& e) override
         {
+            if (cue != nullptr && volBtn.getToggleState())
+            {
+                if (volDrag < 0 || volDrag >= (int) cue->volPoints.size()) return;
+                auto pts = cue->volPoints;
+                const double len = thumb.getTotalLength();
+                auto& pt = pts[(size_t) volDrag];
+                pt.t = (float) juce::jlimit (0.0, len, xToTime ((float) e.x));
+                pt.db = yToDb ((float) e.y);
+                // l'ordre des points est conservé : un point ne passe pas devant son voisin
+                if (volDrag > 0) pt.t = juce::jmax (pt.t, pts[(size_t) volDrag - 1].t + 0.001f);
+                if (volDrag + 1 < (int) pts.size()) pt.t = juce::jmin (pt.t, pts[(size_t) volDrag + 1].t - 0.001f);
+                cue->setVolumePoints (pts);
+                repaint();
+                return;
+            }
             if (cue == nullptr || dragging == 0) return;
             const double len = thumb.getTotalLength();
             const double t = juce::jlimit (0.0, len, xToTime ((float) e.x));
@@ -184,12 +253,21 @@ namespace bal::ui
 
         void mouseUp (const juce::MouseEvent&) override
         {
+            if (volDrag >= 0) { volDrag = -1; owner.session.markDirty(); repaint(); return; }
             if (cue != nullptr && dragging == 1) owner.session.player->reload (*cue); // la tête en RAM suit le point d'entrée
             if (cue != nullptr && dragging != 0) owner.session.markDirty();
             dragging = 0;
         }
 
-        void mouseDoubleClick (const juce::MouseEvent&) override { resetPoints(); }
+        void mouseDoubleClick (const juce::MouseEvent& e) override
+        {
+            if (cue != nullptr && volBtn.getToggleState())
+            {
+                if (const int i = volPointAt (e.position); i >= 0) removeVolPoint (i);
+                return;
+            }
+            resetPoints();
+        }
 
         void resetPoints()
         {
@@ -203,6 +281,75 @@ namespace bal::ui
         }
 
     private:
+        juce::Rectangle<float> envArea() const { return getLocalBounds().toFloat().reduced (2.0f, 14.0f).withTrimmedTop (18.0f); }
+        static constexpr float envTopDb = 6.0f;
+        float dbToY (float db) const
+        {
+            const auto a = envArea();
+            const float n = (juce::jlimit (AudioCue::volFloorDb, envTopDb, db) - AudioCue::volFloorDb) / (envTopDb - AudioCue::volFloorDb);
+            return a.getBottom() - n * a.getHeight();
+        }
+        float yToDb (float y) const
+        {
+            const auto a = envArea();
+            const float n = juce::jlimit (0.0f, 1.0f, (a.getBottom() - y) / juce::jmax (1.0f, a.getHeight()));
+            float db = AudioCue::volFloorDb + n * (envTopDb - AudioCue::volFloorDb);
+            if (std::abs (db) < 0.6f) db = 0.0f;            // aimant sur 0 dB
+            return std::round (db * 10.0f) / 10.0f;
+        }
+        int volPointAt (juce::Point<float> p) const
+        {
+            if (cue == nullptr) return -1;
+            for (size_t i = 0; i < cue->volPoints.size(); ++i)
+                if (juce::Point<float> (timeToX (cue->volPoints[i].t), dbToY (cue->volPoints[i].db)).getDistanceFrom (p) < 8.0f) return (int) i;
+            return -1;
+        }
+        void removeVolPoint (int i)
+        {
+            auto pts = cue->volPoints;
+            if (! juce::isPositiveAndBelow (i, (int) pts.size())) return;
+            pts.erase (pts.begin() + i);
+            cue->setVolumePoints (pts);
+            owner.session.markDirty();
+            repaint();
+        }
+        void volMouseDown (const juce::MouseEvent& e)
+        {
+            const int i = volPointAt (e.position);
+            if (e.mods.isPopupMenu())
+            {
+                if (i >= 0) { removeVolPoint (i); return; }
+                juce::PopupMenu m;
+                m.addItem (1, BAL_TR ("Effacer toute l'automation de volume"), ! cue->volPoints.empty());
+                m.addItem (2, BAL_TR ("Fondu de sortie sur les 2 dernières secondes"));
+                juce::Component::SafePointer<Waveform> sp (this);
+                auto c = cue;
+                const double len = thumb.getTotalLength();
+                m.showMenuAsync ({}, [sp, c, len] (int r)
+                {
+                    if (sp == nullptr || c == nullptr) return;
+                    const double end = c->outPoint > 0 ? c->outPoint : len;
+                    if (r == 1) c->setVolumePoints ({});
+                    if (r == 2) c->setVolumePoints ({ { (float) juce::jmax (c->inPoint, end - 2.0), 0.0f }, { (float) end, AudioCue::volFloorDb } });
+                    if (r > 0) { sp->owner.session.markDirty(); sp->repaint(); }
+                });
+                return;
+            }
+            if (i >= 0) { volDrag = i; repaint(); return; }
+            // nouveau point sur la courbe à cet endroit (ou à la hauteur cliquée)
+            auto pts = cue->volPoints;
+            const float t = (float) juce::jlimit (0.0, thumb.getTotalLength(), xToTime (e.position.x));
+            if (pts.empty()) pts.push_back ({ 0.0f, 0.0f });   // premier point : la courbe part de 0 dB au début du fichier
+            pts.push_back ({ t, yToDb (e.position.y) });
+            std::sort (pts.begin(), pts.end(), [] (auto& a, auto& b) { return a.t < b.t; });
+            cue->setVolumePoints (pts);
+            for (size_t k = 0; k < cue->volPoints.size(); ++k) if (std::abs (cue->volPoints[k].t - t) < 1.0e-6f) volDrag = (int) k;
+            owner.session.markDirty();
+            repaint();
+        }
+        juce::TextButton volBtn;
+        int volDrag = -1;
+
         void changeListenerCallback (juce::ChangeBroadcaster*) override { repaint(); }
         double viewLength() const { return juce::jmax (0.001, thumb.getTotalLength()) / juce::jmax (1.0, zoom); }
         float timeToX (double t) const
@@ -738,6 +885,21 @@ namespace bal::ui
             };
             addAndMakeVisible (resetEq);
 
+            // EQ dynamique BAL (DynEQ4) du cue, après l'EQ et le compresseur
+            dynOn.setButtonText (BAL_TR ("EQ DYNAMIQUE"));
+            styleToggle (dynOn, col::green);
+            dynOn.setToggleState (cue->dynEqOn.load(), juce::dontSendNotification);
+            dynOn.setTooltip (BAL_TR ("BAL DynEQ4 sur ce cue, après l'EQ et le compresseur"));
+            dynOn.onClick = [this]
+            {
+                if (dynOn.getToggleState()) cue->ensureDynEq (engineRate());
+                cue->dynEqOn.store (dynOn.getToggleState());
+                session.markDirty();
+            };
+            dynOpen.setButtonText (BAL_TR ("Ouvrir l'EQ dynamique…"));
+            dynOpen.onClick = [this] { openDynEq (cue, session); };
+            addAndMakeVisible (dynOn); addAndMakeVisible (dynOpen);
+
             for (int b = 0; b < AudioCue::Processing::numBands; ++b)
             {
                 auto& t = bandBtn[(size_t) b];
@@ -793,6 +955,10 @@ namespace bal::ui
             eqOn.setBounds (top.removeFromLeft (70));
             top.removeFromLeft (8);
             resetEq.setBounds (top.removeFromRight (110));
+            top.removeFromRight (16);
+            dynOpen.setBounds (top.removeFromRight (190));
+            top.removeFromRight (6);
+            dynOn.setBounds (top.removeFromRight (160));
             r.removeFromTop (6);
             graph.setBounds (r.removeFromTop (200));
             r.removeFromTop (8);
@@ -827,7 +993,26 @@ namespace bal::ui
             { auto a = row2.removeFromLeft (cw); l->setBounds (a.removeFromTop (14)); k->setBounds (a.reduced (6, 0)); }
         }
 
+        /** Ouvre l'éditeur du DynEQ4 du cue (créé et activé au besoin), dans sa propre fenêtre. */
+        static void openDynEq (std::shared_ptr<AudioCue> c, Session& s)
+        {
+            if (c == nullptr) return;
+            auto* e = s.findEngine (c->engineId);
+            auto* proc = c->ensureDynEq (e != nullptr ? e->getSampleRate() : 48000.0);
+            if (proc == nullptr) return;
+            if (! c->dynEqOn.load()) { c->dynEqOn.store (true); s.markDirty(); }
+            if (c->dynEqWindow != nullptr) { c->dynEqWindow->toFront (true); return; }
+            std::weak_ptr<AudioCue> w (c);
+            c->dynEqWindow = std::make_unique<PluginWindow> (BAL_TR ("EQ dynamique · ") + c->name, *proc,
+                                                             [w] { if (auto cc = w.lock()) cc->dynEqWindow.reset(); });
+        }
+
     private:
+        double engineRate() const
+        {
+            auto* e = session.findEngine (cue->engineId);
+            return e != nullptr ? e->getSampleRate() : 48000.0;
+        }
         void knob (juce::Slider& k, juce::Label& l, const juce::String& name, double lo, double hi, double mid, const juce::String& suffix,
                    std::function<void (float)> set)
         {
@@ -884,7 +1069,7 @@ namespace bal::ui
         CueEqGraph graph;
         CueCompView comp;
         std::array<juce::TextButton, AudioCue::Processing::numBands> bandBtn;
-        juce::TextButton eqOn, compOn, bandOn, resetEq;
+        juce::TextButton eqOn, compOn, bandOn, resetEq, dynOn, dynOpen;
         juce::ComboBox type;
         juce::Slider freq, gain, q, hpf, thr, ratio, att, rel, knee, mk;
         juce::Label lFreq, lGain, lQ, lHpf, lThr, lRatio, lAtt, lRel, lKnee, lMk;
@@ -1196,7 +1381,7 @@ namespace bal::ui
         juce::TextButton fileBtn { BAL_TR ("Fichier…") }, colourBtn { BAL_TR ("Couleur") }, playBtn { BAL_TR ("Écouter") }, stopBtn { "Stop" },
                          resetBtn { BAL_TR ("Tout le fichier") }, loop { BAL_TR ("Boucle") };
         IconButton assignBtn { Icon::assign, BAL_TR ("Assigner"), BAL_TR ("Déclencher ce cue / pad avec une touche du clavier, un contrôleur MIDI ou une commande OSC") },
-                   fxBtn { Icon::grid, BAL_TR ("EQ · Comp"), BAL_TR ("Égaliseur 3 bandes + passe-haut et compresseur de ce cue") };
+                   fxBtn { Icon::grid, BAL_TR ("EQ · Comp"), BAL_TR ("EQ paramétrique 5 bandes, compresseur et EQ dynamique BAL de ce cue") };
         juce::ComboBox engine, outputs, follow, snapshot;
         juce::Slider gain, fadeIn, fadeOut;
         std::unique_ptr<juce::FileChooser> chooser;

@@ -58,6 +58,8 @@ namespace bal::ui
         std::function<void (bool)> onWireView;
         std::function<void()> onOpenAllEditors;
         void setWireViewShown (bool b) { wireBtn.setToggleState (b, juce::dontSendNotification); }
+        /** Ouvre la saisie du nom du rack. */
+        void startRename()             { nameEdit.showEditor(); }
         /** Mode LIVE : MUTE et volumes du rack, ouverture des éditeurs / vue câblage. */
         bool isLiveAllowedAt (juce::Point<int> p) const
         {
@@ -101,6 +103,7 @@ namespace bal::ui
         std::shared_ptr<Rack> getRack() const { return rack; }
         void refresh();        // 30 Hz
         void toggleWireView()        { setWireView (! showWires); }
+        void startRename()           { if (header != nullptr) header->startRename(); }
         bool isLiveAllowedAt (juce::Point<int> p) const
         {
             if (header != nullptr && header->isLiveAllowedAt (p)) return true;

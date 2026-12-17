@@ -273,6 +273,35 @@ namespace bal
         for (auto& a : assigned) if (a.file != juce::File()) ++n;
         return n;
     }
+    void MultitrackRecorder::resetToDefaults()
+    {
+        stop();
+        for (auto& a : assigned) a = {};
+        numTracks = 32;
+        for (int i = 0; i < maxTracks; ++i)
+        {
+            auto& t = tracks[(size_t) i];
+            t.name = defaultTrackName (i);
+            t.input = i;
+            t.output = i;
+            t.extraOutputs.store (0);
+            t.armed = true; t.mute = false; t.solo = false;
+        }
+        markers.clear();
+        loopOn.store (false);
+        loopStartS = loopEndS = 0.0;
+        loopStartSmp.store (0); loopEndSmp.store (0);
+        selectedTrack = -1; trackOverviewTrack = -1; trackOverview.clear();
+        overview.clear();
+        currentTake = juce::File();
+        lastRecorded = juce::File();
+        takeName = {};
+        startPoint = 0.0;
+        position.store (0);
+        playingAssigned = false;
+        sendChangeMessage();
+    }
+
     void MultitrackRecorder::clearAssignedFiles()
     {
         for (auto& a : assigned) a = {};
@@ -400,7 +429,7 @@ namespace bal
             std::vector<float> ov;
             if (std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (f)); rd != nullptr && ch < (int) rd->numChannels)
             {
-                const auto bin = juce::jmax ((juce::int64) 1, (juce::int64) (rd->sampleRate / overviewRate));
+                const auto bin = juce::jmax ((juce::int64) 1, (juce::int64) (rd->sampleRate / trackOverviewRate));
                 const auto bins = (size_t) (rd->lengthInSamples / bin);
                 ov.resize (bins, 0.0f);
                 const int chunk = (int) juce::jmin ((juce::int64) 4096, bin);
@@ -605,6 +634,11 @@ namespace bal
                 const int o = t.output;
                 if (o >= 0 && o < numOut && out[o] != nullptr)
                     juce::FloatVectorOperations::add (out[o], d, len);
+                // sorties supplémentaires (grille de patch)
+                if (auto extra = t.extraOutputs.load (std::memory_order_relaxed); extra != 0)
+                    for (int x = 0; x < juce::jmin (numOut, 64); ++x)
+                        if (x != o && ((extra >> x) & 1u) && out[x] != nullptr)
+                            juce::FloatVectorOperations::add (out[x], d, len);
             }
             pos += resample ? (juce::int64) consumed : (juce::int64) n;
             if (loopValid && pos >= le) pos = ls + (pos - le) % juce::jmax ((juce::int64) 1, le - ls);
@@ -795,6 +829,7 @@ namespace bal
             tv.setProperty ("name", t.name, nullptr);
             tv.setProperty ("in", t.input, nullptr);
             tv.setProperty ("out", t.output, nullptr);
+            if (const auto x = t.extraOutputs.load(); x != 0) tv.setProperty ("outX", juce::String::toHexString ((juce::int64) x), nullptr);
             tv.setProperty ("arm", t.armed, nullptr);
             if (assigned[(size_t) i].file != juce::File())
             {
@@ -824,6 +859,7 @@ namespace bal
             t.name = tv["name"].toString();
             t.input = tv.getProperty ("in", i);
             t.output = tv.getProperty ("out", i);
+            t.extraOutputs.store ((juce::uint64) tv.getProperty ("outX", "0").toString().getHexValue64());
             t.armed = tv.getProperty ("arm", true);
             const auto fp = tv["file"].toString();
             assigned[(size_t) i] = fp.isNotEmpty() && juce::File::isAbsolutePath (fp)

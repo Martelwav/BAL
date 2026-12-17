@@ -39,11 +39,34 @@ namespace bal
             juce::String name;
             int input = 0;              // canal d'entrée du périphérique (enregistrement)
             int output = 0;             // canal de destination en lecture (entrée virtuelle ou sortie)
+            /** Sorties supplémentaires (grille de patch) : un bit par canal de sortie 0..63, en plus de `output`. */
+            std::atomic<juce::uint64> extraOutputs { 0 };
             bool armed = true, mute = false, solo = false;
             std::atomic<float> level { 0.0f };
             Track() = default;
-            Track (const Track& o) : name (o.name), input (o.input), output (o.output), armed (o.armed), mute (o.mute), solo (o.solo) {}
-            Track& operator= (const Track& o) { name = o.name; input = o.input; output = o.output; armed = o.armed; mute = o.mute; solo = o.solo; return *this; }
+            Track (const Track& o) : name (o.name), input (o.input), output (o.output), extraOutputs (o.extraOutputs.load()), armed (o.armed), mute (o.mute), solo (o.solo) {}
+            Track& operator= (const Track& o) { name = o.name; input = o.input; output = o.output; extraOutputs.store (o.extraOutputs.load()); armed = o.armed; mute = o.mute; solo = o.solo; return *this; }
+
+            bool hasOutput (int o) const
+            {
+                return o >= 0 && (o == output || (o < 64 && ((extraOutputs.load() >> o) & 1u)));
+            }
+            /** Ajoute / retire une sortie (la grille de patch permet plusieurs sorties par piste). */
+            void toggleOutput (int o)
+            {
+                if (o < 0 || o >= 64) return;
+                auto extra = extraOutputs.load();
+                if (o == output)
+                {
+                    // la sortie principale est retirée : la plus basse des sorties supplémentaires la remplace
+                    output = -1;
+                    for (int k = 0; k < 64; ++k) if ((extra >> k) & 1u) { output = k; extra &= ~((juce::uint64) 1 << k); break; }
+                }
+                else if (output < 0) output = o;
+                else extra ^= (juce::uint64) 1 << o;
+                extraOutputs.store (extra);
+            }
+            int numOutputs() const { return (output >= 0 ? 1 : 0) + juce::countNumberOfBits ((juce::uint64) (extraOutputs.load() & ~(output >= 0 && output < 64 ? (juce::uint64) 1 << output : 0))); }
         };
 
         explicit MultitrackRecorder (Session& s);
@@ -59,6 +82,10 @@ namespace bal
 
         int getNumTracks() const                   { return numTracks; }
         void setNumTracks (int n);
+        /** Remet le multipiste à l'état d'origine : arrêt, fichiers glissés retirés, 32 pistes nommées
+            « Piste n », entrées / sorties 1 -> 1, pas de boucle ni de marqueurs, curseur à 0. Les fichiers
+            enregistrés sur le disque ne sont pas touchés. */
+        void resetToDefaults();
         juce::String defaultTrackName (int i) const { return BAL_TR ("Piste ") + juce::String (i + 1); }
 
         //======================================================================
@@ -122,6 +149,9 @@ namespace bal
         bool isTrackOverviewReady() const         { return trackOverviewTrack == selectedTrack && selectedTrack >= 0; }
         /** Fichier lu sur une piste (fichier glissé, sinon fichier de la prise courante) et canal lu. */
         juce::File fileForTrack (int track, int& channel) const;
+        bool fileForTrackExists (int track) const { int ch = 0; return fileForTrack (track, ch).existsAsFile(); }
+        /** Résolution de la forme d'onde d'une piste (valeurs par seconde) : fine, pour zoomer et choisir un point précis. */
+        static constexpr double trackOverviewRate = 200.0;
         /** Point de départ de la prochaine lecture (choisi sur la forme d'onde, même à l'arrêt). */
         double getStartPointSeconds() const       { return startPoint; }
 

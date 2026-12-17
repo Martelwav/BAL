@@ -9,9 +9,15 @@ namespace bal::ui
         : session (s), rack (std::move (r)), inGain (s), outGain (s), muteBtn (s)
     {
         nameEdit.setText (rack->name, juce::dontSendNotification);
-        nameEdit.setEditable (false, true);
+        nameEdit.setEditable (true, true);
         nameEdit.setFont (titleFont (24.0f));
-        nameEdit.onTextChange = [this] { rack->name = nameEdit.getText(); session.markDirty(); session.sendChangeMessage(); };
+        nameEdit.onTextChange = [this]
+        {
+            const auto n = nameEdit.getText().trim();
+            if (n.isEmpty()) { nameEdit.setText (rack->name, juce::dontSendNotification); return; }
+            rack->name = n; session.markDirty(); session.sendChangeMessage();
+        };
+        nameEdit.onEditorShow = [this] { if (auto* ed = nameEdit.getCurrentTextEditor()) { ed->setFont (titleFont (22.0f)); ed->selectAll(); } };
         addAndMakeVisible (nameEdit);
 
         for (int c = 1; c <= maxRackChannels; ++c)
@@ -105,7 +111,7 @@ namespace bal::ui
         muteBtn.setTooltip (BAL_TR ("Coupe la sortie du rack (fondu 20 ms). Un nouveau rack démarre muté (anti-larsen)  ·  clic droit : MIDI / OSC learn"));
         inGain.setTooltip (BAL_TR ("Volume d'entrée du rack  ·  double-clic : 0 dB  ·  clic droit : learn"));
         outGain.setTooltip (BAL_TR ("Volume de sortie du rack  ·  double-clic : 0 dB  ·  clic droit : learn"));
-        nameEdit.setTooltip (BAL_TR ("Double-clic pour renommer le rack"));
+        nameEdit.setTooltip (BAL_TR ("Nom du rack : cliquez pour le modifier (Entrée pour valider)"));
 
         for (int c = 0; c < 2; ++c)
         {
@@ -218,6 +224,11 @@ namespace bal::ui
         }
         // pulsation du logo en filigrane, derrière le nom
         drawNeonPulse (g, juce::Rectangle<float> (r.getX() + 140.0f, r.getY() + 8.0f, 130.0f, 34.0f), 0.3f);
+        // le nom est éditable : soulignement pointillé discret
+        const auto nb = nameEdit.getBounds().toFloat();
+        const float dash[] = { 3.0f, 3.0f };
+        g.setColour (col::faint.withAlpha (0.6f));
+        g.drawDashedLine ({ nb.getX() + 4.0f, nb.getBottom() - 3.0f, nb.getRight() - 8.0f, nb.getBottom() - 3.0f }, dash, 2, 1.0f);
     }
 
     void RackHeader::resized()

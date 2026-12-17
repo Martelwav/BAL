@@ -196,6 +196,13 @@ namespace bal::ui
 
     void MainComponent::setView (int v)
     {
+        // un learn MIDI / OSC encore en attente ne survit pas à un changement d'onglet
+        if (v != view && session.control->isLearning())
+        {
+            session.control->cancelLearn();
+            LearnHighlight::show (nullptr, session);
+            session.notify (BAL_TR ("Learn annulé (changement d'onglet)"));
+        }
         view = v;
         viewSel.setSelected (v);
         racksPage.setVisible (v == 0);
@@ -771,7 +778,12 @@ namespace bal::ui
             const int ei = (r - 1000) / 10, ch = (r - 1000) % 10;
             if (! juce::isPositiveAndBelow (ei, (int) engines.size())) return;
             auto rack = session.addRack (engines[(size_t) ei]->getId(), "Rack " + juce::String ((int) session.getAllRacksOrdered().size() + 1), ch);
-            if (rack) selectRack (rack->getId());
+            if (rack)
+            {
+                selectRack (rack->getId());
+                juce::Component::SafePointer<MainComponent> sp (this);   // nouveau rack : on propose tout de suite de le nommer
+                juce::MessageManager::callAsync ([sp] { if (sp != nullptr) sp->rackView.startRename(); });
+            }
         });
     }
 
@@ -780,6 +792,7 @@ namespace bal::ui
         auto r = session.getRackAtPosition (row);
         if (r == nullptr) return;
         juce::PopupMenu m;
+        m.addItem (6, BAL_TR ("Renommer le rack…"));
         m.addItem (1, "Mute", true, r->mute.load());
         m.addItem (2, BAL_TR ("Monter"), row > 0);
         m.addItem (3, BAL_TR ("Descendre"), row < getNumRows() - 1);
@@ -793,6 +806,12 @@ namespace bal::ui
             if (res == 1) { ControlTarget t; t.type = ControlTarget::Type::rackMute; t.rackId = r->getId(); session.setTargetValue (t, r->mute.load() ? 0.0f : 1.0f, Session::ChangeSource::ui); }
             if (res == 2) session.moveRack (r->getId(), row - 1);
             if (res == 3) session.moveRack (r->getId(), row + 1);
+            if (res == 6)
+            {
+                selectRack (r->getId());
+                juce::Component::SafePointer<MainComponent> sp (this);
+                juce::MessageManager::callAsync ([sp] { if (sp != nullptr) sp->rackView.startRename(); });
+            }
             if (res == 5) PresetDialogs::save (r->name, [this, r] (const juce::File& f) { return session.saveRackPreset (*r, f); });
             if (res == 4)
                 juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, BAL_TR ("Supprimer"), BAL_TR ("Supprimer le rack « ") + r->name + BAL_TR (" » et ses plugins ?"),

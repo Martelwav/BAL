@@ -1033,9 +1033,9 @@ static void multitrackHardeningTests (bal::PluginManager& pm)
         const auto& tov = mt.getTrackOverview();
         int ch = -1;
         const auto tf = mt.fileForTrack (1, ch);
-        check (mt.isTrackOverviewReady() && tf == longF && ch == 0 && std::abs ((double) tov.size() / bal::MultitrackRecorder::overviewRate - 1.5) < 0.1
+        check (mt.isTrackOverviewReady() && tf == longF && ch == 0 && std::abs ((double) tov.size() / bal::MultitrackRecorder::trackOverviewRate - 1.5) < 0.1
                && ! tov.empty() && tov[5] > 0.3f,
-               BAL_TR ("Piste choisie : forme d'onde de son fichier (") + juce::String ((double) tov.size() / bal::MultitrackRecorder::overviewRate, 2) + " s, " + tf.getFileName() + ")");
+               BAL_TR ("Piste choisie : forme d'onde de son fichier (") + juce::String ((double) tov.size() / bal::MultitrackRecorder::trackOverviewRate, 2) + " s, " + tf.getFileName() + ")");
         mt.selectTrack (-1);
     }
 
@@ -1086,6 +1086,51 @@ static void multitrackHardeningTests (bal::PluginManager& pm)
                + BAL_TR (" blocs audio, aucune valeur aberrante"));
         mt.setLoop (0.0, 0.0, false);
         mt.clearAssignedFiles();
+    }
+
+    // 6. grille de patch : une piste vers plusieurs sorties
+    {
+        const auto a = wavAt ("multi.wav", 48000.0, 1.0, { 440.0 });
+        juce::StringArray skipped;
+        mt.assignFiles ({ a.getFullPathName() }, 0, skipped);
+        auto& t0 = mt.tracks[0];
+        t0.output = 1; t0.extraOutputs.store (0);
+        t0.toggleOutput (3); t0.toggleOutput (6);
+        const bool setOk = t0.hasOutput (1) && t0.hasOutput (3) && t0.hasOutput (6) && ! t0.hasOutput (2) && t0.numOutputs() == 3;
+        mt.locate (0.0);
+        juce::String err;
+        const bool ok = mt.startPlaybackAssigned (err);
+        juce::AudioBuffer<float> o (8, bs), i2 (2, bs), v2 (64, bs);
+        i2.clear();
+        std::vector<float*> vp; for (int c = 0; c < 64; ++c) vp.push_back (v2.getWritePointer (c));
+        float pk[8] {};
+        for (int k = 0; k < 40; ++k)
+        {
+            o.clear();
+            mt.processInputs (eid, i2.getArrayOfReadPointers(), 2, vp.data(), 64, o.getArrayOfWritePointers(), 8, bs);
+            if (k % 8 == 0) juce::Thread::sleep (2);
+            for (int c = 0; c < 8; ++c) pk[c] = juce::jmax (pk[c], o.getMagnitude (c, 0, bs));
+        }
+        mt.stop();
+        t0.toggleOutput (1);    // retire la sortie principale : la suivante (4) prend sa place
+        const bool removeOk = t0.output == 3 && t0.hasOutput (6) && ! t0.hasOutput (1) && t0.numOutputs() == 2;
+        auto v = mt.toValueTree();
+        bal::MultitrackRecorder m2 (s);
+        m2.fromValueTree (v);
+        check (ok && setOk && removeOk && pk[1] > 0.3f && pk[3] > 0.3f && pk[6] > 0.3f && pk[2] < 1.0e-6f && pk[0] < 1.0e-6f
+                   && m2.tracks[0].hasOutput (3) && m2.tracks[0].hasOutput (6),
+               BAL_TR ("Grille de patch : piste 1 vers les sorties 2, 4 et 7 en même temps (sauvegardé)"));
+
+        // 7. réinitialisation
+        mt.addMarker (0.5, "M");
+        mt.setLoop (0.2, 0.8, true);
+        mt.tracks[2].name = "Basse"; mt.tracks[2].input = 9;
+        mt.setNumTracks (5);
+        mt.resetToDefaults();
+        check (mt.getNumTracks() == 32 && ! mt.hasAssignedFiles() && mt.markers.empty() && ! mt.isLoopEnabled()
+                   && mt.tracks[2].name == mt.defaultTrackName (2) && mt.tracks[2].input == 2 && mt.tracks[0].output == 0
+                   && mt.tracks[0].extraOutputs.load() == 0 && mt.getPositionSeconds() == 0.0,
+               BAL_TR ("Réinitialiser : le multipiste revient à l'état d'origine"));
     }
     dir.deleteRecursively();
 }
