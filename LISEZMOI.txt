@@ -35,6 +35,10 @@ NOUVEAUTÉS 1.8.4
     fréquence. Plus besoin de redéclarer le moteur.
   * Bouton « Synchroniser sur le driver » dans Réglages > Audio, et bouton « Synchroniser » dans le
     bandeau orange quand un moteur est instable : ferme et rouvre la carte proprement.
+- Menu > « Rechercher une mise à jour… » : BAL consulte le site French AV ; si une version plus récente
+  existe, il affiche les nouveautés et propose de la télécharger. Windows : l'installeur se lance et BAL
+  se ferme (en proposant d'enregistrer). Mac : l'image disque s'ouvre, glissez l'app dans Applications.
+  Désactivé en mode LIVE.
 - DeFeed : bouton rouge « KILL THEM ALL ». Filtres plus larges et plus profonds, sensibilité maximale,
   aucune protection des notes : tous les départs de larsen sont coupés, au prix du timbre.
   Banc d'essai, gain 6 dB au-dessus du seuil : 2 sifflements au lieu de 159 (Notches), 0 au lieu de 38

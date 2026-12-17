@@ -1,5 +1,6 @@
 #include "../Core/SystemLoad.h"
 #include "MainComponent.h"
+#include "Updater.h"
 #include <BalFonts.h>
 #include "Shortcuts.h"
 #include "AppSettings.h"
@@ -836,13 +837,14 @@ namespace bal::ui
         help.addItem (30, BAL_TR ("Ouvrir le dossier des réglages"));
         help.addItem (31, BAL_TR ("Afficher le fichier de la session"), session.currentFile.existsAsFile());
         m.addSubMenu (BAL_TR ("Aide"), help);
+        m.addItem (41, BAL_TR ("Rechercher une mise à jour…"));
         m.addItem (40, BAL_TR ("À propos de BAL…"));
         m.addSeparator();
         m.addItem (50, BAL_TR ("Quitter"));
         branding::addToMenu (m);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&menuBtn), [this] (int r)
         {
-            if (((r >= 1 && r <= 2) || (r >= 5 && r <= 6) || (r >= 10 && r <= 14)) && blockedByLiveLock (&menuBtn)) return;
+            if (((r >= 1 && r <= 2) || (r >= 5 && r <= 6) || (r >= 10 && r <= 14) || r == 41) && blockedByLiveLock (&menuBtn)) return;
             switch (r)
             {
                 case 1: newSession(); break;
@@ -865,6 +867,7 @@ namespace bal::ui
                 case 30: PluginManager::getSettingsDirectory().startAsProcess(); break;
                 case 31: session.currentFile.revealToUser(); break;
                 case 40: showAbout(); break;
+                case 41: updater::checkNow(); break;
                 case 50: juce::JUCEApplication::getInstance()->systemRequestedQuit(); break;
                 default: break;
             }

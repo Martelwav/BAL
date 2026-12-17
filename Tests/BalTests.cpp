@@ -1224,6 +1224,26 @@ static void undoTests (bal::PluginManager& pm)
 
 #include "TortureTests.h"
 #include "DeFeedBench.h"
+#include "UI/Updater.h"
+
+static void updaterTests()
+{
+    std::cout << BAL_TR ("\n== Mises à jour ==\n");
+    using namespace bal::ui::updater;
+    check (compareVersions ("1.8.10", "1.8.4") > 0 && compareVersions ("1.8.4", "1.8.4") == 0 && compareVersions ("v1.9", "1.10.0") < 0,
+           BAL_TR ("Comparaison de versions (1.8.10 > 1.8.4, v1.9 < 1.10.0)"));
+    check (isTrustedDownload ("https://github.com/Martelwav/BAL/releases/download/bal/BAL-Windows-Setup.exe")
+           && isTrustedDownload ("https://martelwav.github.io/french-av/x.dmg")
+           && ! isTrustedDownload ("http://github.com/Martelwav/BAL/x.exe")
+           && ! isTrustedDownload ("https://github.com/autre/BAL/x.exe")
+           && ! isTrustedDownload ("https://evil.example/Martelwav/x.exe"),
+           BAL_TR ("Téléchargements limités aux dépôts et au site French AV, en HTTPS"));
+    const auto info = parse (juce::String::fromUTF8 (R"({"app":"bal","version":"9.9.9","notes_url":"https://martelwav.github.io/french-av/bal.html","notes_fr":"Nouveautés",
+        "downloads":{"windows":"https://github.com/Martelwav/BAL/releases/download/bal/BAL-Windows-Setup.exe","mac":"https://github.com/Martelwav/BAL/releases/download/bal/BAL-Mac.dmg","linux":"https://evil.example/x"}})"));
+    check (info.ok && info.version == "9.9.9" && info.notes == juce::String::fromUTF8 ("Nouveautés") && (platformKey() == "linux" ? info.download.isEmpty() : info.download.endsWith (platformKey() == "windows" ? ".exe" : ".dmg")),
+           BAL_TR ("Lecture du fichier de version du site (") + info.download + ")");
+    check (! parse ("<html>404</html>").ok, BAL_TR ("Réponse invalide du site détectée"));
+}
 
 //==============================================================================
 static void makeDemoSession (const juce::File& f)
@@ -1375,6 +1395,7 @@ int main (int argc, char* argv[])
     if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "bridge")
     { bridgeTests(); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
     bridgeTests();
+    updaterTests();
     runDspTests();
     timecodeTests();
     {
