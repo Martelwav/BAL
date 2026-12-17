@@ -321,6 +321,64 @@ namespace
             session.removeRack (pr->getId());
         }
 
+        // Patch libre du rack (wire view) : sauts de plugins, plugin -> plugin, sommes, sortie patchée
+        {
+            auto rr = session.addRack (session.getEngines().front()->getId(), "Patch", 2);
+            rr->mute.store (false);
+            rr->prepare (SR, BS);
+            rr->inputMap[0].store (0); rr->inputMap[1].store (1);
+            rr->outputMap[0].store (0); rr->outputMap[1].store (1);
+            auto a = session.insertPlugin (rr->getId(), -1, bal::InternalPlugins::makeDescription ("BAL CrashTest"), false, err);
+            auto b = session.insertPlugin (rr->getId(), -1, bal::InternalPlugins::makeDescription ("BAL CrashTest"), false, err);
+            auto c = session.insertPlugin (rr->getId(), -1, bal::InternalPlugins::makeDescription ("BAL CrashTest"), false, err);
+            auto normFor = [&] (float db)
+            {
+                float best = 0.5f, bestErr = 1.0e9f;
+                for (int k = 0; k <= 2000; ++k)
+                {
+                    a->setParameterValue (0, (float) k / 2000.0f);
+                    const float e = std::abs (a->getParameterText (0).getFloatValue() - db);
+                    if (e < bestErr) { bestErr = e; best = (float) k / 2000.0f; }
+                }
+                return best;
+            };
+            const float six = normFor (6.0f), zero = normFor (0.0f);
+            a->setParameterValue (0, six); b->setParameterValue (0, six); c->setParameterValue (0, zero);
+            const float ga = a->getParameterText (0).getFloatValue();
+            check (std::abs (rackToneGainDb (*rr, 750) - 2.0f * ga) < 0.15f, BAL_TR ("Patch : chaîne par défaut A -> B -> C"));
+            rr->ensureRoutingBuffers();
+            c->sources[0].store (a->getId());
+            check (std::abs (rackToneGainDb (*rr, 750) - ga) < 0.15f, BAL_TR ("Patch : A -> C en sautant B"));
+            c->sources[0].store (-1);
+            check (std::abs (rackToneGainDb (*rr, 750)) < 0.15f, BAL_TR ("Patch : entrée du rack -> C (saute A et B)"));
+            c->sources[1].store (b->getId());
+            const float sum = rackToneGainDb (*rr, 750);
+            const float expect = 20.0f * std::log10 (1.0f + std::pow (10.0f, 2.0f * ga / 20.0f));
+            check (std::abs (sum - expect) < 0.2f, BAL_TR ("Patch : deux sources sommées (") + juce::String (sum, 2) + " dB)");
+            c->sources[0].store (c->getId());     // source en aval / elle-même : ignorée, pas de boucle
+            const float self = rackToneGainDb (*rr, 750);
+            check (std::isfinite (self) && std::abs (self - 2.0f * ga) < 0.15f, BAL_TR ("Patch : source invalide ignorée"));
+            rr->outSources[0].store (a->getId());
+            check (std::abs (rackToneGainDb (*rr, 750) - ga) < 0.15f, BAL_TR ("Patch : sortie du rack prise après A"));
+            auto v = rr->toValueTree (false);
+            juce::StringArray errs;
+            auto rr2 = bal::Rack::fromValueTree (v, pm, SR, BS, errs);
+            auto s2 = rr2->getSlots();
+            check (s2.size() == 3 && s2[2]->sourcesToString() == c->sourcesToString() && rr2->outSources[0].load() == s2[0]->getId()
+                       && rr2->hasCustomRouting(),
+                   BAL_TR ("Patch libre sauvegardé et rechargé"));
+            for (auto& x : c->sources) x.store (0);
+            for (auto& x : rr->outSources) x.store (0);
+            check (std::abs (rackToneGainDb (*rr, 750) - 2.0f * ga) < 0.15f && ! rr->hasCustomRouting(), BAL_TR ("Patch retiré : retour à la chaîne normale"));
+            // groupe parallèle patché depuis l'entrée du rack : A en série, (B | C) lit l'entrée
+            b->lane.store (1); c->lane.store (2);
+            b->sources[0].store (-1); c->sources[0].store (-1);
+            const float par = rackToneGainDb (*rr, 750);
+            const float expectPar = 20.0f * std::log10 (std::pow (10.0f, ga / 20.0f) + 1.0f);
+            check (std::abs (par - expectPar) < 0.2f, BAL_TR ("Patch : groupe parallèle alimenté par l'entrée du rack (") + juce::String (par, 2) + " dB)");
+            session.removeRack (rr->getId());
+        }
+
         //======================================================================
         std::cout << "\n== Snapshots ==\n";
         setP (*eqProc, "b3gain", 6);

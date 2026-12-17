@@ -37,6 +37,53 @@ namespace bal
         }
     }
 
+    void Rack::processGroup (const std::vector<std::shared_ptr<PluginSlot>>& sl, size_t i, size_t j, juce::AudioBuffer<float>& buf,
+                             int R, int n, bool soloActive, double blockSeconds, bool pdc, int group)
+    {
+        int laneLat[maxLanes] {}; bool used[maxLanes] {};
+        for (size_t k = i; k < j; ++k)
+        {
+            const int L = juce::jlimit (1, maxLanes, sl[k]->lane.load (std::memory_order_relaxed)) - 1;
+            used[L] = true;
+            if (! sl[k]->bypass.load (std::memory_order_relaxed)) laneLat[L] += sl[k]->getLatencySamples();
+        }
+        int maxLat = 0;
+        for (int L = 0; L < maxLanes; ++L) if (used[L]) maxLat = juce::jmax (maxLat, laneLat[L]);
+
+        for (int c = 0; c < R; ++c) { groupIn.copyFrom (c, 0, buf, c, 0, n); laneSum.clear (c, 0, n); }
+        for (int L = 0; L < maxLanes; ++L)
+        {
+            if (! used[L]) continue;
+            for (int c = 0; c < R; ++c) laneBuf.copyFrom (c, 0, groupIn, c, 0, n);
+            for (size_t k = i; k < j; ++k)
+                if (juce::jlimit (1, maxLanes, sl[k]->lane.load (std::memory_order_relaxed)) - 1 == L)
+                    runSlot (*sl[k], laneBuf, R, n, soloActive, blockSeconds, pdc);
+            if (pdc && group < maxGroups && maxLat - laneLat[L] > 0)
+                laneDelays[(size_t) group][(size_t) L].process (laneBuf, R, n, maxLat - laneLat[L]);
+            for (int c = 0; c < R; ++c) laneSum.addFrom (c, 0, laneBuf, c, 0, n);
+        }
+        for (int c = 0; c < R; ++c) buf.copyFrom (c, 0, laneSum, c, 0, n);
+    }
+
+    bool Rack::hasCustomRouting() const
+    {
+        for (auto& a : outSources) if (a.load (std::memory_order_relaxed) != 0) return true;
+        const RcuList<PluginSlot>::ReadScope list (slots);
+        for (auto& sl : *list) if (sl->hasCustomSources()) return true;
+        return false;
+    }
+
+    void Rack::ensureRoutingBuffers()
+    {
+        if (routingReady.load() && (int) elemOut.size() == maxRoutedElements && rackIn.getNumSamples() >= blockSize) return;
+        ScopedSuspend suspend (*this);
+        routingReady.store (false);
+        rackIn.setSize (maxRackChannels, juce::jmax (16, blockSize.load()));
+        elemOut.resize ((size_t) maxRoutedElements);
+        for (auto& b : elemOut) b.setSize (maxRackChannels, juce::jmax (16, blockSize.load()));
+        routingReady.store (true);
+    }
+
     void Rack::prepare (double sr, int block)
     {
         ScopedSuspend suspend (*this);
@@ -47,6 +94,13 @@ namespace bal
         laneBuf.setSize (maxRackChannels, blockSize);
         laneSum.setSize (maxRackChannels, blockSize);
         for (auto& g : laneDelays) for (auto& d : g) d.prepare (maxRackChannels);
+        if (routingReady.load() || hasCustomRouting())
+        {
+            rackIn.setSize (maxRackChannels, blockSize);
+            elemOut.resize ((size_t) maxRoutedElements);
+            for (auto& b : elemOut) b.setSize (maxRackChannels, blockSize);
+            routingReady.store (true);
+        }
         inGain.reset (sr, 0.02);  inGain.setCurrentAndTargetValue (dbToGain (inGainDb.load()));
         outGain.reset (sr, 0.02); outGain.setCurrentAndTargetValue (mute.load() ? 0.0f : dbToGain (outGainDb.load()));
         for (auto& s : getSlots())
@@ -141,42 +195,111 @@ namespace bal
                 const double blockSeconds = n / juce::jmax (1.0, sampleRate);
                 const auto chainStart = juce::Time::getHighResolutionTicks();
 
-                int group = 0;
-                for (size_t i = 0; i < sl.size();)
+                bool routed = false;
+                if (routingReady.load (std::memory_order_acquire))
                 {
-                    if (sl[i]->lane.load (std::memory_order_relaxed) <= 0)
+                    for (auto& a : outSources) routed |= a.load (std::memory_order_relaxed) != 0;
+                    for (auto& x : sl) routed |= x->hasCustomSources();
+                }
+                if (routed)
+                {
+                    // Patch libre : chaque élément (plugin en série ou groupe parallèle) lit la somme de ses sources
+                    struct Elem { size_t first, last; };
+                    Elem elems[maxRoutedElements];
+                    int ne = 0;
+                    bool fits = true;
+                    for (size_t i = 0; i < sl.size();)
                     {
-                        runSlot (*sl[i], buffer, R, n, soloActive, blockSeconds, pdc);
-                        ++i; continue;
+                        size_t j = i + 1;
+                        if (sl[i]->lane.load (std::memory_order_relaxed) > 0)
+                            while (j < sl.size() && sl[j]->lane.load (std::memory_order_relaxed) > 0) ++j;
+                        if (ne >= maxRoutedElements) { fits = false; break; }
+                        elems[ne++] = { i, j };
+                        i = j;
                     }
-                    // groupe parallèle : slots consécutifs avec une branche (A, B, C, D)
-                    size_t j = i;
-                    while (j < sl.size() && sl[j]->lane.load (std::memory_order_relaxed) > 0) ++j;
-                    int laneLat[maxLanes] {}; bool used[maxLanes] {};
-                    for (size_t k = i; k < j; ++k)
+                    if (fits)
                     {
-                        const int L = juce::jlimit (1, maxLanes, sl[k]->lane.load (std::memory_order_relaxed)) - 1;
-                        used[L] = true;
-                        if (! sl[k]->bypass.load (std::memory_order_relaxed)) laneLat[L] += sl[k]->getLatencySamples();
+                        for (int c = 0; c < R; ++c) rackIn.copyFrom (c, 0, buffer, c, 0, n);
+                        auto elemOfSlot = [&] (int slotId, int before) -> int
+                        {
+                            for (int e = 0; e < before; ++e)
+                                for (size_t k = elems[e].first; k < elems[e].last; ++k)
+                                    if (sl[k]->getId() == slotId) return e;
+                            return -2;
+                        };
+                        // somme des sources dans dst ; faux si aucune source valide (=> comportement normal)
+                        auto gather = [&] (const std::array<std::atomic<int>, PluginSlot::maxSources>& src, int before, juce::AudioBuffer<float>& dst) -> bool
+                        {
+                            bool any = false;
+                            for (auto& a : src)
+                            {
+                                const int id = a.load (std::memory_order_relaxed);
+                                if (id == 0) continue;
+                                const juce::AudioBuffer<float>* from = nullptr;
+                                if (id == -1) from = &rackIn;
+                                else if (const int e = elemOfSlot (id, before); e >= 0) from = &elemOut[(size_t) e];
+                                if (from == nullptr) continue;
+                                for (int c = 0; c < R; ++c)
+                                {
+                                    if (any) dst.addFrom (c, 0, *from, c, 0, n);
+                                    else dst.copyFrom (c, 0, *from, c, 0, n);
+                                }
+                                any = true;
+                            }
+                            return any;
+                        };
+                        int group = 0;
+                        for (int e = 0; e < ne; ++e)
+                        {
+                            auto& dst = elemOut[(size_t) e];
+                            auto& first = *sl[elems[e].first];
+                            if (! (first.hasCustomSources() && gather (first.sources, e, dst)))
+                            {
+                                const auto& prev = e == 0 ? rackIn : elemOut[(size_t) e - 1];
+                                for (int c = 0; c < R; ++c) dst.copyFrom (c, 0, prev, c, 0, n);
+                            }
+                            if (elems[e].last - elems[e].first == 1 && first.lane.load (std::memory_order_relaxed) <= 0)
+                                runSlot (first, dst, R, n, soloActive, blockSeconds, pdc);
+                            else
+                                processGroup (sl, elems[e].first, elems[e].last, dst, R, n, soloActive, blockSeconds, pdc, group++);
+                        }
+                        bool customOut = false;
+                        for (auto& a : outSources) customOut |= a.load (std::memory_order_relaxed) != 0;
+                        if (! (customOut && gather (outSources, ne, buffer)))
+                        {
+                            const auto& last = ne == 0 ? rackIn : elemOut[(size_t) ne - 1];
+                            for (int c = 0; c < R; ++c) buffer.copyFrom (c, 0, last, c, 0, n);
+                        }
                     }
-                    int maxLat = 0;
-                    for (int L = 0; L < maxLanes; ++L) if (used[L]) maxLat = juce::jmax (maxLat, laneLat[L]);
-
-                    for (int c = 0; c < R; ++c) { groupIn.copyFrom (c, 0, buffer, c, 0, n); laneSum.clear (c, 0, n); }
-                    for (int L = 0; L < maxLanes; ++L)
+                    else
                     {
-                        if (! used[L]) continue;
-                        for (int c = 0; c < R; ++c) laneBuf.copyFrom (c, 0, groupIn, c, 0, n);
-                        for (size_t k = i; k < j; ++k)
-                            if (juce::jlimit (1, maxLanes, sl[k]->lane.load (std::memory_order_relaxed)) - 1 == L)
-                                runSlot (*sl[k], laneBuf, R, n, soloActive, blockSeconds, pdc);
-                        if (pdc && group < maxGroups && maxLat - laneLat[L] > 0)
-                            laneDelays[(size_t) group][(size_t) L].process (laneBuf, R, n, maxLat - laneLat[L]);
-                        for (int c = 0; c < R; ++c) laneSum.addFrom (c, 0, laneBuf, c, 0, n);
+                        int group = 0;
+                        for (size_t i = 0; i < sl.size();)
+                        {
+                            if (sl[i]->lane.load (std::memory_order_relaxed) <= 0) { runSlot (*sl[i], buffer, R, n, soloActive, blockSeconds, pdc); ++i; continue; }
+                            size_t j = i;
+                            while (j < sl.size() && sl[j]->lane.load (std::memory_order_relaxed) > 0) ++j;
+                            processGroup (sl, i, j, buffer, R, n, soloActive, blockSeconds, pdc, group++);
+                            i = j;
+                        }
                     }
-                    for (int c = 0; c < R; ++c) buffer.copyFrom (c, 0, laneSum, c, 0, n);
-                    ++group;
-                    i = j;
+                }
+                else
+                {
+                    int group = 0;
+                    for (size_t i = 0; i < sl.size();)
+                    {
+                        if (sl[i]->lane.load (std::memory_order_relaxed) <= 0)
+                        {
+                            runSlot (*sl[i], buffer, R, n, soloActive, blockSeconds, pdc);
+                            ++i; continue;
+                        }
+                        // groupe parallèle : slots consécutifs avec une branche (A, B, C, D)
+                        size_t j = i;
+                        while (j < sl.size() && sl[j]->lane.load (std::memory_order_relaxed) > 0) ++j;
+                        processGroup (sl, i, j, buffer, R, n, soloActive, blockSeconds, pdc, group++);
+                        i = j;
+                    }
                 }
 
                 const float load = (float) (juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - chainStart) / blockSeconds);
@@ -309,6 +432,11 @@ namespace bal
             for (int c = 0; c < maxRackChannels; ++c) ex.add (juce::String::toHexString ((juce::int64) extraOutputs[(size_t) c].load()));
             v.setProperty ("extraOutputs", ex.joinIntoString (","), nullptr);
         }
+        {
+            juce::StringArray os;
+            for (auto& a : outSources) if (const int x = a.load(); x != 0) os.add (juce::String (x));
+            if (! os.isEmpty()) v.setProperty ("outSources", os.joinIntoString (","), nullptr);
+        }
         for (auto& s : getSlots()) v.appendChild (s->toValueTree (includeState), nullptr);
         return v;
     }
@@ -335,6 +463,10 @@ namespace bal
             if (c < outs.size()) r->outputMap[(size_t) c].store (outs[c].getIntValue());
             const auto ex = juce::StringArray::fromTokens (v["extraOutputs"].toString(), ",", "");
             if (c < ex.size()) r->extraOutputs[(size_t) c].store ((juce::uint64) ex[c].getHexValue64());
+        }
+        {
+            const auto os = juce::StringArray::fromTokens (v.getProperty ("outSources", "").toString(), ",", "");
+            for (int k = 0; k < os.size() && k < PluginSlot::maxSources; ++k) r->outSources[(size_t) k].store (os[k].getIntValue());
         }
         r->prepare (sr, block);
         for (auto sv : v)

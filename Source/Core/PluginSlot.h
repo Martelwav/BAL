@@ -64,6 +64,14 @@ namespace bal
         std::atomic<bool> bypass { false }, mute { false }, solo { false };
         /** Branche parallèle : 0 = en série, 1..4 = branche A..D d'un groupe parallèle. */
         std::atomic<int> lane { 0 };
+        /** Patch libre (vue câblage) : d'où vient l'entrée de ce plugin (ou de son groupe parallèle).
+            0 = case vide ; -1 = entrée du rack ; > 0 = sortie du plugin (ou du groupe) qui a cet identifiant.
+            Toutes les cases vides = comportement normal (sortie de l'élément précédent). Plusieurs sources = somme. */
+        static constexpr int maxSources = 4;
+        std::array<std::atomic<int>, maxSources> sources {};
+        bool hasCustomSources() const   { for (auto& x : sources) if (x.load (std::memory_order_relaxed) != 0) return true; return false; }
+        juce::String sourcesToString() const;
+        void sourcesFromString (const juce::String& s);
         std::atomic<float> inGainDb { 0.0f }, outGainDb { 0.0f }, mix { 1.0f };
         ChannelMode channelMode = ChannelMode::automatic;
         RoutingMode routingMode = RoutingMode::automatic;

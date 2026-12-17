@@ -95,6 +95,14 @@ namespace bal
         /** Remplace un slot (ex. rechargement) sans interruption de la chaîne. */
         void replaceSlot (int index, std::shared_ptr<PluginSlot> slot);
 
+        /** Patch libre de la sortie de la chaîne (mêmes conventions que PluginSlot::sources ; tout à 0 =
+            sortie du dernier élément). */
+        std::array<std::atomic<int>, PluginSlot::maxSources> outSources {};
+        bool hasCustomRouting() const;
+        /** Prépare les tampons du patch libre (thread message, à appeler avant d'activer un patch). */
+        void ensureRoutingBuffers();
+        static constexpr int maxRoutedElements = 24;
+
         /** Latence de la chaîne (branches parallèles : la plus longue). */
         int getTotalLatencySamples() const;
 
@@ -143,7 +151,11 @@ namespace bal
         std::atomic<int> numChannels { 2 };
         double sampleRate = 48000.0;
         std::atomic<int> blockSize { 512 };
-        juce::AudioBuffer<float> buffer, groupIn, laneBuf, laneSum;
+        juce::AudioBuffer<float> buffer, groupIn, laneBuf, laneSum, rackIn;
+        std::vector<juce::AudioBuffer<float>> elemOut;     // patch libre : sortie de chaque élément
+        std::atomic<bool> routingReady { false };
+        void processGroup (const std::vector<std::shared_ptr<PluginSlot>>& sl, size_t i, size_t j, juce::AudioBuffer<float>& buf,
+                           int R, int n, bool soloActive, double blockSeconds, bool pdc, int group);
         std::array<std::array<DelayLine, maxLanes>, maxGroups> laneDelays;
         juce::SmoothedValue<float> inGain { 1.0f }, outGain { 1.0f };
 

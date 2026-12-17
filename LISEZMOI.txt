@@ -1,4 +1,4 @@
-BAL — La Boîte A Live 1.8.5
+BAL — La Boîte A Live 1.8.6
 made by French AV
 
 Hôte de plugins pour le spectacle vivant, gratuit et open source (AGPLv3).
@@ -7,7 +7,7 @@ Logiciel fourni tel quel : testez-le avant votre premier show.
 
 INSTALLATION
 ------------
-Windows : lancez « Installer BAL 1.8.5.exe ». Aucun droit administrateur n'est nécessaire.
+Windows : lancez « Installer BAL 1.8.6.exe ». Aucun droit administrateur n'est nécessaire.
   Le logiciel n'est pas signé : si Windows affiche « Windows a protégé votre ordinateur »,
   cliquez sur « Informations complémentaires » puis « Exécuter quand même ».
 Mac : ouvrez l'archive, glissez « La Boite A Live » dans Applications.
@@ -18,7 +18,27 @@ Une session de démonstration (racks, snapshots, cue list, pads et sons) est fou
 Windows : Documents\BAL\Exemples\Demo_Concert.bal      Mac : dans l'image disque / l'archive.
 
 
+NOUVEAUTÉS 1.8.6
+----------------
+- Lecteur audio, « EQ · Comp » : vrai EQ paramétrique 5 bandes (cloche, plateaux, passe-haut / passe-bas)
+  avec courbe néon et points à glisser (molette = largeur Q, double-clic = bande on / off), compresseur
+  avec courbe de transfert, genou et vumètres IN / GR / OUT. Les anciens réglages sont repris.
+- Lecteur audio : glisser-déposer d'un cue de la cue list vers un pad (copie), d'un pad vers la cue list,
+  d'un pad vers un autre pad (échange), et réordonner la cue list à la souris.
+- Multipiste : un fichier à une autre fréquence que le moteur (ex. 48 kHz sur un moteur à 96 kHz) est
+  rééchantillonné à la lecture : plus de lecture accélérée.
+- Multipiste : cliquer sur une piste affiche sa forme d'onde (et le nom du fichier qui sera lu) ; cliquer
+  dans la forme d'onde place le curseur, même à l'arrêt. STOP garde maintenant la position (DÉBUT pour
+  revenir à 0). Des fichiers de longueurs différentes jouent jusqu'au plus long, les plus courts se taisent.
+- Multipiste blindé : tests de robustesse (fréquences, boucle, 6 canaux, fichiers illisibles, accès concurrents).
+- BAL BusComp : nouveau vumètre néon (arc segmenté, aiguille, mémoire de crête, IN / OUT).
+- Vue câblage du rack : glisser un plugin sur un autre les empile en parallèle (branches), le glisser dans
+  le vide le remet en série. Patch libre : glisser d'un port de sortie (●) vers un port d'entrée pour
+  sauter un ou plusieurs plugins, relier un plugin à un autre ou sommer plusieurs sources ; clic droit
+  sur un port d'entrée = câblage par défaut. Les sauts ne sont pas compensés en latence.
+
 NOUVEAUTÉS 1.8.5
+----------------
 - Garde-fou décrochages : en DirectSound / Windows Audio, une entrée sur une autre carte que la sortie
   (ex. micro interne + haut-parleurs USB) fait dériver les horloges et le son décroche en continu.
   BAL le signale dans Réglages > Audio et, si les décrochages s'accumulent, repasse tout seul en sortie

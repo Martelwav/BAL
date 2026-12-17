@@ -357,6 +357,7 @@ namespace bal
         v.setProperty ("mute", mute.load(), nullptr);
         v.setProperty ("solo", solo.load(), nullptr);
         v.setProperty ("lane", lane.load(), nullptr);
+        if (hasCustomSources()) v.setProperty ("sources", sourcesToString(), nullptr);
         v.setProperty ("inGain", inGainDb.load(), nullptr);
         v.setProperty ("outGain", outGainDb.load(), nullptr);
         v.setProperty ("mix", mix.load(), nullptr);
@@ -377,10 +378,27 @@ namespace bal
         return v;
     }
 
+    juce::String PluginSlot::sourcesToString() const
+    {
+        juce::StringArray a;
+        for (auto& x : sources) if (const int v = x.load(); v != 0) a.add (juce::String (v));
+        return a.joinIntoString (",");
+    }
+
+    void PluginSlot::sourcesFromString (const juce::String& str)
+    {
+        const auto a = juce::StringArray::fromTokens (str, ",", "");
+        int k = 0;
+        for (auto& x : sources) x.store (0);
+        for (auto& t : a)
+            if (const int v = t.trim().getIntValue(); v != 0 && k < maxSources) sources[(size_t) k++].store (v);
+    }
+
     void PluginSlot::applySettings (const juce::ValueTree& v)
     {
         bypass.store ((bool) v.getProperty ("bypass", false));
         lane.store (juce::jlimit (0, 4, (int) v.getProperty ("lane", 0)));
+        sourcesFromString (v.getProperty ("sources", "").toString());
         mute.store ((bool) v.getProperty ("mute", false));
         solo.store ((bool) v.getProperty ("solo", false));
         inGainDb.store ((float) v.getProperty ("inGain", 0.0f));
