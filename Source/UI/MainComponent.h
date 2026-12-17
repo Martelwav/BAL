@@ -19,7 +19,7 @@ namespace bal::ui
             settingsBtn.setTooltip (BAL_TR ("Ouvrir les réglages audio pour choisir ou rebrancher la carte son"));
             addAndMakeVisible (hideBtn);
             addChildComponent (syncBtn);
-            syncBtn.setTooltip (BAL_TR ("Sépare l'entrée et la sortie en deux moteurs et synchronise leurs horloges (rééchantillonnage adaptatif)"));
+
             hideBtn.setTooltip (BAL_TR ("Masquer jusqu'au prochain changement d'état"));
         }
         void setAlerts (const std::vector<Session::EngineAlert>& a, bool blinkOn)
@@ -28,9 +28,15 @@ namespace bal::ui
             for (auto& x : a) key << x.engineId << (int) x.state << x.message << "|";
             if (key != lastKey) { lastKey = key; dismissed = false; }
             alerts = a; blink = blinkOn;
-            splitEngine = 0;
+            splitEngine = syncEngine = 0;
             for (auto& x : a) if (x.canSplit) splitEngine = x.engineId;
-            if (syncBtn.isVisible() != (splitEngine != 0)) { syncBtn.setVisible (splitEngine != 0); resized(); }
+            for (auto& x : a)
+                if (x.kind == Session::EngineAlert::Kind::health && x.state != AudioEngine::Health::ok && syncEngine == 0) syncEngine = x.engineId;
+            if (splitEngine != 0) syncEngine = 0;
+            syncBtn.setTooltip (splitEngine != 0 ? BAL_TR ("Sépare l'entrée et la sortie en deux moteurs et synchronise leurs horloges (rééchantillonnage adaptatif)")
+                                                 : BAL_TR ("Ferme et rouvre la carte son, calée sur la fréquence du driver : remet à zéro les tampons et les décrochages"));
+            const bool show = splitEngine != 0 || syncEngine != 0;
+            if (syncBtn.isVisible() != show) { syncBtn.setVisible (show); resized(); }
             repaint();
         }
         bool shouldShow() const { return ! alerts.empty() && ! dismissed; }
@@ -86,7 +92,7 @@ namespace bal::ui
             if (syncBtn.isVisible()) syncBtn.setBounds (r.removeFromRight (150));
         }
         juce::TextButton settingsBtn { BAL_TR ("Réglages audio") }, hideBtn { BAL_TR ("Masquer") }, syncBtn { BAL_TR ("Synchroniser") };
-        int splitEngine = 0;
+        int splitEngine = 0, syncEngine = 0;
         bool dismissed = false;
     private:
         std::vector<Session::EngineAlert> alerts;

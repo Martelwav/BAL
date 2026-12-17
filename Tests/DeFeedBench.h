@@ -429,6 +429,40 @@ namespace defeedbench
             howlAfterN = totN; howlAfterH = totH;
             std::cout << "  +6 dB : sifflements après 3 s : notches " << totN << " (perte moyenne " << lossN / (float) rooms.size() << " dB), hybride " << totH << "\n";
         }
+        // KILL THEM ALL : même situation (+6 dB) puis plus dur (+10 dB), notches et hybride, normal vs Kill
+        int killLater[2] = { 0, 0 }, normLater10 = 0, killLater10 = 0; float killLoss = 0;
+        {
+            int i = 0;
+            for (auto [type, seed] : rooms)
+            {
+                const float thr = refs[(size_t) i++];
+                for (float over : { 6.0f, 10.0f })
+                {
+                    auto cst = [&] (double) { return (double) (thr + over); };
+                    for (int kill = 0; kill <= 1; ++kill)
+                        for (int mode = 1; mode >= 0; --mode)
+                        {
+                            if (over == 6.0f && kill == 0) continue;   // déjà mesuré plus haut
+                            auto d = make (mode);
+                            setP (*d, "kill", (float) kill);
+                            const auto st = runLoop (d.get(), type, seed, false, 30.0, cst, 1.0);
+                            int later = 0;
+                            for (size_t k = 3; k < st.howlPerStep.size(); ++k) later += st.howlPerStep[k];
+                            const float loss = meanLossDb (*d);
+                            std::cout << "    +" << (int) over << " dB " << names[type] << " #" << seed << (mode == 1 ? " notches" : " hybride")
+                                      << (kill ? " KILL" : "") << " : sifflements après 3 s " << later << ", perte voix " << juce::String (loss, 1) << " dB\n";
+                            if (over == 6.0f && kill) { killLater[mode] += later; if (mode == 1) killLoss += loss; }
+                            if (over == 10.0f && mode == 1) (kill ? killLater10 : normLater10) += later;
+                        }
+                }
+            }
+            std::cout << "  KILL +6 dB : sifflements après 3 s : notches " << killLater[1] << " (normal " << howlAfterN << ", perte moyenne "
+                      << killLoss / (float) rooms.size() << " dB), hybride " << killLater[0] << " (normal " << howlAfterH << ")\n";
+            std::cout << "  +10 dB notches : normal " << normLater10 << " / KILL " << killLater10 << "\n";
+            check (killLater[1] <= howlAfterN && killLater10 <= normLater10,
+                   juce::String::fromUTF8 ("DeFeed Kill them all : moins de sifflements qu'en mode normal (+6 dB : ") + juce::String (killLater[1]) + " / "
+                   + juce::String (howlAfterN) + ", +10 dB : " + juce::String (killLater10) + " / " + juce::String (normLater10) + ")");
+        }
         const float gN = sumN / (float) nRooms, gH = sumH / (float) nRooms;
         std::cout << "  MOYENNE : notches +" << gN << " dB net (gain atteint + perte voix) (" << sumHowlN << " sifflements), hybride +" << gH << " dB (" << sumHowlH << " sifflements)\n";
 

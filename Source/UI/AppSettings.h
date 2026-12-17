@@ -27,5 +27,6 @@ namespace bal
         static bool daylight()        { return get().getBoolValue ("daylight", false); }
         static bool sandboxDefault()  { return get().getBoolValue ("sandboxDefault", false); }
         static bool pluginsOnTop()    { return get().getBoolValue ("pluginsOnTop", false); }
+        static bool matchDriverRate() { return get().getBoolValue ("matchDriverRate", true); }
     };
 }

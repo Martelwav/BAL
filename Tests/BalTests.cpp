@@ -733,6 +733,52 @@ static void multitrackTests (bal::PluginManager& pm)
     check (e2 < 1.0e-4, BAL_TR ("Relecture directe vers la sortie 2 (entrées des racks inchangées)"));
     mt.stop();
 
+    // glisser-déposer : un fichier stéréo externe + un fichier de la prise, à partir de la piste 2
+    {
+        const auto ext = dir.getChildFile ("externe");
+        ext.createDirectory();
+        const auto st = ext.getChildFile ("Synth.wav");
+        {
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (st.createOutputStream().release());
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (os.get(), SR, 2, 24, {}, 0));
+            os.release();
+            const int n = (int) SR * 2;
+            juce::AudioBuffer<float> b (2, n);
+            for (int i = 0; i < n; ++i)
+            {
+                b.setSample (0, i, 0.3f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 500.0 * i / SR));
+                b.setSample (1, i, 0.3f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 700.0 * i / SR));
+            }
+            w->writeFromAudioSampleBuffer (b, 0, n);
+        }
+        juce::StringArray skipped;
+        const int filled = mt.assignFiles ({ st.getFullPathName(), files[2].getFullPathName(), ext.getChildFile ("notes.txt").getFullPathName() }, 1, skipped);
+        check (filled == 3 && mt.assigned[1].file == st && mt.assigned[1].channel == 0 && mt.assigned[2].channel == 1 && mt.assigned[3].file == files[2]
+               && mt.tracks[2].name == "Synth R" && mt.tracks[3].name == "Voix lead",
+               BAL_TR ("Glisser-déposer : stéréo réparti sur 2 pistes, noms repris (") + juce::String (filled) + BAL_TR (" pistes)"));
+        mt.tracks[2].output = 1;
+        mt.tracks[0].output = 7; mt.tracks[1].output = 7; mt.tracks[3].output = 7;
+        check (mt.startPlaybackAssigned (err) && mt.isPlayingAssigned(), BAL_TR ("Lecture des fichiers glissés ") + err);
+        double e3 = 0; int checked = 0;
+        for (int pos = 0; pos < 24000; pos += bs)
+        {
+            if ((pos / bs) % 16 == 0) juce::Thread::sleep (3);
+            out.clear();
+            mt.processInputs (eid, in.getArrayOfReadPointers(), 4, vptr.data(), 64, out.getArrayOfWritePointers(), 2, bs);
+            if (pos > 8192) for (int i = 0; i < bs; ++i, ++checked)
+                e3 = std::max (e3, (double) std::abs (out.getSample (1, i) - 0.3f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 700.0 * (pos + i) / SR)));
+        }
+        check (checked > 0 && e3 < 1.0e-4, BAL_TR ("Fichiers glissés : canal R du fichier stéréo relu sur la sortie 2 (erreur max ") + juce::String (e3, 6) + ")");
+        mt.stop();
+        auto vt = mt.toValueTree();
+        bal::MultitrackRecorder copy (s);
+        copy.fromValueTree (vt);
+        check (copy.numAssignedFiles() == 3 && copy.assigned[2].channel == 1, BAL_TR ("Fichiers glissés gardés dans la session"));
+        mt.clearAssignedFiles();
+        mt.tracks[0].output = 1; mt.tracks[1].output = 5;
+    }
+
     // sauvegarde
     auto v = s.toValueTree();
     bal::Session s2 (pm);
@@ -1074,7 +1120,7 @@ static void v17Tests (bal::PluginManager& pm)
         auto st = rs.handle ("GET", "/api/state?pin=2468", "t");
         auto js = juce::JSON::parse (st.body);
         check (st.status == 200 && js["cues"].size() == 1 && js["cues"][0]["note"] == "Top" && js["snapshots"].size() == 2
-               && js["pads"].size() == bal::AudioPlayer::numPads && (bool) js["racks"][0]["mute"],
+               && js["pads"].size() == s.player->getNumActivePads() && (bool) js["racks"][0]["mute"],
                BAL_TR ("Télécommande : état complet (cues, notes, pads, snapshots, racks)"));
         rs.handle ("GET", "/api/cmd?pin=2468&action=mute&rack=" + juce::String (r->getId()) + "&on=0", "t");
         rs.handle ("GET", "/api/cmd?pin=2468&action=snap&i=1", "t");

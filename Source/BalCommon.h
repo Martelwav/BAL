@@ -139,3 +139,16 @@ namespace bal
         while (cur < id && ! c.compare_exchange_weak (cur, id)) {}
     }
 }
+
+namespace bal
+{
+    /** Ajoute VST3/AU/LV2… au gestionnaire de formats (API changée à partir de JUCE 8.0.11+). */
+    inline void addDefaultPluginFormats (juce::AudioPluginFormatManager& fm)
+    {
+       #if JUCE_MODULE_AVAILABLE_juce_audio_processors_headless
+        juce::addDefaultFormatsToManager (fm);
+       #else
+        fm.addDefaultFormats();
+       #endif
+    }
+}

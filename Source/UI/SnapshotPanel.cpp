@@ -205,7 +205,7 @@ namespace bal::ui
         }
 
         auto buttons = r.removeFromBottom (96);
-        auto row1 = buttons.removeFromTop (28), row2 = buttons.removeFromTop (28), row3 = buttons.removeFromTop (28);
+        auto row1 = buttons.removeFromTop (32), row2 = buttons.removeFromTop (32), row3 = buttons.removeFromTop (32);
         storeBtn.setBounds (row1.removeFromLeft (row1.getWidth() / 2).reduced (2));
         updateBtn.setBounds (row1.reduced (2));
         recallBtn.setBounds (row2.removeFromLeft (row2.getWidth() / 3).reduced (2));

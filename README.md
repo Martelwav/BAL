@@ -2,12 +2,12 @@
 
 <img src="Resources/icon.png" width="128" alt="logo BAL">
 
-*made by French AV 🇫🇷 · logiciel libre (AGPLv3) · version 1.8.3*
+*made by French AV 🇫🇷 · logiciel libre (AGPLv3) · version 1.8.4*
 
 Hôte de plugins pour le spectacle vivant (Windows / macOS, Linux en bonus), dans l'esprit de Live Professor :
 chaînes de plugins VST3 / AU / LV2, plusieurs moteurs audio simultanés, sandbox anti-crash,
 snapshots, contrôle MIDI / OSC avec learn, automations et cues sur timecode LTC / MTC,
-une banque de 10 plugins maison à faible latence, et un lecteur audio façon QLab (cue list + 16 pads).
+une banque de 10 plugins maison à faible latence, et un lecteur audio façon QLab (cue list + jusqu'à 64 pads).
 
 ![BAL](docs/screenshot-main.png)
 
@@ -107,7 +107,7 @@ une banque de 10 plugins maison à faible latence, et un lecteur audio façon QL
 - **Forme d'onde et points d'entrée / sortie** pour chaque cue et chaque pad : repères E et S
   déplaçables, la partie gardée en mémoire suit le point d'entrée (départ toujours instantané).
 - **Fenêtre séparée** : le lecteur peut quitter la fenêtre principale (2e écran) et y revenir.
-- **16 pads** : bascule (appui = lecture / stop), one-shot ou relance ; MIDI / OSC learn par pad
+- **Pads (grille de 2 x 2 à 8 x 8, fenêtre séparée possible)** : bascule (appui = lecture / stop), one-shot ou relance ; MIDI / OSC learn par pad
   (pratique avec les pads d'un contrôleur).
 - Chaque cue / pad joue sur **les sorties de votre choix** (paire stéréo ou sortie mono) et sur le moteur
   de votre choix. WAV, AIFF, FLAC, MP3, OGG ; rééchantillonnage automatique.
@@ -144,7 +144,7 @@ une banque de 10 plugins maison à faible latence, et un lecteur audio façon QL
 
 ## Installation
 
-Installeurs fournis : **Windows** `Installer BAL 1.8.3.exe` (sans droits administrateur, ASIO inclus).
+Installeurs fournis : **Windows** `Installer BAL 1.8.4.exe` (sans droits administrateur, ASIO inclus).
 Pour macOS, voir ci-dessous (pipeline GitHub ou compilation sur Mac). Guide rapide : `LISEZMOI.txt`.
 
 ### Installeurs Windows et macOS via GitHub (recommandé)

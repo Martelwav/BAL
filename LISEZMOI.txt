@@ -1,4 +1,4 @@
-BAL — La Boîte A Live 1.8.3
+BAL — La Boîte A Live 1.8.4
 made by French AV
 
 Hôte de plugins pour le spectacle vivant, gratuit et open source (AGPLv3).
@@ -7,7 +7,7 @@ Logiciel fourni tel quel : testez-le avant votre premier show.
 
 INSTALLATION
 ------------
-Windows : lancez « Installer BAL 1.8.3.exe ». Aucun droit administrateur n'est nécessaire.
+Windows : lancez « Installer BAL 1.8.4.exe ». Aucun droit administrateur n'est nécessaire.
   Le logiciel n'est pas signé : si Windows affiche « Windows a protégé votre ordinateur »,
   cliquez sur « Informations complémentaires » puis « Exécuter quand même ».
 Mac : ouvrez l'archive, glissez « La Boite A Live » dans Applications.
@@ -17,6 +17,38 @@ Mac : ouvrez l'archive, glissez « La Boite A Live » dans Applications.
 Une session de démonstration (racks, snapshots, cue list, pads et sons) est fournie :
 Windows : Documents\BAL\Exemples\Demo_Concert.bal      Mac : dans l'image disque / l'archive.
 
+
+NOUVEAUTÉS 1.8.4
+----------------
+- Pilote « Windows Audio » (WASAPI) fiabilisé :
+  * Moteur JUCE mis à jour (corrections WASAPI : taille de buffer, changement de fréquence externe qui
+    pouvait couper l'audio définitivement).
+  * Si le réglage enregistré est refusé, BAL réessaie après une courte pause (périphérique pas encore
+    libéré), puis avec la fréquence et le buffer par défaut du périphérique, puis en sortie seule si
+    l'entrée et la sortie sont réglées à des fréquences différentes dans le panneau Son de Windows.
+  * La surveillance ne déclare plus « muette » une carte qui met du temps à démarrer, et la reconnexion
+    automatique n'annule plus un changement fait dans Réglages > Audio. Reconnexions espacées (2 à 10 s).
+- Synchronisation des moteurs (DirectSound et Windows Audio) :
+  * Option « Caler automatiquement la fréquence du moteur sur celle du driver » (Réglages > Audio,
+    activée par défaut) : à l'ouverture, après un changement de carte, et quand des décrochages
+    persistent, BAL lit la fréquence réglée dans le panneau Son de Windows et rouvre le moteur à cette
+    fréquence. Plus besoin de redéclarer le moteur.
+  * Bouton « Synchroniser sur le driver » dans Réglages > Audio, et bouton « Synchroniser » dans le
+    bandeau orange quand un moteur est instable : ferme et rouvre la carte proprement.
+- DeFeed : bouton rouge « KILL THEM ALL ». Filtres plus larges et plus profonds, sensibilité maximale,
+  aucune protection des notes : tous les départs de larsen sont coupés, au prix du timbre.
+  Banc d'essai, gain 6 dB au-dessus du seuil : 2 sifflements au lieu de 159 (Notches), 0 au lieu de 38
+  (Hybride) ; la voix perd environ 11 dB en moyenne.
+- Timeline : boutons plus grands et plus lisibles (ils passent sur deux lignes si la fenêtre est étroite).
+  Textes des boutons agrandis dans tout le logiciel.
+- Multipiste : glissez des fichiers audio (WAV, AIFF, FLAC…) ou un dossier sur les pistes pour relire un
+  multipiste enregistré ailleurs. Un fichier stéréo occupe deux pistes (L / R). Choix « Fichiers
+  glissés-déposés » dans la liste des prises.
+- Éditeur de pad / cue : zoom sur la forme d'onde avec les boutons + / - / Tout, ou Ctrl + molette
+  (la molette seule fait défiler quand on est zoomé).
+- Pads : taille de grille au choix (de 2 x 2 à 8 x 8, jusqu'à 64 pads) et bouton « Fenêtre pads » pour
+  les mettre dans leur propre fenêtre, la cue list prenant alors toute la largeur. La télécommande suit
+  la grille choisie.
 
 NOUVEAUTÉS 1.8.3
 ----------------
@@ -161,7 +193,7 @@ DÉMARRAGE RAPIDE
 5. Snapshots (à droite) : « Stocker », puis PRÉC. / SUIV. ou Program Change MIDI.
 6. Onglet « Lecteur audio » (Ctrl/Cmd+2) : « Ajouter des sons » ou glissez vos fichiers dans la liste.
    GO (barre d'espace) lance le cue en standby. Chaque cue a sa sortie, son volume, ses fondus,
-   sa boucle et son enchaînement. 16 pads : clic pour jouer ; clic droit > « Réglages du pad ».
+   sa boucle et son enchaînement. Pads (grille au choix, « Fenêtre pads ») : clic pour jouer ; clic droit > « Réglages du pad ».
    Dans l'inspecteur, la forme d'onde montre les repères E (entrée) et S (sortie) : glissez-les pour
    ne jouer qu'une partie du son (double-clic ou « Tout le fichier » pour revenir au fichier entier).
    « Fenêtre séparée » ouvre le lecteur dans sa propre fenêtre (2e écran) ; fermez-la pour le rattacher.

@@ -499,11 +499,11 @@ namespace bal::ui
     {
         const auto style = b.getProperties()["style"].toString();
         if ((style == "go" || style == "danger") && h >= 44) return titleFont (juce::jmin (30.0f, h * 0.42f));
-        return uiFont (juce::jmin (b.getWidth() < 66 ? 12.5f : 15.0f, h * 0.52f), true);
+        return uiFont (juce::jmin (b.getWidth() < 56 ? 13.5f : 16.0f, h * 0.55f), true);
     }
 
     juce::Font BalLookAndFeel::getPopupMenuFont()          { return uiFont (16.0f); }
-    juce::Font BalLookAndFeel::getComboBoxFont (juce::ComboBox&) { return uiFont (14.0f); }
+    juce::Font BalLookAndFeel::getComboBoxFont (juce::ComboBox&) { return uiFont (15.0f); }
     juce::Font BalLookAndFeel::getLabelFont (juce::Label& l) { return l.getFont(); }
 
     void BalLookAndFeel::drawComboBox (juce::Graphics& g, int w, int h, bool, int, int, int, int, juce::ComboBox& box)
@@ -531,7 +531,7 @@ namespace bal::ui
             g.fillRect (r.removeFromBottom (2.0f).reduced (8.0f, 0));
         }
         g.setColour (front ? col::text : col::dim);
-        g.setFont (uiFont (14.0f, true));
+        g.setFont (uiFont (15.0f, true));
         g.drawText (b.getButtonText(), b.getLocalBounds(), juce::Justification::centred);
     }
 

@@ -25,6 +25,9 @@ namespace bal::ui
         void select (std::shared_ptr<AudioCue> c);
         void repaintPads();
         void setDetached (bool d);
+        /** Pads dans leur propre fenêtre (2e écran, régie…) : la cue list prend alors toute la largeur. */
+        void detachPads (bool detach);
+        bool arePadsDetached() const { return padWindow != nullptr; }
 
         /** Appelé quand l'utilisateur demande la fenêtre séparée / le rattachement. */
         std::function<bool (const juce::KeyPress&)> onKey;
@@ -38,6 +41,7 @@ namespace bal::ui
         class Inspector;
         class Pad;
         class Waveform;
+        class PadGrid;
 
     private:
         void changeListenerCallback (juce::ChangeBroadcaster*) override;
@@ -53,7 +57,9 @@ namespace bal::ui
         std::unique_ptr<CueList> list;
         std::unique_ptr<Inspector> inspector;
         juce::OwnedArray<Pad> pads;
-        juce::Label standbyCaption, standbyLabel, listCaption, padsCaption, padsHelp;
+        std::unique_ptr<PadGrid> padGrid;
+        std::unique_ptr<juce::DocumentWindow> padWindow;
+        juce::Label standbyCaption, standbyLabel, listCaption;
         std::unique_ptr<juce::FileChooser> chooser;
         juce::Rectangle<int> padArea, goArea, noteArea;
         juce::String standbyNote;

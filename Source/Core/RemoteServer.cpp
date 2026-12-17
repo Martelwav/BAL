@@ -295,7 +295,8 @@ namespace bal
         root->setProperty ("standby", pl.standby);
 
         juce::Array<juce::var> pads;
-        for (int i = 0; i < AudioPlayer::numPads; ++i)
+        root->setProperty ("padCols", pl.padCols);
+        for (int i = 0; i < pl.getNumActivePads(); ++i)
         {
             if (auto& p = pl.pads[(size_t) i])
             {

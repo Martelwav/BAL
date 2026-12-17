@@ -727,6 +727,7 @@ namespace bal
                 if (et.hasProperty ("device")) dev = juce::parseXML (et["device"].toString());
                 const auto err = e->initialise (dev.get());
                 if (err.isNotEmpty()) errors.add (et["name"].toString() + " : " + err);
+                else if (e->lastOpenNote.isNotEmpty()) errors.add (et["name"].toString() + " : " + e->lastOpenNote);
             }
             if (! e->isDeviceOpen() || e->loadedDeviceState.isEmpty()) e->loadedDeviceState = et["device"].toString();
             if (! e->hasEverOpened())
@@ -1389,6 +1390,7 @@ namespace bal
             for (auto& e : engines)
             {
                 const auto h = e->checkHealth();
+                if (const auto n = e->takeNotice(); n.isNotEmpty()) notify (e->name + " : " + n);
                 auto& last = lastEngineHealth[e->getId()];
                 if (h.state != last)
                 {

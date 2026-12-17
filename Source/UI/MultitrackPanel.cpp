@@ -31,6 +31,9 @@ namespace bal::ui
             name.setTextToShowWhenEmpty (owner.mt.defaultTrackName (i), col::faint);
             name.onTextChange = [this] { track().name = name.getText(); owner.session.markDirty(); };
             name.setTooltip (BAL_TR ("Nom de la piste : il est inscrit dans le fichier WAV et dans son nom"));
+            if (auto& a = owner.mt.assigned[(size_t) i]; a.file != juce::File())
+                name.setTooltip (BAL_TR ("Fichier glissé : ") + a.file.getFullPathName()
+                                 + (a.channel > 0 ? BAL_TR (" (canal ") + juce::String (a.channel + 1) + ")" : juce::String()));
             mute.setButtonText ("M"); solo.setButtonText ("S");
             styleToggle (mute, col::red); styleToggle (solo, col::yellow);
             mute.onClick = [this] { track().mute = mute.getToggleState(); };
@@ -371,6 +374,12 @@ namespace bal::ui
         styleCaption (cEngine, BAL_TR ("MOTEUR AUDIO")); styleCaption (cTracks, BAL_TR ("NOMBRE DE PISTES")); styleCaption (cFormat, "FORMAT WAV");
         styleCaption (cTake, BAL_TR ("NOM DE LA PRISE")); styleCaption (cTakes, BAL_TR ("PRISE À RELIRE"));
         styleCaption (listCaption, BAL_TR ("PISTES"));
+        listCaption.setTooltip (BAL_TR ("Glissez des fichiers audio ou un dossier sur les pistes pour relire un multipiste déjà enregistré"));
+        dropHint.setText (BAL_TR ("Glissez ici des fichiers audio ou un dossier pour relire un multipiste existant"), juce::dontSendNotification);
+        dropHint.setFont (uiFont (13.0f));
+        dropHint.setColour (juce::Label::textColourId, col::dim);
+        dropHint.setMinimumHorizontalScale (0.7f);
+        addAndMakeVisible (dropHint);
         styleCaption (hdrName, BAL_TR ("NOM (inscrit dans le WAV)"));
         styleCaption (hdrIn, BAL_TR ("ENTRÉE CARTE SON (REC)"));
         styleCaption (hdrOut, BAL_TR ("SORTIE CARTE SON (LECTURE)"));
@@ -416,7 +425,13 @@ namespace bal::ui
         takesBox.setTextWhenNothingSelected (BAL_TR ("(aucune prise)"));
         takesBox.onChange = [this]
         {
-            const int i = takesBox.getSelectedItemIndex();
+            if (takesBox.getSelectedId() == assignedItemId)
+            {
+                if (mt.getState() == MultitrackRecorder::State::stopped)
+                    takeInfo.setText (BAL_TR ("Fichiers glissés-déposés : ") + juce::String (mt.numAssignedFiles()) + BAL_TR (" pistes"), juce::dontSendNotification);
+                return;
+            }
+            const int i = takesBox.getSelectedId() - 1;
             if (juce::isPositiveAndBelow (i, takes.size()) && mt.getState() == MultitrackRecorder::State::stopped)
                 takeInfo.setText (BAL_TR ("Prise : ") + takes[i].getFileName() + juce::String::fromUTF8 ("  ·  ") + juce::String (MultitrackRecorder::takeFiles (takes[i]).size()) + BAL_TR (" pistes"),
                                   juce::dontSendNotification);
@@ -428,7 +443,7 @@ namespace bal::ui
         inputsSeq.onClick = [this] { for (int i = 0; i < mt.getNumTracks(); ++i) { mt.tracks[(size_t) i].input = i; mt.tracks[(size_t) i].output = i; } rebuildRows(); };
         namesFromTake.onClick = [this]
         {
-            const int i = takesBox.getSelectedItemIndex();
+            const int i = takesBox.getSelectedId() - 1;
             if (juce::isPositiveAndBelow (i, takes.size())) { mt.loadNamesFromTake (takes[i]); rebuildRows(); }
         };
         inputsSeq.setTooltip (BAL_TR ("Piste N = entrée N et destination N"));
@@ -467,13 +482,24 @@ namespace bal::ui
     void MultitrackPanel::refreshTakes()
     {
         const auto previous = takesBox.getText();
+        const bool wasAssigned = takesBox.getSelectedId() == assignedItemId;
         takes = mt.listTakes();
         takesBox.clear (juce::dontSendNotification);
+        if (mt.hasAssignedFiles())
+        {
+            takesBox.addItem (BAL_TR ("Fichiers glissés-déposés (") + juce::String (mt.numAssignedFiles()) + BAL_TR (" pistes)"), assignedItemId);
+            if (! takes.isEmpty()) takesBox.addSeparator();
+        }
         for (int i = 0; i < takes.size(); ++i) takesBox.addItem (takes[i].getFileName(), i + 1);
+        if (mt.hasAssignedFiles() && (wasAssigned || mt.isPlayingAssigned() || takes.isEmpty()))
+        {
+            takesBox.setSelectedId (assignedItemId, juce::sendNotificationSync);
+            return;
+        }
         int sel = 0;
         for (int i = 0; i < takes.size(); ++i)
             if (takes[i] == mt.getLastRecordedTake() || takes[i].getFileName() == previous) { sel = i; if (takes[i] == mt.getLastRecordedTake()) break; }
-        if (! takes.isEmpty()) takesBox.setSelectedItemIndex (sel, juce::sendNotificationSync);
+        if (! takes.isEmpty()) takesBox.setSelectedId (sel + 1, juce::sendNotificationSync);
     }
 
     void MultitrackPanel::rebuildRows()
@@ -518,10 +544,19 @@ namespace bal::ui
     void MultitrackPanel::playOrStop()
     {
         if (mt.getState() != MultitrackRecorder::State::stopped) { stop(); return; }
-        const int i = takesBox.getSelectedItemIndex();
+        if (takesBox.getSelectedId() == assignedItemId)
+        {
+            juce::String err;
+            if (! mt.startPlaybackAssigned (err))
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, BAL_TR ("Multipiste"), err);
+            rebuildRows();
+            updateTransport();
+            return;
+        }
+        const int i = takesBox.getSelectedId() - 1;
         if (! juce::isPositiveAndBelow (i, takes.size()))
         {
-            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, BAL_TR ("Multipiste"), BAL_TR ("Enregistrez d'abord une prise, ou choisissez le dossier des prises."));
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, BAL_TR ("Multipiste"), BAL_TR ("Enregistrez d'abord une prise, choisissez le dossier des prises, ou glissez des fichiers audio sur les pistes."));
             return;
         }
         juce::String err;
@@ -612,8 +647,82 @@ namespace bal::ui
         g.fillRoundedRectangle (list, 6.0f);
     }
 
+    int MultitrackPanel::trackAt (int y) const
+    {
+        if (rows.isEmpty()) return 0;
+        const int yy = y - viewport.getY() + viewport.getViewPositionY();
+        if (y < viewport.getY()) return 0;
+        for (int i = 0; i < rows.size(); ++i)
+            if (yy < rows[i]->getBottom()) return i;
+        return rows.size();   // sous la dernière piste : on ajoute à la suite
+    }
+
+    bool MultitrackPanel::isInterestedInFileDrag (const juce::StringArray& files)
+    {
+        if (liveLocked.load()) return false;
+        for (auto& f : files)
+            if (juce::File (f).isDirectory() || MultitrackRecorder::isAudioFile (juce::File (f))) return true;
+        return false;
+    }
+
+    void MultitrackPanel::fileDragMove (const juce::StringArray&, int, int y)
+    {
+        const int t = trackAt (y);
+        if (t != dropTrack) { dropTrack = t; repaint(); }
+    }
+
+    void MultitrackPanel::filesDropped (const juce::StringArray& files, int, int y)
+    {
+        const int first = trackAt (y);
+        dropTrack = -2;
+        if (mt.getState() == MultitrackRecorder::State::recording)
+        {
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, BAL_TR ("Multipiste"), BAL_TR ("Arrêtez l'enregistrement avant de glisser des fichiers."));
+            repaint();
+            return;
+        }
+        const bool wasPlaying = mt.getState() == MultitrackRecorder::State::playing;
+        mt.stop();
+        // une nouvelle série commence vide, sauf si on complète des fichiers déjà glissés
+        if (takesBox.getSelectedId() != assignedItemId) mt.clearAssignedFiles();
+        juce::StringArray skipped;
+        const int n = mt.assignFiles (files, first, skipped);
+        session.markDirty();
+        rebuildRows();
+        refreshTakes();
+        takesBox.setSelectedId (assignedItemId, juce::sendNotificationSync);
+        if (n > 0 && wasPlaying) playOrStop();
+        updateTransport();
+        if (! skipped.isEmpty())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, BAL_TR ("Multipiste"),
+                BAL_TR ("Fichiers ignorés (illisibles ou au-delà de 64 pistes) :\n") + skipped.joinIntoString ("\n"));
+        repaint();
+    }
+
     void MultitrackPanel::paintOverChildren (juce::Graphics& g)
     {
+        if (dropTrack >= -1)
+        {
+            // glisser en cours : liseré sur la liste et repère de la piste de départ
+            auto list = viewport.getBounds().toFloat().expanded (3.0f);
+            g.setColour (col::accent.withAlpha (0.12f));
+            g.fillRoundedRectangle (list, 6.0f);
+            g.setColour (col::accent);
+            g.drawRoundedRectangle (list, 6.0f, 2.5f);
+            int yLine = viewport.getY();
+            if (juce::isPositiveAndBelow (dropTrack, rows.size()))
+                yLine = viewport.getY() + rows[dropTrack]->getY() - viewport.getViewPositionY();
+            else if (! rows.isEmpty())
+                yLine = viewport.getY() + rows.getLast()->getBottom() - viewport.getViewPositionY();
+            yLine = juce::jlimit (viewport.getY(), viewport.getBottom() - 2, yLine);
+            g.fillRect (viewport.getX(), yLine - 1, viewport.getWidth(), 3);
+            g.setFont (uiFont (15.0f, true));
+            const auto msg = BAL_TR ("Déposer : fichiers à partir de la piste ") + juce::String (juce::jmin (dropTrack, MultitrackRecorder::maxTracks - 1) + 1);
+            auto tag = juce::Rectangle<int> (viewport.getX() + 8, juce::jmin (yLine + 4, viewport.getBottom() - 28), 420, 24);
+            g.setColour (col::bg.withAlpha (0.9f)); g.fillRoundedRectangle (tag.toFloat(), 5.0f);
+            g.setColour (col::accent); g.drawText (msg, tag.reduced (8, 0), juce::Justification::centredLeft);
+        }
+
         // pastille d'enregistrement sur le bouton REC (clignote pendant l'enregistrement)
         auto rb = recBtn.getBounds().toFloat();
         const bool on = mt.getState() == MultitrackRecorder::State::recording;
@@ -679,6 +788,7 @@ namespace bal::ui
         auto bar = r.removeFromTop (30);
         listCaption.setBounds (bar.removeFromLeft (80));
         for (auto* b : { &namesFromTake, &inputsSeq, &armNone, &armAll }) { b->setBounds (bar.removeFromRight (130).reduced (2, 2)); bar.removeFromRight (2); }
+        dropHint.setBounds (bar.reduced (8, 0));
         diskLabel.setBounds (r.removeFromBottom (20));
         {
             // en-têtes alignés sur les colonnes des pistes

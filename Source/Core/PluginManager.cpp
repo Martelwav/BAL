@@ -51,7 +51,7 @@ namespace bal
     //==========================================================================
     PluginManager::PluginManager()
     {
-        formatManager.addDefaultFormats();
+        bal::addDefaultPluginFormats (formatManager);
         knownPlugins.setCustomScanner (std::make_unique<OutOfProcessScanner>());
         loadKnownList();
     }

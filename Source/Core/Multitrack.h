@@ -67,6 +67,22 @@ namespace bal
         /** Démarre l'enregistrement pour une fréquence / un nombre d'entrées donnés (utilisé aussi par les tests). */
         bool startRecordingWith (double sampleRate, int numInputs, juce::String& error);
         bool startPlayback (const juce::File& takeFolder, juce::String& error);
+        /** Relit les fichiers glissés-déposés sur les pistes (multipiste enregistré ailleurs). */
+        bool startPlaybackAssigned (juce::String& error);
+
+        /** Fichiers audio glissés-déposés sur les pistes : un fichier (et un canal de ce fichier) par piste.
+            Un fichier stéréo ou multicanal occupe autant de pistes que de canaux. */
+        struct AssignedFile { juce::File file; int channel = 0; };
+        std::array<AssignedFile, maxTracks> assigned;
+        bool hasAssignedFiles() const;
+        int numAssignedFiles() const;
+        void clearAssignedFiles();
+        /** Place les fichiers (ou le contenu des dossiers) à partir de la piste `firstTrack`. Retourne le
+            nombre de pistes remplies ; `skipped` reçoit les fichiers illisibles. */
+        int assignFiles (const juce::StringArray& paths, int firstTrack, juce::StringArray& skipped);
+        /** Vrai si la lecture en cours vient des fichiers glissés-déposés. */
+        bool isPlayingAssigned() const             { return playingAssigned; }
+        static bool isAudioFile (const juce::File& f);
         void stop();
         State getState() const                     { return state.load(); }
         double getPositionSeconds() const;
@@ -113,7 +129,10 @@ namespace bal
 
     private:
         void timerCallback() override;
-        void buildOverviewAsync (const juce::File& take);
+        void buildOverviewAsync (const juce::File& take, const juce::Array<juce::File>& files);
+        struct Source { int track; juce::File file; int channel; };
+        bool startPlaybackSources (const std::vector<Source>& sources, const juce::File& take, juce::String& error);
+        bool playingAssigned = false;
         void loadLoopHeads();
 
         struct Recording
@@ -126,6 +145,8 @@ namespace bal
         {
             std::vector<std::unique_ptr<juce::AudioFormatReader>> readers;   // BufferingAudioReader
             std::vector<int> trackIndex;                                      // piste correspondante
+            std::vector<juce::File> files;                                    // fichier source de chaque lecteur
+            std::vector<int> channels;                                        // canal lu dans ce fichier
             juce::int64 length = 0;
             double sampleRate = 48000.0;
             juce::AudioBuffer<float> scratch { 1, 8192 };

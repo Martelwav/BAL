@@ -18,7 +18,7 @@ namespace bal
         public:
             SandboxWorker() : Thread ("BAL sandbox audio")
             {
-                formats.addDefaultFormats();
+                bal::addDefaultPluginFormats (formats);
             }
 
             ~SandboxWorker() override

@@ -48,8 +48,9 @@ namespace bal::ui
         alertBar.syncBtn.onClick = [this]
         {
             juce::String msg;
-            session.splitEngineDevices (alertBar.splitEngine, msg);
-            session.notify (msg);
+            if (alertBar.splitEngine != 0) session.splitEngineDevices (alertBar.splitEngine, msg);
+            else if (auto* e = session.findEngineExact (alertBar.syncEngine)) msg = e->name + " : " + e->syncToDriver();
+            if (msg.isNotEmpty()) session.notify (msg);
         };
         alertBar.hideBtn.onClick = [this] { alertBar.dismissed = true; alertBar.setVisible (false); alertWasShown = false; resized(); };
         settingsBtn.setTooltip (BAL_TR ("Réglages : audio, plugins, MIDI / OSC, timecode, sandbox"));

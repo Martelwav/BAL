@@ -106,7 +106,12 @@ namespace bal
                         private juce::Timer
     {
     public:
-        static constexpr int numPads = 16;
+        /** Capacité maximale de pads (grille jusqu'à 8 x 8). */
+        static constexpr int numPads = 64;
+        /** Grille affichée (colonnes x lignes) : seuls les pads de cette grille sont visibles et pilotables. */
+        int padCols = 4, padRows = 4;
+        int getNumActivePads() const { return juce::jlimit (1, numPads, padCols * padRows); }
+        void setPadGrid (int cols, int rows);
         static constexpr int maxVoices = 64;
 
         explicit AudioPlayer (Session& s);

@@ -97,6 +97,25 @@ namespace bal
     private:
         void changeListenerCallback (juce::ChangeBroadcaster*) override;
         void prepareRacksOnMessageThread();
+    public:
+        /** Ouvre un périphérique en essayant des variantes si le réglage exact échoue (pause puis
+            nouvel essai, fréquence/buffer par défaut, sortie seule). Thread message uniquement. */
+        juce::String openDeviceRobust (const juce::String& type, juce::AudioDeviceManager::AudioDeviceSetup setup);
+        /** Remarque laissée par la dernière ouverture de repli (vide si le réglage exact a marché). */
+        juce::String lastOpenNote;
+
+        /** Caler automatiquement la fréquence du moteur sur celle du driver (réglage de l'application). */
+        static inline std::atomic<bool> matchDriverRate { true };
+        /** Fréquence réellement utilisée par le pilote / le mélangeur du système pour ce périphérique
+            (Windows : DirectSound et Windows Audio partagé suivent la fréquence du panneau Son).
+            0 si inconnue (ASIO, CoreAudio, ALSA… : le moteur impose déjà sa fréquence au matériel). */
+        double probeDriverSampleRate();
+        /** « Synchroniser » : ferme et rouvre le périphérique, calé sur la fréquence du driver si elle est
+            connue. Remet à zéro les tampons et la dérive. Retourne un message pour le journal. */
+        juce::String syncToDriver();
+        /** Message à publier dans le journal (calage automatique…), vidé à la lecture. */
+        juce::String takeNotice()                           { auto n = notice; notice = {}; return n; }
+    private:
 
         const int id;
         juce::AudioDeviceManager deviceManager;
@@ -112,7 +131,11 @@ namespace bal
         std::atomic<juce::uint64> callbackCount { 0 };
         std::atomic<bool> deviceErrorFlag { false };
         juce::uint64 lastSeenCallbacks = 0;
-        double lastCallbackProgressMs = 0.0, lastReconnectMs = 0.0;
+        double lastCallbackProgressMs = 0.0, lastReconnectMs = 0.0, lastUserChangeMs = 0.0, lastAutoOpenMs = 0.0;
+        std::atomic<double> deviceStartMs { 0.0 };
+        bool reconnecting = false;
+        double autoMatchAtMs = 0.0, lastAutoSyncMs = 0.0;
+        juce::String notice;
         int lastXruns = -1, reconnectAttempts = 0;
         std::vector<double> xrunTimes;
         bool hasGoodSetup = false;

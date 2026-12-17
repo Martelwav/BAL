@@ -195,6 +195,7 @@
       : `<div class="empty-msg">${tr("noCues")}</div>`;
 
     // pads
+    $("padgrid").style.gridTemplateColumns = `repeat(${Math.max(1, Math.min(8, s.padCols || 4))},1fr)`;
     $("padgrid").innerHTML = s.pads.map((p, i) => p
       ? `<button class="pad${p.playing ? " playing" : ""}" data-pad="${i}"><span class="pc" style="background:${p.colour}"></span>
            <span class="pn">${i + 1}</span><span class="pt">${esc(p.name)}</span>

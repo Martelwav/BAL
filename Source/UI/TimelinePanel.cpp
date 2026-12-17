@@ -86,27 +86,33 @@ namespace bal::ui
 
         void resized() override
         {
-            auto bar = getLocalBounds().removeFromTop (28).reduced (4, 2);
-            recBtn.setBounds (bar.removeFromLeft (110)); bar.removeFromLeft (4);
-            playBtn.setBounds (bar.removeFromLeft (130)); bar.removeFromLeft (4);
-            followBtn.setBounds (bar.removeFromLeft (80)); bar.removeFromLeft (12);
-            addCueBtn.setBounds (bar.removeFromLeft (150));
-            bar.removeFromLeft (12);
-            selectTool.setBounds (bar.removeFromLeft (92)); bar.removeFromLeft (4);
-            grid.setBounds (bar.removeFromLeft (130)); bar.removeFromLeft (4);
-            for (auto* b : { &copyBtn, &cutBtn, &pasteBtn, &delBtn }) { b->setBounds (bar.removeFromLeft (62)); bar.removeFromLeft (3); }
-            bar.removeFromLeft (10);
-            addLaneBtn.setBounds (bar.removeFromLeft (124)); bar.removeFromLeft (4);
-            addLastBtn.setBounds (bar.removeFromLeft (136));
-            zoomOut.setBounds (bar.removeFromRight (70));
-            bar.removeFromRight (4);
-            zoomIn.setBounds (bar.removeFromRight (70));
+            // Barre d'outils en grands boutons (34 px), répartie sur plusieurs lignes si la fenêtre
+            // est trop étroite plutôt que de rétrécir les libellés.
+            const int btnH = 34, gap = 6, w = getWidth() - 8;
+            struct Item { juce::Component* c; int width; int spaceBefore; };
+            const Item items[] = {
+                { &recBtn, 150, 0 }, { &playBtn, 176, gap }, { &followBtn, 100, gap }, { &addCueBtn, 176, 14 },
+                { &selectTool, 120, 14 }, { &grid, 150, gap },
+                { &copyBtn, 86, gap }, { &cutBtn, 86, gap }, { &pasteBtn, 86, gap }, { &delBtn, 86, gap },
+                { &addLaneBtn, 150, 14 }, { &addLastBtn, 168, gap },
+                { &zoomIn, 90, 14 }, { &zoomOut, 90, gap } };
+            int x = 4, y = 4;
+            for (auto& it : items)
+            {
+                const int sp = x > 4 ? it.spaceBefore : 0;
+                if (x > 4 && x + sp + it.width > w) { x = 4; y += btnH + 4; }
+                else x += sp;
+                it.c->setBounds (x, y, it.width, btnH);
+                x += it.width;
+            }
+            const int newH = y + btnH + 4;
+            if (newH != toolbarH) { toolbarH = newH; repaint(); }
         }
 
         void paint (juce::Graphics& g) override
         {
             g.fillAll (col::bg);
-            auto area = getLocalBounds().withTrimmedTop (30);
+            auto area = getLocalBounds().withTrimmedTop (toolbarH);
             auto ruler = area.removeFromTop (rulerH);
             auto cueRow = area.removeFromTop (cueH);
             const auto content = area;
@@ -116,7 +122,7 @@ namespace bal::ui
             g.setColour (col::panel);
             g.fillRect (ruler);
             g.setColour (col::dim);
-            g.setFont (10.0f);
+            g.setFont (12.5f);
             const double step = niceStep (viewLength / 8.0);
             for (double t = std::floor (viewStart / step) * step; t < viewStart + viewLength; t += step)
             {
@@ -256,7 +262,7 @@ namespace bal::ui
             dragLane = -1; dragPoint = -1; dragCue = -1;
             grabKeyboardFocus();
             const double t = snap (xToTime ((float) e.x));
-            if (e.x > headerW && e.y >= 30 + rulerH && ! e.mods.isPopupMenu() && (selectTool.getToggleState() || e.mods.isShiftDown()))
+            if (e.x > headerW && e.y >= toolbarH + rulerH && ! e.mods.isPopupMenu() && (selectTool.getToggleState() || e.mods.isShiftDown()))
             {
                 selecting = true;
                 selAnchor = juce::jmax (0.0, t);
@@ -267,12 +273,12 @@ namespace bal::ui
                 repaint();
                 return;
             }
-            if (e.x > headerW && e.y >= 30 + rulerH) pasteAt = juce::jmax (0.0, t);
+            if (e.x > headerW && e.y >= toolbarH + rulerH) pasteAt = juce::jmax (0.0, t);
             const int lane = laneAt (e.y);
             const juce::ScopedLock sl (session.automation->lock);
             auto& lanes = session.automation->lanes;
 
-            if (e.y >= 30 && e.y < 30 + rulerH && e.x > headerW)
+            if (e.y >= toolbarH && e.y < toolbarH + rulerH && e.x > headerW)
             {
                 if (session.timecode.getSource() == TimecodeManager::Source::internal) session.timecode.locate (t);
                 return;
@@ -384,7 +390,7 @@ namespace bal::ui
             for (auto* b : std::initializer_list<const juce::Component*> { &playBtn, &followBtn, &zoomIn, &zoomOut })
                 if (screenHit (*b, p)) return true;
             const auto local = getLocalPoint (nullptr, p);
-            return isShowing() && local.y >= 30 && local.y < 30 + rulerH && local.x > headerW;   // règle : se déplacer
+            return isShowing() && local.y >= toolbarH && local.y < toolbarH + rulerH && local.x > headerW;   // règle : se déplacer
         }
 
         void addCue()
@@ -476,6 +482,7 @@ namespace bal::ui
             });
         }
 
+        int toolbarH = 42;
         juce::TextButton addLaneBtn { "+ Automation" }, addLastBtn { BAL_TR ("+ Dernier touché") };
         int hoverLane = -1;
         juce::Point<float> hoverPos;
@@ -694,21 +701,21 @@ namespace bal::ui
 
         float timeToX (double t) const { return (float) headerW + (float) ((t - viewStart) / viewLength) * (float) (getWidth() - headerW); }
         double xToTime (float x) const { return viewStart + (x - (float) headerW) / (float) juce::jmax (1, getWidth() - headerW) * viewLength; }
-        bool isCueRow (int y) const    { return y >= 30 + rulerH && y < 30 + rulerH + cueH; }
+        bool isCueRow (int y) const    { return y >= toolbarH + rulerH && y < toolbarH + rulerH + cueH; }
         int laneAt (int y) const
         {
-            const int top = 30 + rulerH + cueH;
+            const int top = toolbarH + rulerH + cueH;
             if (y < top) return -1;
             const int l = (y - top) / laneH;
             return l < (int) session.automation->lanes.size() ? l : -1;
         }
         juce::Rectangle<float> laneCurveArea (int lane) const
         {
-            const int top = 30 + rulerH + cueH + lane * laneH;
+            const int top = toolbarH + rulerH + cueH + lane * laneH;
             return juce::Rectangle<int> (headerW, top, getWidth() - headerW, laneH).reduced (0, 6).toFloat();
         }
 
-        static constexpr int headerW = 200, rulerH = 20, cueH = 22, laneH = 48;
+        static constexpr int headerW = 200, rulerH = 24, cueH = 28, laneH = 52;
         Session& session;
         SnapshotPanel& snaps;
         double viewStart = 0.0, viewLength = 120.0;
@@ -756,7 +763,7 @@ namespace bal::ui
         void resized() override
         {
             auto r = getLocalBounds().reduced (4);
-            auto bar = r.removeFromTop (26);
+            auto bar = r.removeFromTop (34);
             clearBtn.setBounds (bar.removeFromRight (140));
             help.setBounds (bar);
             list.setBounds (r);
@@ -914,7 +921,7 @@ namespace bal::ui
         performance = new Performance (s);
         tabs.addTab (BAL_TR ("Performances (latence / CPU)"), col::bg, performance, true);
         tabs.addTab (BAL_TR ("Journal"), col::bg, logView, true);
-        tabs.setTabBarDepth (26);
+        tabs.setTabBarDepth (34);
         addAndMakeVisible (tabs);
     }
 

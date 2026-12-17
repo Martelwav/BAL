@@ -32,6 +32,7 @@ namespace bal
         {
             APVTS::ParameterLayout l;
             auto g = makeGroup ("main", "DeFeed");
+            g->addChild (makeBool  ("kill", "KILL THEM ALL", false));
             g->addChild (makeFloat ("amount", "Amount", 0.0f, 100.0f, 70.0f, 0.0f, "%"));
             g->addChild (makeFloat ("sens", "Sensitivity", 0.0f, 100.0f, 70.0f, 0.0f, "%"));
             g->addChild (makeFloat ("maxred", "Max Reduction", 3.0f, 40.0f, 30.0f, 0.0f, "dB", 0.5f));
@@ -53,7 +54,7 @@ namespace bal
         {
             pAmount = raw ("amount"); pSens = raw ("sens"); pMax = raw ("maxred"); pReact = raw ("react");
             pRec = raw ("recovery"); pLo = raw ("lo"); pHi = raw ("hi"); pListen = raw ("listen");
-            pMode = raw ("mode"); pXover = raw ("xover"); pHold = raw ("hold");
+            pMode = raw ("mode"); pXover = raw ("xover"); pHold = raw ("hold"); pKill = raw ("kill");
             for (auto& r : reductionView) r.store (0.0f);
         }
 
@@ -286,7 +287,12 @@ namespace bal
             const int K = detN / 2, H = histLen;
             const double binHz = sampleRate / detN;
             const double frameRate = sampleRate / detHop;
-            const float amount = v (pAmount) * 0.01f, sens = v (pSens) * 0.01f, maxRed = v (pMax);
+            // KILL THEM ALL : priorité absolue au larsen, au détriment du timbre (sensibilité maximale,
+            // pas de protection des notes, filtres larges et profonds, confirmation sur une seule trame)
+            const bool kill = vb (pKill);
+            const float amount = kill ? juce::jmax (0.9f, v (pAmount) * 0.01f) : v (pAmount) * 0.01f;
+            const float sens = kill ? juce::jmax (0.95f, v (pSens) * 0.01f) : v (pSens) * 0.01f;
+            const float maxRed = kill ? juce::jmax (36.0f, v (pMax)) : v (pMax);
             const int kLo = juce::jmax (4, (int) (v (pLo) / binHz)), kHi = juce::jmin (K - 14, (int) (v (pHi) / binHz) + 1);
             const float promMin = 14.0f - 8.0f * sens;          // émergence minimale (dB) : 8,4 dB par défaut
             const float riseMin = 4.5f - 2.0f * sens;           // montée minimale d'un départ (dB)
@@ -367,9 +373,9 @@ namespace bal
 
             const int holdFrames = (int) (v (pHold) * frameRate);
             const bool forever = v (pHold) >= 299.0f;
-            const int deepenFrames = juce::jmax (2, (int) (0.045 * frameRate));   // > fenêtre d'analyse + boucle
+            const int deepenFrames = juce::jmax (2, (int) ((kill ? 0.025 : 0.045) * frameRate));   // > fenêtre d'analyse + boucle
             const int trendFrames = juce::jmax (2, (int) (0.025 * frameRate));
-            const float baseDepth = 8.0f + 4.0f * amount;
+            const float baseDepth = kill ? 18.0f + 6.0f * amount : 8.0f + 4.0f * amount;
 
             // un larsen franc est en cours : ses produits de distorsion (enceinte saturée) ne sont pas des larsens
             float howlDb = -200.0f, howlHz = 0.0f;
@@ -432,7 +438,7 @@ namespace bal
                 if (! fb) continue;
                 const float f = why == 4 ? fEm : fIf;
                 const bool emergency = mk > -20.0f && detProm[(size_t) k] > 24.0f;
-                if (! emergency)
+                if (! emergency && ! kill)
                 {
                     // harmonique n d'une note : ses voisines (n-1)/n et (n+1)/n existent, à un rapport EXACT
                     static constexpr double ratios[] = { 2.0, 0.5, 1.5, 2.0 / 3.0, 4.0 / 3.0, 0.75, 1.25, 0.8, 1.2, 5.0 / 6.0, 7.0 / 6.0, 6.0 / 7.0, 1.0 / 3.0 };
@@ -447,11 +453,12 @@ namespace bal
                     for (int j = juce::jmax (0, sb - 1); j <= juce::jmin (N / 2, sb + 1); ++j) specAllow[(size_t) j] = 1.0f;
                 }
                 const uint8_t e = (uint8_t) (detEvid[(size_t) (k - 1)] | detEvid[(size_t) k] | detEvid[(size_t) (k + 1)]);
-                if (((e & 1) + ((e >> 1) & 1) + ((e >> 2) & 1) + ((e >> 3) & 1)) < 2) continue;   // confirmé sur 2 trames sur 4
+                if (((e & 1) + ((e >> 1) & 1) + ((e >> 2) & 1) + ((e >> 3) & 1)) < (kill ? 1 : 2)) continue;   // confirmé sur 2 trames sur 4
 
                 // coupe-bande : existant (on le recentre), voisin (on l'élargit), ou nouveau
                 const float sdF = ifSd (k, 12);
-                const float q = juce::jlimit (5.0f, 40.0f, f / juce::jmax (10.0f * sdF + 6.0f, f / 40.0f));
+                float q = juce::jlimit (5.0f, 40.0f, f / juce::jmax (10.0f * sdF + 6.0f, f / 40.0f));
+                if (kill) q = juce::jlimit (2.0f, 6.0f, q * 0.25f);     // ~1/4 à 2/3 d'octave
                 Notch* n = nullptr;
                 for (auto& nt : notches)
                     if (nt.active && std::abs (nt.freq - f) < juce::jmax ((float) binHz * 0.8f, 0.35f * nt.freq / nt.q)) { n = &nt; break; }
@@ -464,14 +471,14 @@ namespace bal
                     {
                         if (! nt.active) continue;
                         const float edgeDist = std::abs (nt.freq - f) - 0.5f * nt.freq / nt.q;
-                        if (edgeDist < f / 14.0f && edgeDist < best && nt.q > 4.0f) { best = edgeDist; nb = &nt; }
+                        if (edgeDist < f / (kill ? 6.0f : 14.0f) && edgeDist < best && nt.q > (kill ? 1.2f : 4.0f)) { best = edgeDist; nb = &nt; }
                     }
                     if (nb != nullptr)
                     {
                         const float lo = juce::jmin (f - 0.5f * f / q, nb->freq - 0.5f * nb->freq / nb->q);
                         const float hi = juce::jmax (f + 0.5f * f / q, nb->freq + 0.5f * nb->freq / nb->q);
                         const float fc = 0.5f * (lo + hi);
-                        if (fc / (hi - lo) < 4.0f) nb = nullptr;   // pas plus large qu'un tiers d'octave : sinon nouveau filtre
+                        if (fc / (hi - lo) < (kill ? 1.2f : 4.0f)) nb = nullptr;   // pas plus large qu'un tiers d'octave : sinon nouveau filtre
                     }
                     if (nb != nullptr)
                     {
@@ -480,8 +487,8 @@ namespace bal
                         const float fc = 0.5f * (lo + hi);
                         if (debug) std::printf ("  [%.2fs] ELARGIT %.1f Hz (Q %.1f) + %.1f Hz -> %.1f Hz Q %.1f\n", frameCounter / frameRate, nb->freq, nb->q, f, fc, juce::jmax (1.5f, fc / (hi - lo)));
                         nb->freq = fc;
-                        nb->q = juce::jmax (4.0f, fc / (hi - lo));
-                        nb->depthDb = juce::jmax (juce::jmin (nb->depthDb, -baseDepth), -12.0f);
+                        nb->q = juce::jmax (kill ? 1.2f : 4.0f, fc / (hi - lo));
+                        nb->depthDb = juce::jmax (juce::jmin (nb->depthDb, -baseDepth), kill ? -maxRed : -12.0f);
                         n = nb;
                     }
                 }
@@ -500,7 +507,7 @@ namespace bal
                     *n = Notch();
                     n->active = true; n->freq = f; n->q = q; n->born = frameCounter;
                     const float excess = riseRate * 0.015f;    // excès de gain de boucle estimé (boucle ~15 ms)
-                    n->depthDb = -juce::jmin (maxRed, juce::jmax (baseDepth, excess + 4.0f));
+                    n->depthDb = -juce::jmin (maxRed, juce::jmax (baseDepth, excess + (kill ? 10.0f : 4.0f)));
                     n->lastDeepen = frameCounter;
                     for (auto& b : n->bq) b.reset();
                 }
@@ -509,7 +516,7 @@ namespace bal
                 n->lastEvidence = frameCounter;
                 if (++n->evidenceCount >= (int) (0.05 * frameRate)) n->confirmed = true;
                 // un filtre posé sur une détection brève (peut-être une fausse) ne reste que 2 s
-                n->holdUntil = frameCounter + (n->confirmed ? holdFrames : (int) (2.0 * frameRate));
+                n->holdUntil = frameCounter + (n->confirmed || kill ? holdFrames : (int) (2.0 * frameRate));
             }
 
             if (debug && frameCounter % (int) (frameRate * 0.5) == 0)
@@ -548,12 +555,13 @@ namespace bal
                 const bool tonal = detProm[(size_t) kp] >= promMin && (ifSteady || loudHowl)
                                    && (! howling || (detMag[(size_t) kp] > howlDb - 12.0f && ! isProduct (fo)));
                 if (recent && settled && tonal && frameCounter - nt.lastDeepen >= deepenFrames
-                    && Mx (kp, 0) - Mx (kp, deepenFrames) > (nt.confirmed ? -3.0f : 1.0f))   // larsen avéré : ne retombe pas ; sinon : monte encore
+                    && Mx (kp, 0) - Mx (kp, deepenFrames) > (nt.confirmed || kill ? -3.0f : 1.0f))   // larsen avéré : ne retombe pas ; sinon : monte encore
                 {
                     const float off = std::abs (fo - nt.freq) / bwHz;
-                    const float qMin = 3.0f, wideCap = 18.0f;    // au plus large : ~1/2 octave, -18 dB
+                    const float qMin = kill ? 1.2f : 3.0f, wideCap = kill ? maxRed : 18.0f;    // au plus large : ~1/2 octave, -18 dB (Kill : ~1 octave, sans plafond)
+                    const float step = kill ? 6.0f : 4.0f;
                     if (off < 0.2f || nt.q <= qMin)
-                        nt.depthDb = juce::jmax (nt.q < 8.0f ? -juce::jmin (maxRed, wideCap) : -maxRed, nt.depthDb - 4.0f);
+                        nt.depthDb = juce::jmax (nt.q < 8.0f ? -juce::jmin (maxRed, wideCap) : -maxRed, nt.depthDb - step);
                     else
                     {
                         const float lo = juce::jmin (nt.freq - 0.5f * bwHz, fo - 0.35f * bwHz);
@@ -589,7 +597,10 @@ namespace bal
         void processFrame (int nCh)
         {
             const int K = N / 2;
-            const float amount = v (pAmount) * 0.01f, sens = v (pSens) * 0.01f, maxRed = v (pMax);
+            const bool kill = vb (pKill);
+            const float amount = kill ? juce::jmax (0.9f, v (pAmount) * 0.01f) : v (pAmount) * 0.01f;
+            const float sens = kill ? 1.0f : v (pSens) * 0.01f;
+            const float maxRed = kill ? juce::jmax (36.0f, v (pMax)) : v (pMax);
             const float stabThresh = 0.92f - 0.30f * sens;       // 0.92 .. 0.62
             const float promThresh = 18.0f - 12.0f * sens;       // 18 .. 6 dB
             const float levelFloor = -75.0f + 15.0f * (1.0f - sens);
@@ -636,7 +647,7 @@ namespace bal
                     const float s = juce::jlimit (0.0f, 1.0f, (ch.stab[(size_t) k] - stabThresh) / juce::jmax (0.02f, 1.0f - stabThresh));
                     const float p = juce::jlimit (0.0f, 1.0f, (prom - promThresh) / 6.0f);
                     const bool loud = ch.magDb[(size_t) k] > -20.0f && prom > 20.0f;   // urgence : sifflement franc
-                    red[(size_t) k] = juce::jmax (red[(size_t) k], s * p * (loud ? 1.0f : specAllow[(size_t) k]));
+                    red[(size_t) k] = juce::jmax (red[(size_t) k], s * p * (loud || kill ? 1.0f : specAllow[(size_t) k]));
                 }
             }
 
@@ -692,7 +703,7 @@ namespace bal
         std::vector<float> window, pers, gains, red, specAllow;
         float specAllowDecay = 0.999f;
         int N = 256, hop = 64, order = 8, pos = 0;
-        std::atomic<float> *pAmount, *pSens, *pMax, *pReact, *pRec, *pLo, *pHi, *pListen, *pMode, *pXover, *pHold;
+        std::atomic<float> *pAmount, *pSens, *pMax, *pReact, *pRec, *pLo, *pHi, *pListen, *pMode, *pXover, *pHold, *pKill = nullptr;
         std::unique_ptr<juce::dsp::FFT> detFft;
         std::vector<float> detWin, detRing, detSpec, detPrevPhase, detMag, detIf, detProm, detMagHist, detIfHist;
         std::vector<double> detCum;

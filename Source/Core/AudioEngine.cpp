@@ -18,10 +18,183 @@ namespace bal
 
     juce::String AudioEngine::initialise (const juce::XmlElement* savedState)
     {
-        auto err = deviceManager.initialise (64, 64, savedState, true);
+        // Ouverture sans repli automatique : si le réglage enregistré échoue (fréquence refusée par
+        // le mixeur Windows, périphérique occupé un instant…), on tente d'abord des variantes du même
+        // périphérique avant de se rabattre sur la carte par défaut.
+        auto err = deviceManager.initialise (64, 64, savedState, false);
+
+        if (err.isNotEmpty() || deviceManager.getCurrentAudioDevice() == nullptr)
+        {
+            if (savedState != nullptr && savedState->hasTagName ("DEVICESETUP"))
+            {
+                juce::AudioDeviceManager::AudioDeviceSetup setup;
+                if (savedState->getStringAttribute ("audioDeviceName").isNotEmpty())
+                    setup.inputDeviceName = setup.outputDeviceName = savedState->getStringAttribute ("audioDeviceName");
+                else
+                {
+                    setup.inputDeviceName  = savedState->getStringAttribute ("audioInputDeviceName");
+                    setup.outputDeviceName = savedState->getStringAttribute ("audioOutputDeviceName");
+                }
+                setup.bufferSize = savedState->getIntAttribute ("audioDeviceBufferSize", 0);
+                setup.sampleRate = savedState->getDoubleAttribute ("audioDeviceRate", 0.0);
+                setup.inputChannels .parseString (savedState->getStringAttribute ("audioDeviceInChans",  "11"), 2);
+                setup.outputChannels.parseString (savedState->getStringAttribute ("audioDeviceOutChans", "11"), 2);
+                setup.useDefaultInputChannels  = ! savedState->hasAttribute ("audioDeviceInChans");
+                setup.useDefaultOutputChannels = ! savedState->hasAttribute ("audioDeviceOutChans");
+
+                const auto err2 = openDeviceRobust (savedState->getStringAttribute ("deviceType"), setup);
+                if (err2.isEmpty()) err = {};
+                else err = err2;
+            }
+
+            if (deviceManager.getCurrentAudioDevice() == nullptr)
+            {
+                const auto errDefault = deviceManager.initialise (64, 64, nullptr, true);
+                if (deviceManager.getCurrentAudioDevice() != nullptr && err.isNotEmpty())
+                    err = BAL_TR ("Carte enregistrée impossible à ouvrir (") + err + BAL_TR (") : carte par défaut utilisée.");
+                else if (errDefault.isNotEmpty())
+                    err = errDefault;
+            }
+        }
+
         deviceManager.addAudioCallback (this);
         lastError = err;
+        lastUserChangeMs = juce::Time::getMillisecondCounterHiRes();
+        autoMatchAtMs = lastUserChangeMs + 1500.0;
         return err;
+    }
+
+    double AudioEngine::probeDriverSampleRate()
+    {
+       #if JUCE_WINDOWS
+        auto* dev = deviceManager.getCurrentAudioDevice();
+        if (dev == nullptr) return 0.0;
+        const auto typeName = dev->getTypeName();
+        if (typeName != "DirectSound" && typeName != "Windows Audio" && typeName != "Windows Audio (Low Latency Mode)") return 0.0;
+        const auto setup = deviceManager.getAudioDeviceSetup();
+
+        // Le mélangeur de Windows impose sa fréquence (panneau Son > Propriétés > Avancé) : on la lit via
+        // WASAPI partagé, sur le même périphérique (les noms DirectSound et WASAPI sont ceux de Windows).
+        std::unique_ptr<juce::AudioIODeviceType> wt (juce::AudioIODeviceType::createAudioIODeviceType_WASAPI (juce::WASAPIDeviceMode::shared));
+        if (wt == nullptr) return 0.0;
+        wt->scanForDevices();
+        auto match = [&] (const juce::String& name, bool input) -> juce::String
+        {
+            if (name.isEmpty()) return {};
+            const auto names = wt->getDeviceNames (input);
+            if (names.contains (name)) return name;
+            for (auto& n : names) if (n.containsIgnoreCase (name) || name.containsIgnoreCase (n)) return n;
+            if (name.containsIgnoreCase ("primary") || name.containsIgnoreCase ("principal"))
+            {
+                const int d = wt->getDefaultDeviceIndex (input);
+                if (juce::isPositiveAndBelow (d, names.size())) return names[d];
+            }
+            return {};
+        };
+        const auto outName = match (setup.outputDeviceName, false);
+        const auto inName = outName.isEmpty() ? match (setup.inputDeviceName, true) : juce::String();
+        if (outName.isEmpty() && inName.isEmpty()) return 0.0;
+        std::unique_ptr<juce::AudioIODevice> probe (wt->createDevice (outName, inName));
+        if (probe == nullptr) return 0.0;
+        juce::BigInteger ins, outs;
+        if (outName.isNotEmpty()) outs.setRange (0, 2, true); else ins.setRange (0, 1, true);
+        double rate = 0.0;
+        if (probe->open (ins, outs, 0.0, 0).isEmpty()) rate = probe->getCurrentSampleRate();   // 0 = fréquence du mélangeur
+        probe->close();
+        return rate;
+       #else
+        return 0.0;
+       #endif
+    }
+
+    juce::String AudioEngine::syncToDriver()
+    {
+        const double now = juce::Time::getMillisecondCounterHiRes();
+        lastAutoSyncMs = now;
+        auto type = deviceManager.getCurrentAudioDeviceType();
+        auto setup = deviceManager.getAudioDeviceSetup();
+        if (deviceManager.getCurrentAudioDevice() == nullptr && hasGoodSetup) { type = goodType; setup = goodSetup; }
+        const double before = deviceManager.getCurrentAudioDevice() != nullptr ? deviceManager.getCurrentAudioDevice()->getCurrentSampleRate() : setup.sampleRate;
+        const double native = probeDriverSampleRate();
+        if (native > 0.0) setup.sampleRate = native;
+
+        reconnecting = true;
+        const auto err = openDeviceRobust (type, setup);
+        reconnecting = false;
+        lastAutoOpenMs = lastReconnectMs = juce::Time::getMillisecondCounterHiRes();
+        lastCallbackProgressMs = lastAutoOpenMs;
+        xrunTimes.clear();
+        lastXruns = -1;
+        deviceErrorFlag.store (false);
+
+        if (err.isNotEmpty()) return BAL_TR ("synchronisation impossible : ") + err;
+        auto* dev = deviceManager.getCurrentAudioDevice();
+        const double after = dev != nullptr ? dev->getCurrentSampleRate() : 0.0;
+        juce::String m = BAL_TR ("périphérique resynchronisé");
+        if (native > 0.0 && std::abs (after - before) > 1.0)
+            m << BAL_TR (" : fréquence calée sur le driver (") << juce::String (before / 1000.0, 1) << " > " << juce::String (after / 1000.0, 1) << " kHz)";
+        else if (after > 0.0)
+            m << " (" << juce::String (after / 1000.0, 1) << " kHz)";
+        if (lastOpenNote.isNotEmpty()) { m << " - " << lastOpenNote; lastOpenNote = {}; }
+        return m;
+    }
+
+    juce::String AudioEngine::openDeviceRobust (const juce::String& type, juce::AudioDeviceManager::AudioDeviceSetup setup)
+    {
+        // Variantes essayées dans l'ordre. Chaque tentative ferme d'abord complètement le périphérique :
+        // AudioDeviceManager ignore sinon un réglage identique au précédent (rien n'est rouvert).
+        auto attempt = [this, &type] (const juce::AudioDeviceManager::AudioDeviceSetup& s) -> juce::String
+        {
+            deviceManager.closeAudioDevice();
+            if (type.isNotEmpty() && deviceManager.getCurrentAudioDeviceType() != type)
+                deviceManager.setCurrentAudioDeviceType (type, false);
+            if (auto* t = deviceManager.getCurrentDeviceTypeObject()) t->scanForDevices();
+            auto e = deviceManager.setAudioDeviceSetup (s, true);
+            if (e.isEmpty() && deviceManager.getCurrentAudioDevice() == nullptr) e = "no device";
+            return e;
+        };
+
+        // 1. réglage demandé
+        auto err = attempt (setup);
+        if (err.isEmpty()) return {};
+        const auto firstErr = err;
+
+        // 2. même réglage après une courte pause : WASAPI refuse souvent la réouverture d'un
+        //    périphérique qui vient d'être libéré (AUDCLNT_E_DEVICE_IN_USE / pas encore relâché).
+        juce::Thread::sleep (250);
+        err = attempt (setup);
+        if (err.isEmpty()) return {};
+
+        // 3. fréquence et buffer par défaut du périphérique (le mode partagé de Windows Audio
+        //    n'accepte que la fréquence réglée dans le panneau Son de Windows).
+        auto s2 = setup;
+        s2.sampleRate = 0.0;
+        s2.bufferSize = 0;
+        err = attempt (s2);
+        if (err.isEmpty())
+        {
+            lastOpenNote = BAL_TR ("Fréquence ou buffer refusés par le pilote : valeurs par défaut du périphérique utilisées.");
+            return {};
+        }
+
+        // 4. sortie seule : entrée et sortie à des fréquences différentes dans Windows (ex. micro à
+        //    44,1 kHz et casque à 48 kHz) empêchent l'ouverture combinée en Windows Audio.
+        if (s2.outputDeviceName.isNotEmpty() && s2.inputDeviceName.isNotEmpty())
+        {
+            auto s3 = s2;
+            s3.inputDeviceName = {};
+            s3.inputChannels.clear();
+            s3.useDefaultInputChannels = false;
+            err = attempt (s3);
+            if (err.isEmpty())
+            {
+                lastOpenNote = BAL_TR ("Entrée « ") + setup.inputDeviceName
+                             + BAL_TR (" » impossible à ouvrir avec cette sortie : réglez-les à la même fréquence dans le panneau Son de Windows, ou utilisez DirectSound / ASIO.");
+                return {};
+            }
+        }
+
+        return firstErr;
     }
 
     std::unique_ptr<juce::XmlElement> AudioEngine::saveDeviceState() const
@@ -190,6 +363,7 @@ namespace bal
 
     void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* dev)
     {
+        deviceStartMs.store (juce::Time::getMillisecondCounterHiRes());
         sampleRate.store (dev->getCurrentSampleRate());
         blockSize.store (dev->getCurrentBufferSizeSamples());
         numInputs.store (dev->getActiveInputChannels().countNumberOfSetBits());
@@ -229,7 +403,13 @@ namespace bal
         if (cb != lastSeenCallbacks) { lastSeenCallbacks = cb; lastCallbackProgressMs = now; }
 
         const bool open = dev != nullptr && dev->isOpen() && dev->isPlaying();
-        const bool silent = open && now - lastCallbackProgressMs > 600.0;   // plus aucun bloc audio
+        // Le démarrage d'un périphérique (WASAPI surtout) peut prendre plus d'une seconde avant le
+        // premier bloc : pas de verdict « muet » pendant ce délai de grâce.
+        const double startedAgo = now - deviceStartMs.load (std::memory_order_relaxed);
+        const bool silent = open && now - lastCallbackProgressMs > 1500.0 && startedAgo > 3000.0;
+        // Un changement fait par l'utilisateur dans Réglages > Audio n'est jamais annulé par la
+        // reconnexion automatique : on la suspend quelques secondes après chaque changement.
+        const bool userJustChanged = now - lastUserChangeMs < 8000.0;
 
         if (! open || silent || deviceErrorFlag.load())
         {
@@ -239,17 +419,20 @@ namespace bal
             else if (silent)          r.message = BAL_TR ("le périphérique ne répond plus (") + dev->getName() + ")";
             else                      r.message = BAL_TR ("erreur du périphérique : ") + lastError;
 
-            // reconnexion automatique toutes les 2 s vers le dernier réglage valide
-            if (autoReconnect && hasGoodSetup && now - lastReconnectMs > 2000.0)
+            // reconnexion automatique vers le dernier réglage valide, avec espacement progressif
+            // (2, 4, 8 s puis toutes les 10 s) pour ne pas harceler le pilote
+            const double interval = juce::jmin (10000.0, 2000.0 * std::pow (2.0, juce::jmin (reconnectAttempts, 3)));
+            if (autoReconnect && hasGoodSetup && ! userJustChanged && ! reconnecting && now - lastReconnectMs > interval)
             {
-                lastReconnectMs = now;
                 ++reconnectAttempts;
                 deviceErrorFlag.store (false);
-                deviceManager.setCurrentAudioDeviceType (goodType, true);
-                const auto err = deviceManager.setAudioDeviceSetup (goodSetup, true);
+                reconnecting = true;
+                const auto err = openDeviceRobust (goodType, goodSetup);
+                reconnecting = false;
+                lastReconnectMs = lastAutoOpenMs = juce::Time::getMillisecondCounterHiRes();
                 if (err.isEmpty() && deviceManager.getCurrentAudioDevice() != nullptr)
                 {
-                    lastCallbackProgressMs = now;
+                    lastCallbackProgressMs = lastReconnectMs;
                     r.message << BAL_TR (" · reconnexion en cours…");
                 }
                 else r.message << BAL_TR (" · tentative de reconnexion n°") << reconnectAttempts;
@@ -268,6 +451,20 @@ namespace bal
         expectedOuts = getOutputChannelNames();
         if (auto xml = deviceManager.createStateXml()) loadedDeviceState = xml->toString (juce::XmlElement::TextFormat().singleLine());
 
+        // Calage automatique sur la fréquence du driver : peu après l'ouverture ou un changement de réglage,
+        // et quand des décrochages persistent (fréquence changée dans Windows pendant que BAL tourne).
+        if (matchDriverRate.load() && autoMatchAtMs > 0.0 && now >= autoMatchAtMs)
+        {
+            autoMatchAtMs = 0.0;
+            const double native = probeDriverSampleRate();
+            if (native > 0.0 && std::abs (native - dev->getCurrentSampleRate()) > 1.0)
+            {
+                notice = syncToDriver();
+                lastHealth = r;
+                return r;
+            }
+        }
+
         // instabilité : décrochages récents ou CPU saturé
         const int x = dev->getXRunCount();
         if (lastXruns >= 0 && x > lastXruns)
@@ -275,6 +472,18 @@ namespace bal
         lastXruns = x;
         xrunTimes.erase (std::remove_if (xrunTimes.begin(), xrunTimes.end(), [now] (double t) { return now - t > 10000.0; }), xrunTimes.end());
         const double cpu = deviceManager.getCpuUsage();
+
+        if (matchDriverRate.load() && xrunTimes.size() >= 3 && now - lastAutoSyncMs > 30000.0 && ! userJustChanged)
+        {
+            lastAutoSyncMs = now;
+            const double native = probeDriverSampleRate();
+            if (native > 0.0 && std::abs (native - dev->getCurrentSampleRate()) > 1.0)
+            {
+                notice = BAL_TR ("décrochages : ") + syncToDriver();
+                lastHealth = r;
+                return r;
+            }
+        }
 
         if (! xrunTimes.empty() || cpu > 0.9)
         {
@@ -290,6 +499,16 @@ namespace bal
 
     void AudioEngine::changeListenerCallback (juce::ChangeBroadcaster*)
     {
+        // changement de réglage (Réglages > Audio) : c'est le choix de l'utilisateur, il devient la
+        // référence dès que le périphérique tourne, et la reconnexion automatique ne le contredit pas.
+        if (! reconnecting && juce::Time::getMillisecondCounterHiRes() - lastAutoOpenMs > 1500.0)
+        {
+            lastUserChangeMs = juce::Time::getMillisecondCounterHiRes();
+            lastCallbackProgressMs = lastUserChangeMs;
+            autoMatchAtMs = lastUserChangeMs + 1200.0;
+            reconnectAttempts = 0;
+            deviceErrorFlag.store (false);
+        }
         sendChangeMessage();
     }
 }

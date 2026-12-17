@@ -90,6 +90,7 @@ namespace bal
             lookAndFeel.applyColours();
             juce::Desktop::getInstance().setGlobalScaleFactor (AppSettings::uiScale());
             PluginWindow::keepOnTop.store (AppSettings::pluginsOnTop());
+            AudioEngine::matchDriverRate.store (AppSettings::matchDriverRate());
             juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
             juce::Typeface::clearTypefaceCache(); // polices Barlow intégrées
             pluginManager = std::make_unique<PluginManager>();

@@ -217,7 +217,7 @@ namespace bal
         c->name = f.getFileNameWithoutExtension();
         c->padIndex = i;
         if (auto engines = session.getEngines(); ! engines.empty()) c->engineId = engines.front()->getId();
-        c->colour = juce::Colour::fromHSV ((float) i / numPads, 0.55f, 0.9f, 1.0f);
+        c->colour = juce::Colour::fromHSV ((float) (i % 16) / 16.0f, 0.55f, 0.9f, 1.0f);
         pads[(size_t) i] = c;
         loadAsync (c);
         session.markDirty();
@@ -626,6 +626,8 @@ namespace bal
     {
         juce::ValueTree v ("PLAYER");
         v.setProperty ("standby", standby, nullptr);
+        v.setProperty ("padCols", padCols, nullptr);
+        v.setProperty ("padRows", padRows, nullptr);
         const auto baseDir = session.currentFile.getParentDirectory();
         auto add = [&] (const AudioCue& c)
         {
@@ -663,6 +665,17 @@ namespace bal
             loadAsync (cue);
         }
         standby = juce::jlimit (0, (int) cues.size(), (int) v.getProperty ("standby", 0));
+        padCols = juce::jlimit (1, 8, (int) v.getProperty ("padCols", 4));
+        padRows = juce::jlimit (1, 8, (int) v.getProperty ("padRows", 4));
+        sendChangeMessage();
+    }
+
+    void AudioPlayer::setPadGrid (int cols, int rows)
+    {
+        cols = juce::jlimit (1, 8, cols); rows = juce::jlimit (1, 8, rows);
+        if (cols == padCols && rows == padRows) return;
+        padCols = cols; padRows = rows;
+        session.markDirty();
         sendChangeMessage();
     }
 }

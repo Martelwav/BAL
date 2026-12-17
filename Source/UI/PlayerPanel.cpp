@@ -37,7 +37,50 @@ namespace bal::ui
         Waveform (PlayerPanel& o) : owner (o), thumb (512, o.session.player->getFormats(), cache)
         {
             thumb.addChangeListener (this);
-            setTooltip (BAL_TR ("Glissez les repères E (entrée) et S (sortie). Clic : place le repère le plus proche. Double-clic : tout le fichier."));
+            setTooltip (BAL_TR ("Glissez les repères E (entrée) et S (sortie). Clic : place le repère le plus proche. Double-clic : tout le fichier. Ctrl + molette ou + / − : zoom ; molette : défiler."));
+            zoomInBtn.onClick = [this] { zoomAround (viewStart + viewLength() * 0.5, 0.5); };
+            zoomOutBtn.onClick = [this] { zoomAround (viewStart + viewLength() * 0.5, 2.0); };
+            zoomFitBtn.onClick = [this] { zoom = 1.0; viewStart = 0.0; repaint(); };
+            zoomInBtn.setTooltip (BAL_TR ("Zoom avant (Ctrl + molette)"));
+            zoomOutBtn.setTooltip (BAL_TR ("Zoom arrière (Ctrl + molette)"));
+            zoomFitBtn.setTooltip (BAL_TR ("Afficher tout le fichier"));
+            for (auto* b : { &zoomInBtn, &zoomOutBtn, &zoomFitBtn }) addAndMakeVisible (b);
+        }
+
+        void resized() override
+        {
+            auto r = getLocalBounds().reduced (4, 0).removeFromTop (30).withTrimmedTop (2);
+            zoomFitBtn.setBounds (r.removeFromRight (52)); r.removeFromRight (3);
+            zoomOutBtn.setBounds (r.removeFromRight (34)); r.removeFromRight (3);
+            zoomInBtn.setBounds (r.removeFromRight (34));
+        }
+
+        void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
+        {
+            const double len = thumb.getTotalLength();
+            if (len <= 0.0) return;
+            if (e.mods.isCommandDown() || e.mods.isCtrlDown())
+            {
+                const float dy = w.deltaY != 0.0f ? w.deltaY : w.deltaX;
+                if (dy != 0.0f) zoomAround (xToTime ((float) e.x), dy > 0 ? 0.8 : 1.25);
+                return;
+            }
+            if (zoom <= 1.0) { Component::mouseWheelMove (e, w); return; }
+            const float d = w.deltaX != 0.0f ? -w.deltaX : -w.deltaY;
+            viewStart = juce::jlimit (0.0, juce::jmax (0.0, len - viewLength()), viewStart + d * viewLength() * 0.5);
+            repaint();
+        }
+
+        void zoomAround (double t, double factor)
+        {
+            const double len = thumb.getTotalLength();
+            if (len <= 0.0) return;
+            const double oldLen = viewLength();
+            zoom = juce::jlimit (1.0, juce::jmax (1.0, len / 0.02), zoom / factor);   // jusqu'à ~20 ms à l'écran
+            const double newLen = viewLength();
+            const double rel = oldLen > 0 ? (t - viewStart) / oldLen : 0.5;
+            viewStart = juce::jlimit (0.0, juce::jmax (0.0, len - newLen), t - rel * newLen);
+            repaint();
         }
         ~Waveform() override { thumb.removeChangeListener (this); }
 
@@ -51,6 +94,7 @@ namespace bal::ui
             {
                 file = c->file;
                 thumb.setSource (new juce::FileInputSource (file));
+                zoom = 1.0; viewStart = 0.0;
             }
             repaint();
         }
@@ -71,10 +115,12 @@ namespace bal::ui
                 g.drawText (cue == nullptr ? juce::String (BAL_TR ("Forme d'onde")) : BAL_TR ("Analyse du fichier…"), r, juce::Justification::centred);
                 return;
             }
+            if (viewStart + viewLength() > len) viewStart = juce::jmax (0.0, len - viewLength());
             g.setColour (cue->colour.withAlpha (0.85f));
-            thumb.drawChannels (g, area.toNearestInt(), 0.0, len, 1.0f);
+            thumb.drawChannels (g, area.toNearestInt(), viewStart, viewStart + viewLength(), 1.0f);
 
-            const float xin = timeToX (cue->inPoint), xout = timeToX (cue->outPoint > 0 ? juce::jmin (cue->outPoint, len) : len);
+            const float xin = juce::jlimit (area.getX(), area.getRight(), timeToX (cue->inPoint));
+            const float xout = juce::jlimit (area.getX(), area.getRight(), timeToX (cue->outPoint > 0 ? juce::jmin (cue->outPoint, len) : len));
             g.setColour (col::bg.withAlpha (0.72f));
             g.fillRect (juce::Rectangle<float> (area.getX(), r.getY(), xin - area.getX(), r.getHeight()));
             g.fillRect (juce::Rectangle<float> (xout, r.getY(), area.getRight() - xout, r.getHeight()));
@@ -89,8 +135,9 @@ namespace bal::ui
                 g.setFont (uiFont (11.0f, true));
                 g.drawText (label, flag, juce::Justification::centred);
             };
-            marker (xin, col::accent, "E");
-            marker (xout, col::red, "S");
+            const auto visible = [&] (double t) { return t >= viewStart - 1.0e-6 && t <= viewStart + viewLength() + 1.0e-6; };
+            if (visible (cue->inPoint)) marker (xin, col::accent, "E");
+            if (visible (cue->outPoint > 0 ? juce::jmin (cue->outPoint, len) : len)) marker (xout, col::red, "S");
 
             auto& pl = *owner.session.player;
             if (pl.isPlaying (cue->id))
@@ -102,8 +149,16 @@ namespace bal::ui
             }
             g.setColour (col::dim);
             g.setFont (uiFont (11.0f));
-            g.drawText ("0:00.0", r.reduced (6, 1), juce::Justification::bottomLeft);
-            g.drawText (formatTime (len), r.reduced (6, 1), juce::Justification::bottomRight);
+            g.drawText (formatTime (viewStart), r.reduced (6, 1), juce::Justification::bottomLeft);
+            g.drawText (formatTime (viewStart + viewLength()), r.reduced (6, 1), juce::Justification::bottomRight);
+            if (zoom > 1.001)
+            {
+                g.setColour (col::accent);
+                g.drawText (juce::String::fromUTF8 ("zoom ×") + juce::String (zoom, zoom < 10 ? 1 : 0), r.reduced (6, 1), juce::Justification::centredBottom);
+                // barre de position dans le fichier
+                const float bw = (float) getWidth() - 4.0f;
+                g.fillRect (2.0f + (float) (viewStart / len) * bw, r.getBottom() - 3.0f, juce::jmax (4.0f, (float) (viewLength() / len) * bw), 2.0f);
+            }
         }
 
         void mouseDown (const juce::MouseEvent& e) override
@@ -149,12 +204,14 @@ namespace bal::ui
 
     private:
         void changeListenerCallback (juce::ChangeBroadcaster*) override { repaint(); }
+        double viewLength() const { return juce::jmax (0.001, thumb.getTotalLength()) / juce::jmax (1.0, zoom); }
         float timeToX (double t) const
         {
-            const double len = juce::jmax (0.001, thumb.getTotalLength());
-            return 2.0f + (float) (t / len) * ((float) getWidth() - 4.0f);
+            return 2.0f + (float) ((t - viewStart) / viewLength()) * ((float) getWidth() - 4.0f);
         }
-        double xToTime (float x) const { return (x - 2.0f) / juce::jmax (1.0f, (float) getWidth() - 4.0f) * thumb.getTotalLength(); }
+        double xToTime (float x) const { return viewStart + (x - 2.0f) / juce::jmax (1.0f, (float) getWidth() - 4.0f) * viewLength(); }
+        double zoom = 1.0, viewStart = 0.0;
+        juce::TextButton zoomInBtn { "+" }, zoomOutBtn { "-" }, zoomFitBtn { BAL_TR ("Tout") };
 
         PlayerPanel& owner;
         juce::AudioThumbnailCache cache { 8 };
@@ -767,12 +824,14 @@ namespace bal::ui
 
             const auto ink = playing ? (c->colour.getPerceivedBrightness() > 0.55f ? col::amberInk : juce::Colours::white) : col::text;
             g.setColour (playing ? ink : col::dim);
-            g.setFont (titleFont (15.0f));
-            g.drawText (juce::String (index + 1), r.reduced (10, 12), juce::Justification::topLeft);
+            const float fs = juce::jlimit (10.0f, 15.0f, juce::jmin (r.getWidth(), r.getHeight()) * 0.13f);
+            g.setFont (titleFont (fs));
+            g.drawText (juce::String (index + 1), juce::jmin (r.getWidth(), r.getHeight()) < 80.0f ? r.reduced (6, 5) : r.reduced (10, 12), juce::Justification::topLeft);
             g.setColour (c ? ink : col::faint);
-            g.setFont (uiFont (15.0f, true));
-            g.drawFittedText (c ? c->name : BAL_TR ("vide"), r.reduced (10, 22).toNearestInt(), juce::Justification::centred, 3);
-            if (c)
+            g.setFont (uiFont (fs, true));
+            const bool compact = juce::jmin (r.getWidth(), r.getHeight()) < 80.0f;   // grilles denses : nom seul
+            g.drawFittedText (c ? c->name : BAL_TR ("vide"), (compact ? r.reduced (4, 16) : r.reduced (10, 22)).toNearestInt(), juce::Justification::centred, compact ? 2 : 3, 0.7f);
+            if (c && ! compact)
             {
                 const juce::String modes[] = { BAL_TR ("BASCULE"), "ONE-SHOT", BAL_TR ("RELANCE") };
                 g.setFont (uiFont (11.0f, true));
@@ -839,6 +898,134 @@ namespace bal::ui
     };
 
     //==========================================================================
+    /** Grille de pads : taille au choix (de 1 x 1 à 8 x 8), affichable dans une fenêtre séparée. */
+    class PlayerPanel::PadGrid : public juce::Component
+    {
+    public:
+        explicit PadGrid (PlayerPanel& o) : owner (o)
+        {
+            setWantsKeyboardFocus (true);
+            styleCaption (caption, "PADS");
+            styleCaption (help, BAL_TR ("clic : jouer  ·  clic droit : réglages, learn  ·  glisser un fichier sur un pad"), juce::Justification::centredRight);
+            help.setFont (uiFont (12.0f));
+            help.setMinimumHorizontalScale (0.6f);
+            for (auto [c, r] : grids) gridBox.addItem (juce::String (c) + " x " + juce::String (r) + "  (" + juce::String (c * r) + " pads)", c * 10 + r);
+            gridBox.setTooltip (BAL_TR ("Taille de la grille de pads (colonnes x lignes)"));
+            gridBox.onChange = [this]
+            {
+                const int id = gridBox.getSelectedId();
+                if (id <= 0) return;
+                if (blockedByLiveLock (&gridBox)) { syncGrid(); return; }
+                owner.session.player->setPadGrid (id / 10, id % 10);
+                layoutPads();
+            };
+            detachBtn.onClick = [this] { owner.detachPads (! owner.arePadsDetached()); };
+            for (auto* c : std::initializer_list<juce::Component*> { &caption, &help, &gridBox, &detachBtn }) addAndMakeVisible (c);
+            syncGrid();
+        }
+
+        void syncGrid()
+        {
+            auto& pl = *owner.session.player;
+            gridBox.setSelectedId (pl.padCols * 10 + pl.padRows, juce::dontSendNotification);
+            if (gridBox.getSelectedId() == 0) gridBox.setText (juce::String (pl.padCols) + " x " + juce::String (pl.padRows), juce::dontSendNotification);
+            detachBtn.icon = owner.arePadsDetached() ? Icon::attach : Icon::window;
+            detachBtn.setButtonText (owner.arePadsDetached() ? BAL_TR ("Rattacher") : BAL_TR ("Fenêtre pads"));
+            detachBtn.setTooltip (owner.arePadsDetached() ? BAL_TR ("Remettre les pads à côté de la cue list")
+                                                          : BAL_TR ("Ouvrir les pads dans leur propre fenêtre (2e écran, etc.)"));
+            layoutPads();
+        }
+
+        void resized() override
+        {
+            auto r = getLocalBounds();
+            auto head = r.removeFromTop (34);
+            caption.setBounds (head.removeFromLeft (54));
+            const bool wide = head.getWidth() >= 330;
+            detachBtn.setBounds (head.removeFromRight (wide ? 140 : 40).reduced (0, 2));
+            detachBtn.setButtonText (wide ? (owner.arePadsDetached() ? BAL_TR ("Rattacher") : BAL_TR ("Fenêtre pads")) : juce::String());
+            head.removeFromRight (6);
+            gridBox.setBounds (head.removeFromRight (juce::jmin (170, head.getWidth())).reduced (0, 3));
+            head.removeFromRight (6);
+            help.setVisible (head.getWidth() >= 220);
+            help.setBounds (head);
+            r.removeFromTop (4);
+            padArea = r;
+            layoutPads();
+        }
+
+        void layoutPads()
+        {
+            auto& pl = *owner.session.player;
+            const int cols = pl.padCols, rows = pl.padRows, n = pl.getNumActivePads();
+            // cases carrées tant que possible, centrées dans la zone
+            const int cell = juce::jmax (20, juce::jmin (padArea.getWidth() / cols, padArea.getHeight() / rows));
+            const int cw = owner.arePadsDetached() ? padArea.getWidth() / cols : cell;
+            const int ch = owner.arePadsDetached() ? padArea.getHeight() / rows : cell;
+            for (int i = 0; i < owner.pads.size(); ++i)
+            {
+                auto* p = owner.pads[i];
+                p->setVisible (i < n);
+                if (i < n) p->setBounds (padArea.getX() + (i % cols) * cw, padArea.getY() + (i / cols) * ch, cw, ch);
+            }
+        }
+
+        bool keyPressed (const juce::KeyPress& k) override { return owner.keyPressed (k); }
+
+        juce::Rectangle<int> padArea;
+
+    private:
+        static constexpr std::pair<int, int> grids[] = { { 2, 2 }, { 3, 3 }, { 4, 2 }, { 4, 3 }, { 4, 4 }, { 5, 4 }, { 6, 4 }, { 8, 2 }, { 8, 4 }, { 6, 6 }, { 8, 6 }, { 8, 8 } };
+        PlayerPanel& owner;
+        juce::Label caption, help;
+        juce::ComboBox gridBox;
+        IconButton detachBtn { Icon::window, BAL_TR ("Fenêtre pads") };
+    };
+
+    namespace
+    {
+        class PadWindow : public juce::DocumentWindow
+        {
+        public:
+            PadWindow (std::function<void()> onClose)
+                : DocumentWindow (BAL_TR ("BAL — Pads"), col::bg, DocumentWindow::allButtons), closeCb (std::move (onClose))
+            {
+                setUsingNativeTitleBar (true);
+                setResizable (true, false);
+                setResizeLimits (300, 260, 10000, 10000);
+            }
+            void closeButtonPressed() override { juce::MessageManager::callAsync ([cb = closeCb] { cb(); }); }
+        private:
+            std::function<void()> closeCb;
+        };
+    }
+
+    void PlayerPanel::detachPads (bool detach)
+    {
+        if (detach && padWindow == nullptr)
+        {
+            removeChildComponent (padGrid.get());
+            juce::Component::SafePointer<PlayerPanel> sp (this);
+            auto w = std::make_unique<PadWindow> ([sp] { if (sp != nullptr) sp->detachPads (false); });
+            w->setContentNonOwned (padGrid.get(), false);
+            padWindow = std::move (w);
+            padWindow->centreWithSize (760, 760);
+            padWindow->setVisible (true);
+            padGrid->syncGrid();
+            padGrid->grabKeyboardFocus();
+        }
+        else if (! detach && padWindow != nullptr)
+        {
+            padWindow->clearContentComponent();
+            padWindow.reset();
+            addAndMakeVisible (*padGrid);
+            padGrid->syncGrid();
+        }
+        resized();
+        repaint();
+    }
+
+    //==========================================================================
     PlayerPanel::PlayerPanel (Session& s) : session (s), goBtn (s, "GO"), stopAllBtn (s, BAL_TR ("STOP TOUT"))
     {
         setWantsKeyboardFocus (true);
@@ -848,7 +1035,10 @@ namespace bal::ui
         inspector = std::make_unique<Inspector> (*this);
         addAndMakeVisible (*list);
         addAndMakeVisible (*inspector);
-        for (int i = 0; i < AudioPlayer::numPads; ++i) addAndMakeVisible (pads.add (new Pad (*this, i)));
+        padGrid = std::make_unique<PadGrid> (*this);
+        addAndMakeVisible (*padGrid);
+        for (int i = 0; i < AudioPlayer::numPads; ++i) padGrid->addChildComponent (pads.add (new Pad (*this, i)));
+        padGrid->syncGrid();
 
         setButtonStyle (goBtn, "go");
         goBtn.setTooltip (BAL_TR ("Lance le cue en standby  ·  barre d'espace  ·  clic droit : MIDI / OSC learn"));
@@ -873,10 +1063,7 @@ namespace bal::ui
         standbyLabel.setFont (titleFont (24.0f));
         standbyLabel.setColour (juce::Label::textColourId, col::text);
         styleCaption (listCaption, "CUE LIST");
-        styleCaption (padsCaption, "PADS");
-        styleCaption (padsHelp, BAL_TR ("clic : jouer  ·  clic droit : réglages, learn  ·  glisser un fichier sur un pad"), juce::Justification::centredRight);
-        padsHelp.setFont (uiFont (12.0f));
-        for (auto* l : { &standbyCaption, &standbyLabel, &listCaption, &padsCaption, &padsHelp }) addAndMakeVisible (l);
+        for (auto* l : { &standbyCaption, &standbyLabel, &listCaption }) addAndMakeVisible (l);
 
         session.player->addChangeListener (this);
         startTimerHz (20);
@@ -885,6 +1072,7 @@ namespace bal::ui
     PlayerPanel::~PlayerPanel()
     {
         session.player->removeChangeListener (this);
+        if (padWindow != nullptr) { padWindow->clearContentComponent(); padWindow.reset(); }
     }
 
     void PlayerPanel::setDetached (bool d)
@@ -1012,6 +1200,7 @@ namespace bal::ui
     void PlayerPanel::changeListenerCallback (juce::ChangeBroadcaster*)
     {
         list->update();
+        padGrid->syncGrid();
         if (auto c = inspector->getCue())
         {
             if (session.player->findCue (c->id) == nullptr) select (nullptr);
@@ -1060,8 +1249,12 @@ namespace bal::ui
     void PlayerPanel::resized()
     {
         auto r = getLocalBounds().reduced (8);
-        auto right = r.removeFromRight (juce::jmin (460, r.getWidth() * 2 / 5));
-        r.removeFromRight (10);
+        juce::Rectangle<int> right;
+        if (padWindow == nullptr)
+        {
+            right = r.removeFromRight (juce::jmin (460, r.getWidth() * 2 / 5));
+            r.removeFromRight (10);
+        }
 
         // bandeau GO, comme le programme de Point Vidéo
         goArea = r.removeFromTop (74);
@@ -1105,14 +1298,12 @@ namespace bal::ui
         listCaption.setBounds (r.removeFromTop (18));
         list->setBounds (r);
 
-        auto head = right.removeFromTop (18);
-        padsCaption.setBounds (head.removeFromLeft (60));
-        padsHelp.setBounds (head);
-        right.removeFromTop (4);
-        padArea = right.withHeight (juce::jmin (right.getHeight(), right.getWidth()));
-        const int cell = padArea.getWidth() / 4, cellH = padArea.getHeight() / 4;
-        for (int i = 0; i < pads.size(); ++i)
-            pads[i]->setBounds (padArea.getX() + (i % 4) * cell, padArea.getY() + (i / 4) * cellH, cell, cellH);
+        if (padWindow == nullptr)
+        {
+            padGrid->setBounds (right);
+            padArea = right;
+        }
+        else padArea = {};
     }
 }
 
@@ -1123,7 +1314,7 @@ namespace bal::ui
         for (auto* c : std::initializer_list<const juce::Component*> { &goBtn, &stopAllBtn, &detachBtn })
             if (screenHit (*c, p)) return true;
         if (list != nullptr && screenHit (*list, p)) return true;
-        for (auto* pad : pads) if (screenHit (*pad, p)) return true;
+        for (auto* pad : pads) if (pad->isVisible() && screenHit (*pad, p)) return true;
         return inspector != nullptr && inspector->isLiveAllowedAt (p);
     }
 }

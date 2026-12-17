@@ -53,7 +53,27 @@ namespace bal::ui
                               BAL_TR ("et fait tourner ses racks indépendamment. Attention : la plupart des pilotes ASIO n'acceptent ") +
                               BAL_TR ("qu'un seul périphérique ouvert à la fois."), juce::dontSendNotification);
                 info.setColour (juce::Label::textColourId, col::dim);
-                for (auto* c : std::initializer_list<juce::Component*> { &selector, &nameEdit, &addBtn, &removeBtn, &info })
+                syncBtn.setTooltip (BAL_TR ("Ferme et rouvre la carte son de ce moteur, calée sur la fréquence du driver (comme redéclarer le moteur)"));
+                syncBtn.onClick = [this]
+                {
+                    auto engines = session.getEngines();
+                    const int i = selector.getSelectedItemIndex();
+                    if (! juce::isPositiveAndBelow (i, (int) engines.size())) return;
+                    const auto msg = engines[(size_t) i]->syncToDriver();
+                    session.notify (engines[(size_t) i]->name + " : " + msg);
+                    syncResult.setText (msg, juce::dontSendNotification);
+                };
+                autoRate.setButtonText (BAL_TR ("Caler automatiquement la fréquence du moteur sur celle du driver (DirectSound, Windows Audio)"));
+                autoRate.setToggleState (AppSettings::matchDriverRate(), juce::dontSendNotification);
+                autoRate.setTooltip (BAL_TR ("À l'ouverture et quand des décrochages persistent, BAL reprend la fréquence réglée dans le panneau Son de Windows"));
+                autoRate.onClick = [this]
+                {
+                    AppSettings::get().setValue ("matchDriverRate", autoRate.getToggleState());
+                    AppSettings::get().saveIfNeeded();
+                    AudioEngine::matchDriverRate.store (autoRate.getToggleState());
+                };
+                syncResult.setColour (juce::Label::textColourId, col::accent);
+                for (auto* c : std::initializer_list<juce::Component*> { &selector, &nameEdit, &addBtn, &removeBtn, &info, &syncBtn, &autoRate, &syncResult })
                     addAndMakeVisible (c);
                 rebuild();
             }
@@ -91,6 +111,12 @@ namespace bal::ui
                 addBtn.setBounds (top.removeFromRight (150));
                 r.removeFromTop (6);
                 info.setBounds (r.removeFromTop (40));
+                auto sync = r.removeFromTop (34);
+                syncBtn.setBounds (sync.removeFromLeft (220).reduced (0, 2));
+                sync.removeFromLeft (10);
+                syncResult.setBounds (sync);
+                autoRate.setBounds (r.removeFromTop (28));
+                r.removeFromTop (4);
                 if (deviceSelector) deviceSelector->setBounds (r);
             }
 
@@ -99,7 +125,9 @@ namespace bal::ui
             juce::ComboBox selector;
             juce::TextEditor nameEdit;
             juce::TextButton addBtn { BAL_TR ("+ Ajouter un moteur") }, removeBtn { BAL_TR ("Supprimer ce moteur") };
-            juce::Label info;
+            juce::Label info, syncResult;
+            juce::TextButton syncBtn { BAL_TR ("Synchroniser sur le driver") };
+            juce::ToggleButton autoRate;
             std::unique_ptr<juce::AudioDeviceSelectorComponent> deviceSelector;
         };
 

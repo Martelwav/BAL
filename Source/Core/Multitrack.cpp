@@ -134,36 +134,109 @@ namespace bal
         return true;
     }
 
+    namespace
+    {
+        /** Lecteur d'un seul canal d'un fichier multicanal (les autres canaux ne sont pas copiés). */
+        class ChannelPickReader : public juce::AudioFormatReader
+        {
+        public:
+            ChannelPickReader (juce::AudioFormatReader* src, int ch)
+                : juce::AudioFormatReader (nullptr, src->getFormatName()), source (src), channel (ch)
+            {
+                sampleRate = src->sampleRate; bitsPerSample = src->bitsPerSample; lengthInSamples = src->lengthInSamples;
+                numChannels = 1; usesFloatingPointData = src->usesFloatingPointData;
+                ptrs.resize ((size_t) juce::jmax (1, (int) src->numChannels), nullptr);
+            }
+            bool readSamples (int* const* dest, int numDest, int startOffset, juce::int64 startSample, int num) override
+            {
+                if (numDest < 1 || dest[0] == nullptr) return true;
+                std::fill (ptrs.begin(), ptrs.end(), nullptr);
+                ptrs[(size_t) channel] = dest[0] + startOffset;
+                return source->readSamples (ptrs.data(), (int) ptrs.size(), 0, startSample, num);
+            }
+        private:
+            std::unique_ptr<juce::AudioFormatReader> source;
+            int channel;
+            std::vector<int*> ptrs;
+        };
+    }
+
+    bool MultitrackRecorder::isAudioFile (const juce::File& f)
+    {
+        return f.existsAsFile() && f.hasFileExtension ("wav;wave;bwf;aif;aiff;flac;ogg;mp3");
+    }
+
     bool MultitrackRecorder::startPlayback (const juce::File& take, juce::String& error)
     {
-        stop();
         auto files = takeFiles (take);
-        if (files.isEmpty()) { error = BAL_TR ("Aucun fichier WAV dans ") + take.getFullPathName(); return false; }
+        if (files.isEmpty()) { error = BAL_TR ("Aucun fichier audio dans ") + take.getFullPathName(); return false; }
+        std::vector<Source> sources;
+        int next = 0;
+        for (auto& f : files)
+        {
+            const int num = trackNumberFromFile (f);
+            const int idx = num > 0 ? num - 1 : next;
+            if (idx >= maxTracks) continue;
+            sources.push_back ({ idx, f, 0 });
+            next = idx + 1;
+        }
+        playingAssigned = false;
+        if (! startPlaybackSources (sources, take, error)) return false;
+        for (auto& src : sources) tracks[(size_t) src.track].name = readTrackName (src.file);
+        return true;
+    }
+
+    bool MultitrackRecorder::startPlaybackAssigned (juce::String& error)
+    {
+        std::vector<Source> sources;
+        juce::Array<juce::File> files;
+        for (int i = 0; i < maxTracks; ++i)
+            if (assigned[(size_t) i].file.existsAsFile())
+            {
+                sources.push_back ({ i, assigned[(size_t) i].file, assigned[(size_t) i].channel });
+                files.addIfNotAlreadyThere (assigned[(size_t) i].file);
+            }
+        if (sources.empty()) { error = BAL_TR ("Aucun fichier glissé sur les pistes (ou fichiers introuvables)."); return false; }
+        // dossier de référence (marqueurs) : celui du premier fichier
+        playingAssigned = true;
+        if (! startPlaybackSources (sources, files[0].getParentDirectory(), error)) { playingAssigned = false; return false; }
+        return true;
+    }
+
+    bool MultitrackRecorder::startPlaybackSources (const std::vector<Source>& sources, const juce::File& take, juce::String& error)
+    {
+        stop();
         auto* engine = session.findEngine (engineId);
         const double engineRate = engine != nullptr ? engine->getSampleRate() : 48000.0;
 
         auto p = std::make_unique<Playback>();
-        for (auto& f : files)
+        juce::Array<juce::File> files;
+        bool mixedRates = false;
+        for (auto& src : sources)
         {
-            const int num = trackNumberFromFile (f);
-            const int idx = num > 0 ? num - 1 : p->readers.size() == 0 ? 0 : (int) p->trackIndex.back() + 1;
-            if (idx >= maxTracks) continue;
-            std::unique_ptr<juce::AudioFormatReader> raw (formats.createReaderFor (f));
-            if (raw == nullptr) continue;
+            if (src.track >= maxTracks) continue;
+            std::unique_ptr<juce::AudioFormatReader> raw (formats.createReaderFor (src.file));
+            if (raw == nullptr || src.channel >= (int) raw->numChannels) continue;
+            if (! p->readers.empty() && std::abs (raw->sampleRate - p->sampleRate) > 1.0) mixedRates = true;
             p->sampleRate = raw->sampleRate;
             p->length = juce::jmax (p->length, raw->lengthInSamples);
-            auto* buffered = new juce::BufferingAudioReader (raw.release(), diskThread, (int) (p->sampleRate * 6));
+            juce::AudioFormatReader* one = raw->numChannels > 1 ? new ChannelPickReader (raw.release(), src.channel) : raw.release();
+            auto* buffered = new juce::BufferingAudioReader (one, diskThread, (int) (p->sampleRate * 6));
             buffered->setReadTimeout (400);
             float* d[1] = { p->scratch.getWritePointer (0) };
             buffered->read (d, 1, 0, 2048);          // amorce le tampon
             buffered->setReadTimeout (0);            // ensuite : jamais d'attente sur le thread audio
             p->readers.emplace_back (buffered);
-            p->trackIndex.push_back (idx);
-            tracks[(size_t) idx].name = readTrackName (f);
-            numTracks = juce::jmax (numTracks, idx + 1);
+            p->trackIndex.push_back (src.track);
+            p->files.push_back (src.file);
+            p->channels.push_back (src.channel);
+            files.addIfNotAlreadyThere (src.file);
+            numTracks = juce::jmax (numTracks, src.track + 1);
         }
         if (p->readers.empty()) { error = BAL_TR ("Fichiers illisibles dans ") + take.getFullPathName(); return false; }
-        if (std::abs (p->sampleRate - engineRate) > 1.0)
+        if (mixedRates)
+            lastError = BAL_TR ("Attention : les fichiers n'ont pas tous la même fréquence d'échantillonnage.");
+        else if (std::abs (p->sampleRate - engineRate) > 1.0)
             lastError = BAL_TR ("Attention : prise à ") + juce::String (p->sampleRate) + BAL_TR (" Hz, moteur à ") + juce::String (engineRate) + " Hz.";
         else lastError = {};
 
@@ -174,12 +247,73 @@ namespace bal
         p->loopHeads.resize (p->readers.size());
         playOwned = std::move (p);
         loadMarkers (take);
-        buildOverviewAsync (take);
+        buildOverviewAsync (take, files);
         if (loopOn.load()) loadLoopHeads();
         play.store (playOwned.get());
         state.store (State::playing);
         sendChangeMessage();
         return true;
+    }
+
+    bool MultitrackRecorder::hasAssignedFiles() const { return numAssignedFiles() > 0; }
+    int MultitrackRecorder::numAssignedFiles() const
+    {
+        int n = 0;
+        for (auto& a : assigned) if (a.file != juce::File()) ++n;
+        return n;
+    }
+    void MultitrackRecorder::clearAssignedFiles()
+    {
+        for (auto& a : assigned) a = {};
+        sendChangeMessage();
+    }
+
+    int MultitrackRecorder::assignFiles (const juce::StringArray& paths, int firstTrack, juce::StringArray& skipped)
+    {
+        // dossiers : leurs fichiers audio, triés par numéro de piste puis par nom
+        juce::Array<juce::File> list;
+        for (auto& path : paths)
+        {
+            const juce::File f (path);
+            if (f.isDirectory())
+            {
+                auto inside = f.findChildFiles (juce::File::findFiles, false);
+                inside.removeIf ([] (const juce::File& x) { return ! isAudioFile (x); });
+                std::sort (inside.begin(), inside.end(), [] (const juce::File& a, const juce::File& b)
+                {
+                    const int na = trackNumberFromFile (a), nb = trackNumberFromFile (b);
+                    if (na != nb) return (na < 0 ? 1 << 20 : na) < (nb < 0 ? 1 << 20 : nb);
+                    return a.getFileName().compareNatural (b.getFileName()) < 0;
+                });
+                list.addArray (inside);
+            }
+            else if (isAudioFile (f)) list.add (f);
+            else if (f.existsAsFile()) skipped.add (f.getFileName());
+        }
+        int t = juce::jlimit (0, maxTracks - 1, firstTrack), filled = 0;
+        for (auto& f : list)
+        {
+            if (t >= maxTracks) { skipped.add (f.getFileName()); continue; }
+            std::unique_ptr<juce::AudioFormatReader> rd (formats.createReaderFor (f));
+            if (rd == nullptr) { skipped.add (f.getFileName()); continue; }
+            const int nch = juce::jmax (1, (int) rd->numChannels);
+            auto base = readTrackName (f);
+            if (base == f.getFileNameWithoutExtension())   // « 03 - Basse » -> « Basse »
+            {
+                const auto lead = base.upToFirstOccurrenceOf (" ", false, false);
+                if (lead.containsOnly ("0123456789") && lead.isNotEmpty())
+                    base = base.fromFirstOccurrenceOf (" ", false, false).trimCharactersAtStart (" -_.").trim();
+                if (base.isEmpty()) base = f.getFileNameWithoutExtension();
+            }
+            for (int c = 0; c < nch && t < maxTracks; ++c, ++t, ++filled)
+            {
+                assigned[(size_t) t] = { f, c };
+                tracks[(size_t) t].name = nch == 1 ? base : base + (nch == 2 ? (c == 0 ? " L" : " R") : " " + juce::String (c + 1));
+            }
+        }
+        if (filled > 0) numTracks = juce::jmax (numTracks, t);
+        sendChangeMessage();
+        return filled;
     }
 
     void MultitrackRecorder::stop()
@@ -229,7 +363,8 @@ namespace bal
 
     juce::Array<juce::File> MultitrackRecorder::takeFiles (const juce::File& take)
     {
-        auto files = take.findChildFiles (juce::File::findFiles, false, "*.wav;*.WAV");
+        auto files = take.findChildFiles (juce::File::findFiles, false);
+        files.removeIf ([] (const juce::File& f) { return ! isAudioFile (f); });
         std::sort (files.begin(), files.end(), [] (const juce::File& a, const juce::File& b)
         {
             const int na = trackNumberFromFile (a), nb = trackNumberFromFile (b);
@@ -433,23 +568,23 @@ namespace bal
         const int len = (int) juce::jmin ((juce::int64) (p->sampleRate * 3.0), loopEndSmp.load() - start);
         if (len <= 0) return;
         p->loopHeadStart.store (-1);   // tête invalide pendant le chargement
-        const auto files = takeFiles (currentTake);
         std::weak_ptr<int> w (alive);
         auto* playback = p;
-        jobs.addJob ([this, w, playback, files, start, len]
+        const auto files = p->files;
+        const auto chans = p->channels;
+        jobs.addJob ([this, w, playback, files, chans, start, len]
         {
             juce::AudioFormatManager fm; fm.registerBasicFormats();
-            std::vector<juce::AudioBuffer<float>> heads (playback->readers.size());
-            for (size_t k = 0; k < playback->readers.size(); ++k)
+            std::vector<juce::AudioBuffer<float>> heads (files.size());
+            for (size_t k = 0; k < files.size(); ++k)
             {
                 heads[k].setSize (1, len);
                 heads[k].clear();
-                for (auto& f : files)
+                if (std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (files[k])); rd != nullptr)
                 {
-                    const auto num = f.getFileNameWithoutExtension().upToFirstOccurrenceOf (" ", false, false).getIntValue();
-                    if (num - 1 != playback->trackIndex[k]) continue;
-                    if (std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (f)); rd != nullptr)
-                        rd->read (&heads[k], 0, len, start, true, false);
+                    juce::AudioBuffer<float> tmp ((int) rd->numChannels, len);
+                    rd->read (&tmp, 0, len, start, true, true);
+                    if (chans[k] < tmp.getNumChannels()) heads[k].copyFrom (0, 0, tmp, chans[k], 0, len);
                 }
             }
             juce::MessageManager::callAsync ([this, w, playback, heads = std::move (heads), start, len]() mutable
@@ -465,11 +600,11 @@ namespace bal
         });
     }
 
-    void MultitrackRecorder::buildOverviewAsync (const juce::File& take)
+    void MultitrackRecorder::buildOverviewAsync (const juce::File& take, const juce::Array<juce::File>& filesIn)
     {
         overview.clear();
         const auto saved = take.getChildFile ("BAL - apercu.bin");
-        if (saved.existsAsFile())
+        if (saved.existsAsFile() && ! playingAssigned && filesIn == takeFiles (take))
         {
             juce::MemoryBlock mb;
             saved.loadFileAsData (mb);
@@ -481,11 +616,10 @@ namespace bal
         // prise sans aperçu : estimation en tâche de fond (8 premières pistes, échantillonnage clairsemé)
         overviewJobRunning.store (true);
         std::weak_ptr<int> w (alive);
-        jobs.addJob ([this, w, take]
+        jobs.addJob ([this, w, take, files = filesIn]
         {
             juce::AudioFormatManager fm; fm.registerBasicFormats();
             std::vector<float> ov;
-            auto files = takeFiles (take);
             for (int fi = 0; fi < juce::jmin (8, files.size()); ++fi)
             {
                 std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (files[fi]));
@@ -541,6 +675,11 @@ namespace bal
             tv.setProperty ("in", t.input, nullptr);
             tv.setProperty ("out", t.output, nullptr);
             tv.setProperty ("arm", t.armed, nullptr);
+            if (assigned[(size_t) i].file != juce::File())
+            {
+                tv.setProperty ("file", assigned[(size_t) i].file.getFullPathName(), nullptr);
+                tv.setProperty ("fileCh", assigned[(size_t) i].channel, nullptr);
+            }
             v.appendChild (tv, nullptr);
         }
         return v;
@@ -565,6 +704,9 @@ namespace bal
             t.input = tv.getProperty ("in", i);
             t.output = tv.getProperty ("out", i);
             t.armed = tv.getProperty ("arm", true);
+            const auto fp = tv["file"].toString();
+            assigned[(size_t) i] = fp.isNotEmpty() && juce::File::isAbsolutePath (fp)
+                                     ? AssignedFile { juce::File (fp), (int) tv.getProperty ("fileCh", 0) } : AssignedFile {};
         }
         sendChangeMessage();
     }

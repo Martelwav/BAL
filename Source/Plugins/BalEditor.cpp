@@ -85,7 +85,8 @@ namespace bal
             {
                 auto r = b.getLocalBounds().toFloat().reduced (1.5f);
                 const bool on = b.getToggleState();
-                const auto c = b.findColour (juce::TextButton::buttonOnColourId);
+                const bool danger = b.getProperties()["danger"];
+                const auto c = danger ? juce::Colour (0xffff3b3b) : b.findColour (juce::TextButton::buttonOnColourId);
                 // allumé : fond teinté de la couleur du groupe ; éteint : neutre
                 g.setGradientFill (juce::ColourGradient ((on ? c.withMultipliedBrightness (0.45f).withSaturation (0.6f) : juce::Colour (0xff1b212b)).brighter (over ? 0.08f : 0.0f),
                                                          0, r.getY(), juce::Colour (on ? 0xff161c25 : 0xff12161d), 0, r.getBottom(), false));
@@ -93,7 +94,7 @@ namespace bal
                 g.setColour (on ? c : juce::Colour (0xff2a3240));
                 g.drawRoundedRectangle (r, 5.0f, on ? 1.6f : 1.0f);
                 // LED bien visible : verte allumée (avec halo), sombre éteinte
-                const juce::Colour ledOn (0xff3cff7a);
+                const juce::Colour ledOn (danger ? 0xffff4040 : 0xff3cff7a);
                 auto led = juce::Rectangle<float> (10.0f, 10.0f).withCentre ({ r.getX() + 12.0f, r.getCentreY() });
                 if (on)
                 {
@@ -168,6 +169,12 @@ namespace bal
                 {
                     button = std::make_unique<juce::TextButton> (shortName (param.getName (32)));
                     button->setClickingTogglesState (true);
+                    if (id == "kill")
+                    {
+                        button->getProperties().set ("danger", true);
+                        button->setTooltip (BAL_TR ("KILL THEM ALL : coupe tous les départs de larsen avec des filtres plus larges et plus profonds, "
+                                                                    "sans protéger les notes. Le timbre est sacrifié (voix plus creuse)."));
+                    }
 
                     addAndMakeVisible (*button);
                     buttonAtt = std::make_unique<APVTS::ButtonAttachment> (state, id, *button);

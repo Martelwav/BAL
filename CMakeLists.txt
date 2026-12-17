@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(BAL VERSION 1.8.3 LANGUAGES C CXX)
+project(BAL VERSION 1.8.4 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -22,7 +22,7 @@ else()
     include(FetchContent)
     FetchContent_Declare(JUCE
         GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
-        GIT_TAG 8.0.10
+        GIT_TAG 8.0.18-security
         GIT_SHALLOW TRUE)
     FetchContent_MakeAvailable(JUCE)
 endif()
