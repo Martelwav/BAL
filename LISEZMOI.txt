@@ -1,4 +1,4 @@
-BAL — La Boîte A Live 1.8.2
+BAL — La Boîte A Live 1.8.3
 made by French AV
 
 Hôte de plugins pour le spectacle vivant, gratuit et open source (AGPLv3).
@@ -7,7 +7,7 @@ Logiciel fourni tel quel : testez-le avant votre premier show.
 
 INSTALLATION
 ------------
-Windows : lancez « Installer BAL 1.8.2.exe ». Aucun droit administrateur n'est nécessaire.
+Windows : lancez « Installer BAL 1.8.3.exe ». Aucun droit administrateur n'est nécessaire.
   Le logiciel n'est pas signé : si Windows affiche « Windows a protégé votre ordinateur »,
   cliquez sur « Informations complémentaires » puis « Exécuter quand même ».
 Mac : ouvrez l'archive, glissez « La Boite A Live » dans Applications.
@@ -18,7 +18,47 @@ Une session de démonstration (racks, snapshots, cue list, pads et sons) est fou
 Windows : Documents\BAL\Exemples\Demo_Concert.bal      Mac : dans l'image disque / l'archive.
 
 
+NOUVEAUTÉS 1.8.3
+----------------
+- DeFeed (anti-larsen) refait : il coupe les départs de larsen au lieu de seulement les atténuer.
+  * Latence du mode Hybride : 1,33 ms (2,7 ms en 1.8.2), à 44,1 / 48 / 96 / 192 kHz. Mode Notches : 0 ms.
+  * Détection toutes les 2,7 ms ; un larsen naissant est réduit en ~10 ms.
+  * Boucle surveillée : si le larsen insiste, le filtre se creuse (larsen pile au centre) ou s'élargit
+    (micro près de l'enceinte : la résonance est large et le larsen « glisse » au bord d'un filtre étroit).
+  * Un larsen qui sature l'enceinte (harmoniques, battements) est quand même reconnu.
+  * Filtres à largeur constante : une coupure profonde reste étroite. Jusqu'à 48 filtres.
+  * Musique et voix sans larsen quasiment pas touchées (faux filtres sur la musique : 2 au lieu de 72
+    sur le banc d'essai). « Hold » : 60 s par défaut ; une détection brève ne laisse un filtre que 2 s.
+  * Banc d'essai en boucle fermée (retour de scène, micro contre l'enceinte, ordinateur portable, salle
+    réverbérante), gain 6 dB au-dessus du seuil de larsen : sifflements résiduels divisés par 20 en mode
+    Notches et par 2 en mode Hybride par rapport à la 1.8.2.
+  * Limite physique : bien au-dessus du seuil, couper le larsen oblige à creuser une bonne partie du
+    spectre (la voix perd du niveau). Le placement du micro et de l'enceinte reste le premier réglage ;
+    DeFeed empêche qu'un départ de larsen ne s'installe.
+
 NOUVEAUTÉS 1.8.2
+----------------
+- Lecteur audio : GO reste cliquable après « Stop tout » ; en fin de liste, GO revient au cue 1.
+- Étirer une interface dans le rack : réservé aux plugins BAL.
+- Télécommande : envoi des pages fiabilisé, port de secours automatique si le port est pris, meilleure
+  adresse proposée en premier (Wi-Fi), bouton « Essai sur cet ordinateur » et compteur de connexions
+  dans Réglages > Télécommande, règle du pare-feu Windows ajoutée par l'installeur (case à cocher).
+
+NOUVEAUTÉS 1.8
+--------------
+- Panneaux repliables (Ctrl+Alt+1/2/3), CPU du système et perfs détaillées dans les racks.
+- Annuler / Rétablir (Ctrl+Z, Ctrl+Maj+Z ou Ctrl+Y).
+- Plugins en bac à sable entourés en jaune ; fenêtres de plugins épinglables (toujours visibles).
+- MIDI learn : le contrôle à apprendre clignote en jaune. Un moteur audio par rack.
+- Bouton TÉLÉCOMMANDE dans le bas de la fenêtre. Grande campagne de stabilité.
+
+NOUVEAUTÉS 1.7
+--------------
+- Télécommande depuis un téléphone ou une tablette (Wi-Fi, QR code), avec une page de pads.
+- Notes sur les cues et les snapshots ; import / export CSV de la cue list ;
+  préparation d'une session sans carte son.
+
+NOUVEAUTÉS 1.6.1
 ----------------
 - Reprise automatique : BAL redémarre exactement là où il en était (racks, réglages des plugins,
   mutes, snapshot en cours, cue en standby, onglet et rack affichés), même après un plantage ou une

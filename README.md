@@ -2,7 +2,7 @@
 
 <img src="Resources/icon.png" width="128" alt="logo BAL">
 
-*made by French AV 🇫🇷 · logiciel libre (AGPLv3) · version 1.8.2*
+*made by French AV 🇫🇷 · logiciel libre (AGPLv3) · version 1.8.3*
 
 Hôte de plugins pour le spectacle vivant (Windows / macOS, Linux en bonus), dans l'esprit de Live Professor :
 chaînes de plugins VST3 / AU / LV2, plusieurs moteurs audio simultanés, sandbox anti-crash,
@@ -132,7 +132,7 @@ une banque de 10 plugins maison à faible latence, et un lecteur audio façon QL
 | **BAL DeEsser** | Bande partagée (crossover LR en phase) ou large bande, détection HP / BP, écoute du sidechain |
 | **BAL Gate** | Seuil, range, hystérésis, hold, filtres de clé, écoute de la clé |
 | **BAL AntiLarsen** | Détection FFT des larsens (émergence, persistance, rejet des notes harmoniques) et pose de notches étroits qui se creusent progressivement ; mono / stéréo lié ou délié, gel, relâchement optionnel |
-| **BAL DeFeed** | Réducteur de larsen / résonances **spectral large bande** (algorithme original : stabilité de phase + émergence + persistance), latence 5,3 ms déclarée |
+| **BAL DeFeed** | Suppresseur de larsen (algorithme original) : détection des départs de larsen toutes les 2,7 ms (montée exponentielle à fréquence fixe, rejet des notes de musique), jusqu'à 48 coupe-bandes à largeur constante pilotés en boucle fermée (creuser ou élargir), plus un moteur spectral court pour les aigus. Latence 1,33 ms (Hybride) ou 0 (Notches) |
 | **BAL Exciter** | Harmoniques paires / impaires sur la bande haute, sur-échantillonné x2 (3 échantillons de latence) |
 | **BAL BusComp** | Compresseur de bus « glue » : ratios / attaques / relâchements à crans, release auto, HPF de sidechain, vu-mètre à aiguille |
 
@@ -144,7 +144,7 @@ une banque de 10 plugins maison à faible latence, et un lecteur audio façon QL
 
 ## Installation
 
-Installeurs fournis : **Windows** `Installer BAL 1.8.2.exe` (sans droits administrateur, ASIO inclus).
+Installeurs fournis : **Windows** `Installer BAL 1.8.3.exe` (sans droits administrateur, ASIO inclus).
 Pour macOS, voir ci-dessous (pipeline GitHub ou compilation sur Mac). Guide rapide : `LISEZMOI.txt`.
 
 ### Installeurs Windows et macOS via GitHub (recommandé)

@@ -1313,7 +1313,7 @@ int main (int argc, char* argv[])
     { bal::PluginManager pm; multitrackTests (pm); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
     if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "defeedbench")
     {
-        defeedbench::run();
+        defeedbench::run (std::getenv ("BAL_DEFEED_QUICK") != nullptr);
         std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n");
         return failures == 0 ? 0 : 1;
     }
