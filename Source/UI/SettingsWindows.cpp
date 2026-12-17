@@ -15,7 +15,7 @@ namespace bal::ui
         }
 
         //======================================================================
-        class EnginesPage : public juce::Component
+        class EnginesPage : public juce::Component, private juce::Timer
         {
         public:
             explicit EnginesPage (Session& s) : session (s)
@@ -73,9 +73,22 @@ namespace bal::ui
                     AudioEngine::matchDriverRate.store (autoRate.getToggleState());
                 };
                 syncResult.setColour (juce::Label::textColourId, col::accent);
+                clockWarn.setText (BAL_TR ("Attention : entrée et sortie sur deux cartes différentes. En DirectSound / Windows Audio leurs horloges dérivent et le son décroche en continu. Prenez la même carte en entrée et en sortie, décochez les entrées, ou passez en ASIO."), juce::dontSendNotification);
+                clockWarn.setColour (juce::Label::textColourId, juce::Colour (0xffff6b5a));
+                clockWarn.setMinimumHorizontalScale (1.0f);
                 for (auto* c : std::initializer_list<juce::Component*> { &selector, &nameEdit, &addBtn, &removeBtn, &info, &syncBtn, &autoRate, &syncResult })
                     addAndMakeVisible (c);
+                addChildComponent (clockWarn);
                 rebuild();
+                startTimer (500);
+            }
+
+            void timerCallback() override
+            {
+                auto engines = session.getEngines();
+                const int i = selector.getSelectedItemIndex();
+                const bool warn = juce::isPositiveAndBelow (i, (int) engines.size()) && engines[(size_t) i]->inputOnOtherClock();
+                if (warn != clockWarn.isVisible()) { clockWarn.setVisible (warn); resized(); }
             }
 
             void rebuild()
@@ -116,6 +129,7 @@ namespace bal::ui
                 sync.removeFromLeft (10);
                 syncResult.setBounds (sync);
                 autoRate.setBounds (r.removeFromTop (28));
+                if (clockWarn.isVisible()) clockWarn.setBounds (r.removeFromTop (40));
                 r.removeFromTop (4);
                 if (deviceSelector) deviceSelector->setBounds (r);
             }
@@ -125,7 +139,7 @@ namespace bal::ui
             juce::ComboBox selector;
             juce::TextEditor nameEdit;
             juce::TextButton addBtn { BAL_TR ("+ Ajouter un moteur") }, removeBtn { BAL_TR ("Supprimer ce moteur") };
-            juce::Label info, syncResult;
+            juce::Label info, syncResult, clockWarn;
             juce::TextButton syncBtn { BAL_TR ("Synchroniser sur le driver") };
             juce::ToggleButton autoRate;
             std::unique_ptr<juce::AudioDeviceSelectorComponent> deviceSelector;

@@ -107,8 +107,26 @@ namespace bal
        #endif
     }
 
+    bool AudioEngine::inputOnOtherClock() const
+    {
+        auto* dev = deviceManager.getCurrentAudioDevice();
+        if (dev == nullptr) return false;
+        const auto t = dev->getTypeName();
+        if (t != "DirectSound" && t != "Windows Audio" && t != "Windows Audio (Low Latency Mode)") return false;
+        const auto setup = deviceManager.getAudioDeviceSetup();
+        return setup.inputDeviceName.isNotEmpty() && setup.outputDeviceName.isNotEmpty()
+            && setup.inputDeviceName != setup.outputDeviceName
+            && dev->getActiveInputChannels().countNumberOfSetBits() > 0
+            && dev->getActiveOutputChannels().countNumberOfSetBits() > 0;
+    }
+
     juce::String AudioEngine::syncToDriver()
     {
+        // Décrochages en continu avec l'entrée sur une autre carte : la resynchronisation ne sert à rien,
+        // les deux horloges redivergent aussitôt. On rouvre en sortie seule et on le dit.
+        const bool dropOtherClockInput = inputOnOtherClock() && xrunTimes.size() >= 3;
+        const auto droppedInput = deviceManager.getAudioDeviceSetup().inputDeviceName;
+
         const double now = juce::Time::getMillisecondCounterHiRes();
         lastAutoSyncMs = now;
         auto type = deviceManager.getCurrentAudioDeviceType();
@@ -117,6 +135,12 @@ namespace bal
         const double before = deviceManager.getCurrentAudioDevice() != nullptr ? deviceManager.getCurrentAudioDevice()->getCurrentSampleRate() : setup.sampleRate;
         const double native = probeDriverSampleRate();
         if (native > 0.0) setup.sampleRate = native;
+        if (dropOtherClockInput)
+        {
+            setup.inputDeviceName = {};
+            setup.inputChannels.clear();
+            setup.useDefaultInputChannels = false;
+        }
 
         reconnecting = true;
         const auto err = openDeviceRobust (type, setup);
@@ -135,6 +159,9 @@ namespace bal
             m << BAL_TR (" : fréquence calée sur le driver (") << juce::String (before / 1000.0, 1) << " > " << juce::String (after / 1000.0, 1) << " kHz)";
         else if (after > 0.0)
             m << " (" << juce::String (after / 1000.0, 1) << " kHz)";
+        if (dropOtherClockInput)
+            m << BAL_TR (" - entrée « ") << droppedInput
+              << BAL_TR (" » coupée : elle est sur une autre carte que la sortie et leurs horloges dérivent. Pour garder une entrée, prenez la même carte en entrée et en sortie, ou passez en ASIO.");
         if (lastOpenNote.isNotEmpty()) { m << " - " << lastOpenNote; lastOpenNote = {}; }
         return m;
     }
@@ -473,6 +500,15 @@ namespace bal
         xrunTimes.erase (std::remove_if (xrunTimes.begin(), xrunTimes.end(), [now] (double t) { return now - t > 10000.0; }), xrunTimes.end());
         const double cpu = deviceManager.getCpuUsage();
 
+        // Garde-fou : entrée sur une autre carte que la sortie (DirectSound / Windows Audio) et décrochages
+        // qui s'accumulent -> on repasse en sortie seule plutôt que de laisser le son hacher.
+        if (xrunTimes.size() >= 8 && inputOnOtherClock() && now - lastAutoSyncMs > 5000.0 && ! userJustChanged)
+        {
+            notice = BAL_TR ("décrochages : ") + syncToDriver();
+            lastHealth = r;
+            return r;
+        }
+
         if (matchDriverRate.load() && xrunTimes.size() >= 3 && now - lastAutoSyncMs > 30000.0 && ! userJustChanged)
         {
             lastAutoSyncMs = now;
@@ -490,6 +526,8 @@ namespace bal
             r.state = Health::unstable;
             juce::StringArray why;
             if (! xrunTimes.empty()) why.add (juce::String ((int) xrunTimes.size()) + BAL_TR (" décrochage(s) audio dans les 10 dernières secondes"));
+            if (xrunTimes.size() >= 3 && inputOnOtherClock())
+                why.add (BAL_TR ("entrée et sortie sur deux cartes différentes (horloges qui dérivent) : « Synchroniser » passe en sortie seule"));
             if (cpu > 0.9) why.add ("CPU " + juce::String (juce::roundToInt (cpu * 100)) + BAL_TR (" % (augmentez la taille du buffer)"));
             r.message = why.joinIntoString (BAL_TR ("  ·  "));
         }

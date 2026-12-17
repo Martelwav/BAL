@@ -113,6 +113,9 @@ namespace bal
         /** « Synchroniser » : ferme et rouvre le périphérique, calé sur la fréquence du driver si elle est
             connue. Remet à zéro les tampons et la dérive. Retourne un message pour le journal. */
         juce::String syncToDriver();
+        /** Entrée et sortie ouvertes sur deux cartes différentes en DirectSound / Windows Audio : leurs
+            horloges dérivent et JUCE n'a pas de rééchantillonnage, d'où des décrochages en continu. */
+        bool inputOnOtherClock() const;
         /** Message à publier dans le journal (calage automatique…), vidé à la lecture. */
         juce::String takeNotice()                           { auto n = notice; notice = {}; return n; }
     private:

@@ -771,5 +771,9 @@ namespace bal::i18n
         { "site injoignable (pas de connexion Internet ?)", "site unreachable (no Internet connection?)" },
         { "Impossible de vérifier les mises à jour : ", "Cannot check for updates: " },
         { "Rechercher une mise à jour…", "Check for updates…" },
+        { " - entrée « ", " - input \"" },
+        { " » coupée : elle est sur une autre carte que la sortie et leurs horloges dérivent. Pour garder une entrée, prenez la même carte en entrée et en sortie, ou passez en ASIO.", "\" disabled: it is on a different card than the output and their clocks drift. To keep an input, use the same card for input and output, or switch to ASIO." },
+        { "entrée et sortie sur deux cartes différentes (horloges qui dérivent) : « Synchroniser » passe en sortie seule", "input and output on two different cards (drifting clocks): \"Sync\" switches to output only" },
+        { "Attention : entrée et sortie sur deux cartes différentes. En DirectSound / Windows Audio leurs horloges dérivent et le son décroche en continu. Prenez la même carte en entrée et en sortie, décochez les entrées, ou passez en ASIO.", "Warning: input and output are on two different cards. With DirectSound / Windows Audio their clocks drift and the sound keeps dropping out. Use the same card for input and output, untick the inputs, or switch to ASIO." },
     };
 }

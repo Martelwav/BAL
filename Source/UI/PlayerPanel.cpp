@@ -404,7 +404,7 @@ namespace bal::ui
                 k.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
                 k.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 70, 16);
                 k.setRange (lo, hi, 0.1);
-                if (mid > lo) k.setSkewFactorFromMidPoint (mid);
+                if (mid > lo && mid < hi) k.setSkewFactorFromMidPoint (mid);   // milieu hors bornes = facteur infini (NaN, gel puis plantage)
                 k.setValue (v, juce::dontSendNotification);
                 k.setTextValueSuffix (suffix);
                 k.onValueChange = [this, &k, set] { set ((float) k.getValue()); session.markDirty(); };
