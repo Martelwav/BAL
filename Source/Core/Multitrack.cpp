@@ -245,6 +245,13 @@ namespace bal
         position.store (0);
         pendingLocate.store (-1);
         p->loopHeads.resize (p->readers.size());
+        p->interp.resize (p->readers.size());
+        playEngineRate.store (engineRate);
+        if (std::abs (p->sampleRate - engineRate) > 1.0 && ! mixedRates)
+            lastError = BAL_TR ("Fichiers à ") + juce::String (p->sampleRate / 1000.0, 1) + BAL_TR (" kHz, moteur à ") + juce::String (engineRate / 1000.0, 1)
+                      + BAL_TR (" kHz : rééchantillonnés à la lecture.");
+        if (p->sampleRate / juce::jmax (1000.0, engineRate) > 4.0)
+            lastError = BAL_TR ("Fréquence des fichiers plus de 4 fois celle du moteur : lecture impossible sans changer la fréquence du moteur.");
         playOwned = std::move (p);
         loadMarkers (take);
         buildOverviewAsync (take, files);
@@ -462,19 +469,22 @@ namespace bal
             const auto hs = p->loopHeadStart.load (std::memory_order_acquire);
             const int hl = p->loopHeadLength.load (std::memory_order_acquire);
 
-            for (size_t k = 0; k < p->readers.size(); ++k)
+            const double engRate = playEngineRate.load (std::memory_order_relaxed);
+            const double ratio = engRate > 1000.0 ? p->sampleRate / engRate : 1.0;
+            const bool resample = std::abs (ratio - 1.0) > 1.0e-6 && ratio > 0.0 && ratio <= 4.0;
+            if (loc >= 0) for (auto& ip : p->interp) ip.reset();
+
+            // lecture de `count` échantillons du fichier k à partir de rp0, retour en début de boucle à l'échantillon près
+            auto readSrc = [&] (size_t k, juce::int64 rp, int count, float* dstBase)
             {
-                auto& t = tracks[(size_t) p->trackIndex[k]];
-                float* d = p->scratch.getWritePointer (0);
-                // lecture par segments (retour en début de boucle à l'échantillon près)
-                juce::int64 rp = pos;
                 int done = 0;
-                while (done < len)
+                while (done < count)
                 {
                     if (loopValid && rp >= le) rp = ls;
-                    int seg = len - done;
+                    int seg = count - done;
                     if (loopValid) seg = (int) juce::jmin ((juce::int64) seg, le - rp);
-                    float* dst[1] = { d + done };
+                    if (seg <= 0) { juce::FloatVectorOperations::clear (dstBase + done, count - done); break; }
+                    float* dst[1] = { dstBase + done };
                     if (hl > 0 && hs >= 0 && hs == ls && rp >= hs && rp < hs + hl && k < p->loopHeads.size()
                         && p->loopHeads[k].getNumSamples() >= hl)
                     {
@@ -485,10 +495,39 @@ namespace bal
                         float tmp[64]; float* tp[1] = { tmp };
                         p->readers[k]->read (tp, 1, hs + hl, 64);
                     }
-                    else if (rp < p->length) p->readers[k]->read (dst, 1, rp, seg);
+                    else if (rp >= 0 && rp < p->length)
+                    {
+                        seg = (int) juce::jmin ((juce::int64) seg, p->length - rp);
+                        p->readers[k]->read (dst, 1, rp, seg);
+                    }
                     else juce::FloatVectorOperations::clear (dst[0], seg);
                     rp += seg; done += seg;
                 }
+            };
+
+            int outLen = len;
+            int need = len;
+            if (resample)
+            {
+                const int srcMax = p->srcScratch.getNumSamples() - 8;
+                outLen = juce::jmin (len, (int) ((srcMax - 8) / ratio));
+                need = (int) std::ceil (outLen * ratio) + 4;
+            }
+            int consumed = (int) std::lround (outLen * ratio);
+
+            for (size_t k = 0; k < p->readers.size(); ++k)
+            {
+                auto& t = tracks[(size_t) p->trackIndex[k]];
+                float* d = p->scratch.getWritePointer (0);
+                if (resample && k < p->interp.size())
+                {
+                    float* src = p->srcScratch.getWritePointer (0);
+                    readSrc (k, pos, need, src);
+                    const int used = p->interp[k].process (ratio, src, d, outLen);
+                    if (k == 0) consumed = used;
+                }
+                else readSrc (k, pos, outLen, d);
+                if (outLen < n) juce::FloatVectorOperations::clear (d + outLen, juce::jmin (n, p->scratch.getNumSamples()) - outLen);
                 if (t.mute || (anySolo && ! t.solo)) juce::FloatVectorOperations::clear (d, len);
                 const float pk = juce::jmax (juce::FloatVectorOperations::findMaximum (d, len), -juce::FloatVectorOperations::findMinimum (d, len));
                 t.level.store (juce::jmax (t.level.load (std::memory_order_relaxed), pk), std::memory_order_relaxed);
@@ -496,8 +535,8 @@ namespace bal
                 if (o >= 0 && o < numOut && out[o] != nullptr)
                     juce::FloatVectorOperations::add (out[o], d, len);
             }
-            pos += n;
-            if (loopValid && pos >= le) pos = ls + (pos - le);
+            pos += resample ? (juce::int64) consumed : (juce::int64) n;
+            if (loopValid && pos >= le) pos = ls + (pos - le) % juce::jmax ((juce::int64) 1, le - ls);
             position.store (pos, std::memory_order_relaxed);
         }
 
@@ -647,8 +686,15 @@ namespace bal
         });
     }
 
+    void MultitrackRecorder::refreshEngineRate()
+    {
+        if (auto* e = session.findEngine (engineId.load()))
+            if (const double sr = e->getSampleRate(); sr > 1000.0) playEngineRate.store (sr);
+    }
+
     void MultitrackRecorder::timerCallback()
     {
+        refreshEngineRate();
         // crêtes de l'aperçu produites par le thread audio pendant l'enregistrement
         const auto rd = peakFifo.read (peakFifo.getNumReady());
         for (int i = 0; i < rd.blockSize1; ++i) overview.push_back (peakData[(size_t) (rd.startIndex1 + i)]);

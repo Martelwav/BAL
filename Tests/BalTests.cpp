@@ -789,6 +789,195 @@ static void multitrackTests (bal::PluginManager& pm)
     dir.deleteRecursively();
 }
 
+
+/** Multipiste blindé : fréquences différentes du moteur, relocalisation, boucle, fichiers multicanaux,
+    fichiers illisibles, arrêts / relances pendant que le thread audio tourne. */
+static void multitrackHardeningTests (bal::PluginManager& pm)
+{
+    std::cout << BAL_TR ("\n== Multipiste : robustesse de la lecture ==\n");
+    bal::Session s (pm);
+    s.newSession();
+    auto& mt = *s.multitrack;
+    const int eid = mt.engineId;
+    const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("bal_mt_hard");
+    dir.deleteRecursively(); dir.createDirectory();
+    auto wavAt = [&] (const juce::String& name, double sr, double secs, std::vector<double> freqs)
+    {
+        auto f = dir.getChildFile (name);
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+        std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (os.get(), sr, (unsigned) freqs.size(), 24, {}, 0));
+        os.release();
+        const int n = (int) (sr * secs);
+        juce::AudioBuffer<float> b ((int) freqs.size(), n);
+        for (int c = 0; c < (int) freqs.size(); ++c)
+            for (int i = 0; i < n; ++i) b.setSample (c, i, 0.4f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * freqs[(size_t) c] * i / sr));
+        w->writeFromAudioSampleBuffer (b, 0, n);
+        return f;
+    };
+    const int bs = 256;
+    juce::AudioBuffer<float> in (2, bs), vin (64, bs), out (8, bs);
+    in.clear();
+    std::vector<float*> vptr; for (int c = 0; c < 64; ++c) vptr.push_back (vin.getWritePointer (c));
+    auto render = [&] (int samples, int outCh, std::vector<float>* rec)
+    {
+        for (int pos = 0; pos < samples; pos += bs)
+        {
+            if ((pos / bs) % 16 == 0) juce::Thread::sleep (2);
+            out.clear();
+            mt.processInputs (eid, in.getArrayOfReadPointers(), 2, vptr.data(), 64, out.getArrayOfWritePointers(), 8, bs);
+            if (rec != nullptr) for (int i = 0; i < bs; ++i) rec->push_back (out.getSample (outCh, i));
+        }
+    };
+    auto freqOf = [] (const std::vector<float>& x, double sr, size_t from)
+    {
+        int crossings = 0; size_t first = 0, last = 0;
+        for (size_t i = from + 1; i < x.size(); ++i)
+            if (x[i - 1] < 0.0f && x[i] >= 0.0f) { if (crossings == 0) first = i; last = i; ++crossings; }
+        return crossings > 1 ? (crossings - 1) * sr / (double) (last - first) : 0.0;
+    };
+    auto allFinite = [] (const std::vector<float>& x) { for (auto v : x) if (! std::isfinite (v) || std::abs (v) > 2.0f) return false; return true; };
+    juce::String err;
+
+    // 1. fichier 44,1 kHz sur moteur 48 kHz, et fichier 48 kHz sur moteur 96 kHz : hauteur et durée justes
+    struct Case { double fileRate, engineRate; };
+    for (auto c : { Case { 44100.0, 48000.0 }, Case { 48000.0, 96000.0 }, Case { 96000.0, 48000.0 }, Case { 48000.0, 48000.0 } })
+    {
+        const auto f = wavAt ("rate_" + juce::String ((int) c.fileRate) + ".wav", c.fileRate, 3.0, { 1000.0 });
+        mt.clearAssignedFiles();
+        juce::StringArray skipped;
+        mt.assignFiles ({ f.getFullPathName() }, 0, skipped);
+        mt.tracks[0].output = 0;
+        mt.playEngineRate.store (c.engineRate);
+        const bool ok = mt.startPlaybackAssigned (err);
+        mt.playEngineRate.store (c.engineRate);   // le démarrage relit la fréquence du moteur de la session
+        std::vector<float> rec;
+        const int samples = (int) (c.engineRate * 1.5);
+        render (samples, 0, &rec);
+        const double hz = freqOf (rec, c.engineRate, (size_t) (c.engineRate * 0.1));
+        const double posS = mt.getPositionSeconds();
+        const double played = (double) ((samples + bs - 1) / bs * bs) / c.engineRate;
+        check (ok && std::abs (hz - 1000.0) < 2.0 && std::abs (posS - played) < 0.02 && allFinite (rec),
+               BAL_TR ("Fichier ") + juce::String (c.fileRate / 1000.0, 1) + BAL_TR (" kHz sur moteur ") + juce::String (c.engineRate / 1000.0, 1)
+               + BAL_TR (" kHz : ") + juce::String (hz, 1) + BAL_TR (" Hz lus (1000 attendus), position ") + juce::String (posS, 3) + " s / " + juce::String (played, 3) + " s");
+        mt.stop();
+    }
+
+    // 2. relocalisation et boucle pendant une lecture rééchantillonnée : pas de valeur aberrante, position cohérente
+    {
+        const auto f = wavAt ("loop.wav", 44100.0, 6.0, { 440.0 });
+        mt.clearAssignedFiles();
+        juce::StringArray skipped;
+        mt.assignFiles ({ f.getFullPathName() }, 0, skipped);
+        mt.tracks[0].output = 0;
+        mt.playEngineRate.store (48000.0);
+        bool ok = mt.startPlaybackAssigned (err);
+        mt.playEngineRate.store (48000.0);
+        std::vector<float> rec;
+        render (24000, 0, &rec);
+        mt.locate (4.0);
+        render (2048, 0, &rec);
+        ok &= std::abs (mt.getPositionSeconds() - 4.0) < 0.1;
+        mt.setLoop (1.0, 1.5, true);
+        mt.locate (1.2);
+        double maxPos = 0, minPos = 99;
+        for (int b = 0; b < 400; ++b)
+        {
+            render (bs, 0, &rec);
+            maxPos = juce::jmax (maxPos, mt.getPositionSeconds()); minPos = juce::jmin (minPos, mt.getPositionSeconds());
+        }
+        const double hz = freqOf (std::vector<float> (rec.end() - 48000, rec.end()), 48000.0, 0);
+        check (ok && allFinite (rec) && maxPos < 1.51 && minPos >= 0.99 && std::abs (hz - 440.0) < 3.0,
+               BAL_TR ("Relocalisation et boucle en lecture rééchantillonnée (position ") + juce::String (minPos, 2) + "–" + juce::String (maxPos, 2)
+               + " s, " + juce::String (hz, 1) + " Hz)");
+        mt.setLoop (0.0, 0.0, false);
+        mt.stop();
+    }
+
+    // 3. fichier 6 canaux + fichier corrompu + fichier vide : canaux répartis, rien ne plante
+    {
+        const auto f6 = wavAt ("six.wav", 48000.0, 1.0, { 200.0, 300.0, 400.0, 500.0, 600.0, 700.0 });
+        auto bad = dir.getChildFile ("casse.wav"); bad.replaceWithText ("RIFF pas un vrai wav");
+        auto empty = dir.getChildFile ("vide.wav"); empty.create();
+        mt.clearAssignedFiles();
+        juce::StringArray skipped;
+        const int filled = mt.assignFiles ({ f6.getFullPathName(), bad.getFullPathName(), empty.getFullPathName() }, 0, skipped);
+        for (int t = 0; t < 6; ++t) mt.tracks[(size_t) t].output = t;
+        mt.playEngineRate.store (48000.0);
+        const bool ok = mt.startPlaybackAssigned (err);
+        mt.playEngineRate.store (48000.0);
+        std::vector<float> rec5;
+        render (24000, 5, &rec5);
+        const double hz = freqOf (rec5, 48000.0, 4800);
+        check (filled == 6 && skipped.size() == 2 && ok && std::abs (hz - 700.0) < 2.0,
+               BAL_TR ("Fichier 6 canaux réparti sur 6 pistes, fichiers illisibles ignorés (") + juce::String (filled) + BAL_TR (" pistes, ")
+               + juce::String (skipped.size()) + BAL_TR (" ignorés, canal 6 à ") + juce::String (hz, 1) + " Hz)");
+        mt.stop();
+    }
+
+    // 4. plus de fichiers que de pistes : les derniers sont refusés proprement
+    {
+        mt.clearAssignedFiles();
+        juce::StringArray paths, skipped;
+        const auto f = wavAt ("st.wav", 48000.0, 0.2, { 100.0, 200.0 });
+        for (int i = 0; i < 40; ++i) paths.add (f.getFullPathName());
+        const int filled = mt.assignFiles (paths, 0, skipped);
+        check (filled == bal::MultitrackRecorder::maxTracks && skipped.size() == 40 - bal::MultitrackRecorder::maxTracks / 2,
+               BAL_TR ("Plus de fichiers que de pistes : ") + juce::String (filled) + BAL_TR (" pistes remplies, ") + juce::String (skipped.size()) + BAL_TR (" refusés"));
+        mt.clearAssignedFiles();
+    }
+
+    // 5. torture : le thread audio tourne pendant que l'on démarre / arrête / relocalise / change la fréquence moteur
+    {
+        const auto a = wavAt ("ta.wav", 44100.0, 2.0, { 300.0, 310.0 });
+        const auto b = wavAt ("tb.wav", 48000.0, 1.0, { 500.0 });
+        juce::StringArray skipped;
+        mt.assignFiles ({ a.getFullPathName(), b.getFullPathName() }, 0, skipped);
+        for (int t = 0; t < 3; ++t) mt.tracks[(size_t) t].output = t;
+        std::atomic<bool> run { true }, bad { false };
+        std::atomic<int> blocks { 0 };
+        std::thread audio ([&]
+        {
+            juce::AudioBuffer<float> o (8, bs), i2 (2, bs), v2 (64, bs);
+            i2.clear();
+            std::vector<float*> vp; for (int c = 0; c < 64; ++c) vp.push_back (v2.getWritePointer (c));
+            while (run.load())
+            {
+                o.clear();
+                mt.processInputs (eid, i2.getArrayOfReadPointers(), 2, vp.data(), 64, o.getArrayOfWritePointers(), 8, bs);
+                for (int c = 0; c < 8; ++c)
+                    for (int k = 0; k < bs; ++k) if (! std::isfinite (o.getSample (c, k)) || std::abs (o.getSample (c, k)) > 2.0f) bad.store (true);
+                ++blocks;
+                std::this_thread::sleep_for (std::chrono::microseconds (300));
+            }
+        });
+        juce::Random rnd (7);
+        int starts = 0;
+        for (int it = 0; it < 120; ++it)
+        {
+            const double rates[] = { 44100.0, 48000.0, 96000.0 };
+            mt.playEngineRate.store (rates[rnd.nextInt (3)]);
+            switch (rnd.nextInt (5))
+            {
+                case 0: case 1: starts += mt.startPlaybackAssigned (err) ? 1 : 0; break;
+                case 2: mt.stop(); break;
+                case 3: mt.locate (rnd.nextDouble() * 3.0); break;
+                default: mt.setLoop (rnd.nextDouble(), 0.3 + rnd.nextDouble() * 1.5, rnd.nextBool()); break;
+            }
+            juce::Thread::sleep (rnd.nextInt (8));
+        }
+        mt.stop();
+        run.store (false);
+        audio.join();
+        check (! bad.load() && starts > 10 && blocks.load() > 100,
+               BAL_TR ("Torture : ") + juce::String (starts) + BAL_TR (" démarrages / arrêts / boucles pendant ") + juce::String (blocks.load())
+               + BAL_TR (" blocs audio, aucune valeur aberrante"));
+        mt.setLoop (0.0, 0.0, false);
+        mt.clearAssignedFiles();
+    }
+    dir.deleteRecursively();
+}
+
 static juce::File writeTestWav (const juce::String& name, double sr, double seconds, double freq, int channels)
 {
     auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile (name);
@@ -1376,7 +1565,7 @@ int main (int argc, char* argv[])
     if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "sandbox")
     { bal::PluginManager pm; sandboxTests (pm); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
     if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "multitrack")
-    { bal::PluginManager pm; multitrackTests (pm); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
+    { bal::PluginManager pm; multitrackTests (pm); multitrackHardeningTests (pm); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
     if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "defeedbench")
     {
         defeedbench::run (std::getenv ("BAL_DEFEED_QUICK") != nullptr);
@@ -1403,6 +1592,7 @@ int main (int argc, char* argv[])
         sessionTests (pm);
         playerTests (pm);
         multitrackTests (pm);
+        multitrackHardeningTests (pm);
         autosaveTests (pm);
         v17Tests (pm);
         undoTests (pm);

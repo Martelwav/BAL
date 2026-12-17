@@ -150,6 +150,9 @@ namespace bal
             juce::int64 length = 0;
             double sampleRate = 48000.0;
             juce::AudioBuffer<float> scratch { 1, 8192 };
+            // fichiers à une autre fréquence que le moteur : rééchantillonnage à la lecture
+            juce::AudioBuffer<float> srcScratch { 1, 8192 * 4 + 16 };
+            std::vector<juce::LagrangeInterpolator> interp;
             // début de boucle gardé en RAM : le retour en début de boucle est instantané
             std::vector<juce::AudioBuffer<float>> loopHeads;
             std::atomic<juce::int64> loopHeadStart { -1 };
@@ -164,6 +167,12 @@ namespace bal
         std::atomic<int> inCallback { 0 };
         std::atomic<juce::int64> position { 0 }, pendingLocate { -1 };
         std::atomic<double> rate { 48000.0 };
+        /** Fréquence du moteur de lecture (mise à jour par le thread message) : les fichiers à une autre
+            fréquence sont rééchantillonnés, sinon un fichier 48 kHz sur un moteur 96 kHz joue 2x trop vite. */
+        void refreshEngineRate();
+    public:
+        std::atomic<double> playEngineRate { 48000.0 };
+    private:
         std::unique_ptr<Recording> recOwned;
         std::unique_ptr<Playback> playOwned;
         juce::TimeSliceThread diskThread { "BAL multipiste" };
