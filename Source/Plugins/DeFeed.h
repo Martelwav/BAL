@@ -9,14 +9,18 @@ namespace bal
         Deux moteurs complémentaires (mode « Hybride » par défaut) :
           - NOTCHES (graves / médiums, sous la fréquence de bascule) : un détecteur haute résolution
             (FFT 4096 pts ≈ 11,7 Hz par case, analyse en parallèle du signal, donc SANS latence)
-            repère les sinusoïdes entretenues ; jusqu'à 12 filtres coupe-bande étroits (≈ 1/20 d'octave)
-            se placent exactement sur leur fréquence (fréquence instantanée par vocodeur de phase),
-            se creusent à la vitesse « Réaction » et se libèrent à la vitesse « Récupération ».
-            Aucune latence ajoutée, aucune coloration hors des larsens.
+            repère les sinusoïdes entretenues ; jusqu'à 24 filtres coupe-bande étroits se placent exactement
+            sur leur fréquence (fréquence instantanée par vocodeur de phase). Deux étages :
+              * provisoire : un pic qui monte à pente constante (croissance exponentielle = larsen naissant)
+                reçoit tout de suite un filtre léger, relâché dès que la montée cesse ;
+              * verrouillé : fréquence figée ~200 ms, sans harmoniques (une note jouée en a, un larsen non)
+                = larsen confirmé : le filtre reste en place pendant « Maintien » (défaut 30 s, 300 = toujours)
+                et se creuse par pas de 3 dB tant que le larsen insiste, jusqu'à « Max Reduction ».
+            Aucune latence ajoutée, très peu de coloration hors des larsens (banc d'essai : Tests/DeFeedBench.h).
           - SPECTRAL (aigus, au-dessus de la bascule) : traitement STFT décrit ci-dessous.
         Mode « Notches » : uniquement les filtres, latence nulle sur toute la bande.
 
-        STFT courte (256 pts @ 48 kHz, hop 1/4, latence ≈ 5,3 ms déclarée à l'hôte).
+        STFT courte (128 pts @ 48 kHz, hop 1/4, latence ≈ 2,7 ms déclarée à l'hôte).
         Pour chaque case fréquentielle, on mesure :
           - la stabilité de phase : un larsen est une sinusoïde entretenue dont l'avance de phase
             inter-trame est constante (dérivée seconde de la phase ≈ 0), contrairement à la voix ;
@@ -35,9 +39,10 @@ namespace bal
             auto g = makeGroup ("main", "DeFeed");
             g->addChild (makeFloat ("amount", "Amount", 0.0f, 100.0f, 70.0f, 0.0f, "%"));
             g->addChild (makeFloat ("sens", "Sensitivity", 0.0f, 100.0f, 70.0f, 0.0f, "%"));
-            g->addChild (makeFloat ("maxred", "Max Reduction", 3.0f, 40.0f, 20.0f, 0.0f, "dB", 0.5f));
+            g->addChild (makeFloat ("maxred", "Max Reduction", 3.0f, 40.0f, 30.0f, 0.0f, "dB", 0.5f));
             g->addChild (makeFloat ("react", "Reaction", 5.0f, 500.0f, 12.0f, 60.0f, "ms"));
             g->addChild (makeFloat ("recovery", "Recovery", 50.0f, 3000.0f, 600.0f, 500.0f, "ms"));
+            g->addChild (makeFloat ("hold", "Hold", 0.0f, 300.0f, 30.0f, 20.0f, "s"));
             l.add (std::move (g));
             auto f = makeGroup ("focus", "Focus");
             f->addChild (makeFloat ("lo", "Low Limit", 60.0f, 5000.0f, 100.0f, 500.0f, "Hz"));
@@ -53,15 +58,15 @@ namespace bal
         {
             pAmount = raw ("amount"); pSens = raw ("sens"); pMax = raw ("maxred"); pReact = raw ("react");
             pRec = raw ("recovery"); pLo = raw ("lo"); pHi = raw ("hi"); pListen = raw ("listen");
-            pMode = raw ("mode"); pXover = raw ("xover");
+            pMode = raw ("mode"); pXover = raw ("xover"); pHold = raw ("hold");
             for (auto& r : reductionView) r.store (0.0f);
         }
 
         static int fftSizeFor (double sr)
         {
-            if (sr > 140000.0) return 1024;
-            if (sr > 70000.0)  return 512;
-            return 256;
+            if (sr > 140000.0) return 512;
+            if (sr > 70000.0)  return 256;
+            return 128;
         }
 
         void prepare (double sr, int) override
@@ -100,6 +105,7 @@ namespace bal
             detStab.assign ((size_t) detN / 2 + 1, 0.0f);
             detMag.assign ((size_t) detN / 2 + 1, -120.0f);
             detPers.assign ((size_t) detN / 2 + 1, 0.0f);
+            detPersLong.assign ((size_t) detN / 2 + 1, 0.0f);
             detIfHist.assign ((size_t) (detN / 2 + 1) * ifHistLen, 0.0f);
             detMagHist.assign ((size_t) (detN / 2 + 1) * ifHistLen, -120.0f);
             risingUntil.assign ((size_t) detN / 2 + 1, 0);
@@ -239,7 +245,7 @@ namespace bal
         std::atomic<int> viewBins { 0 };
         int getDisplayHeightOverride() const { return 160; }
 
-        static constexpr int maxNotches = 12;
+        static constexpr int maxNotches = 24;
         struct NotchView { std::atomic<float> freq { 0.0f }, db { 0.0f }; };
         std::array<NotchView, maxNotches> notchView;
 
@@ -248,7 +254,10 @@ namespace bal
         {
             bool active = false;
             float freq = 1000.0f, q = 18.0f, gainDb = 0.0f, targetDb = 0.0f, coefDb = 1.0f, coefFreq = 0.0f;
-            int lastSeen = 0;
+            float fixedDb = 0.0f;          // profondeur verrouillée (le larsen revient sinon dès qu'on relâche)
+            int lastSeen = 0, holdUntil = 0, lastDeepen = 0;
+            bool latched = false;          // larsen confirmé (fréquence figée ~200 ms) : filtre maintenu
+            float transientDb = 0.0f;      // filtre provisoire (montée suspecte), relâché aussitôt
             dsp::BiquadCoeffs c;
             std::array<dsp::Biquad, 2> bq;
         };
@@ -297,7 +306,7 @@ namespace bal
             // score par case, puis persistance
             for (int k = 1; k < K; ++k)
             {
-                float score = 0.0f;
+                float score = 0.0f, scoreLong = 0.0f;
                 if (k >= kLo && k <= kHi && mag[(size_t) k] > levelFloor
                     && mag[(size_t) k] >= mag[(size_t) (k - 1)] && mag[(size_t) k] >= mag[(size_t) (k + 1)])
                 {
@@ -322,45 +331,111 @@ namespace bal
                         for (int j = 0; j < count; ++j) { const float d = hst[(ifHistPos - j + ifHistLen) % ifHistLen] - mean; var += d * d; }
                         return std::sqrt (var / (float) count);
                     };
-                    const float growth = mh[ifHistPos] - mh[(ifHistPos - shortLen + 1 + ifHistLen) % ifHistLen];   // dB sur ~50 ms
-                    if (growth > 6.0f) risingUntil[(size_t) k] = frameCounter + 60;   // ~320 ms de « fenêtre courte »
+                    // Signature d'un larsen : il MONTE à pente constante (croissance exponentielle = droite en dB),
+                    // longtemps. Une note jouée « monte » aussi pendant que la fenêtre d'analyse se remplit, mais en
+                    // ralentissant (rapide puis plat) : on compare la pente des deux moitiés des ~45 dernières ms.
+                    {
+                        auto at = [&] (int back) { return mh[(ifHistPos - back + ifHistLen) % ifHistLen]; };
+                        const float s2 = at (0) - at (4), s1 = at (4) - at (8);
+                        bool mono = true;
+                        for (int j = 0; j < 8; ++j) if (at (j) - at (j + 1) < 0.05f) { mono = false; break; }
+                        if (mono && s1 > 0.8f && s2 > 0.8f && s2 > 0.75f * s1)
+                            risingUntil[(size_t) k] = frameCounter + 60;   // ~320 ms de « fenêtre courte »
+                    }
                     const bool rising = frameCounter < risingUntil[(size_t) k];
-                    const float sd = rising ? sdOver (shortLen) : sdOver (ifHistLen);
+                    const float sdLong = sdOver (ifHistLen);
+                    const float sd = rising ? sdOver (shortLen) : sdLong;
                     const float steady = juce::jlimit (0.0f, 1.0f, 1.0f - (sd - 0.3f * tolHz) / tolHz);
+                    const float steadyLong = juce::jlimit (0.0f, 1.0f, 1.0f - (sdLong - 0.3f * tolHz) / tolHz);
                     const float sc = juce::jmin (phaseScore, steady);
                     const float pc = juce::jlimit (0.0f, 1.0f, (prom - promThresh) / 6.0f);
                     score = sc * pc;
+                    scoreLong = juce::jmin (phaseScore, steadyLong) * pc;
                 }
                 auto& pv = detPers[(size_t) k];
                 pv += (score > pv ? aAtt : aRel) * (score - pv);
+                auto& pl = detPersLong[(size_t) k];
+                pl += (scoreLong > pl ? aAtt : aRel) * (scoreLong - pl);
             }
 
             ifHistPos = (ifHistPos + 1) % ifHistLen;
 
-            // affectation des coupe-bandes aux pics persistants
-            for (auto& nt : notches) if (nt.active) nt.targetDb = 0.0f;
+            // Deux étages :
+            //  - provisoire : une montée suspecte reçoit tout de suite un filtre léger, relâché dès qu'elle cesse
+            //    (rapide, sans conséquence sur une note jouée) ;
+            //  - verrouillé : fréquence figée ~200 ms = larsen confirmé (jamais une voix ni un instrument joué) :
+            //    le filtre reste en place pendant le Maintien et se creuse par pas de 3 dB tant que ça insiste.
+            const int holdFrames = (int) (v (pHold) * frameRate);
+            const bool forever = v (pHold) >= 299.0f;
+            const int deepenEvery = juce::jmax (1, (int) (0.035 * frameRate));     // un pas toutes les ~35 ms
+            for (auto& nt : notches)
+                if (nt.active) nt.transientDb = 0.0f;
             for (int k = kLo; k <= kHi; ++k)
             {
-                const float pv = detPers[(size_t) k];
-                if (pv < 0.3f || pv < detPers[(size_t) (k - 1)] || pv < detPers[(size_t) (k + 1)]) continue;
-                // fréquence instantanée (vocodeur de phase) : précision bien meilleure que la case FFT
+                const float pv = detPers[(size_t) k], pl = detPersLong[(size_t) k];
+                if ((pv < 0.3f && pl < 0.3f) || pv < detPers[(size_t) (k - 1)] || pv < detPers[(size_t) (k + 1)]) continue;
                 const float f = (float) ((k + detPrevDphi[(size_t) k] * detN / (juce::MathConstants<float>::twoPi * detHop)) * binHz);
-                const float depth = -maxRed * amount * juce::jlimit (0.0f, 1.0f, (pv - 0.3f) / 0.5f + 0.25f);
+                // Une note jouée a des partenaires harmoniques (2f, 3f, ou c'est elle-même un harmonique de f/2, f/3) ;
+                // un larsen est une sinusoïde seule. Un pic « harmonique » ne se verrouille pas.
+                auto peakAt = [&] (double bin) -> float
+                {
+                    const int c = (int) std::lround (bin);
+                    if (c < 2 || c >= K - 2) return -200.0f;
+                    float m = -200.0f;
+                    for (int j = c - 2; j <= c + 2; ++j) m = juce::jmax (m, mag[(size_t) j]);
+                    return m;
+                };
+                const double kf = f / binHz;
+                const float here = mag[(size_t) k];
+                // (un larsen qui monte régulièrement reste un larsen, même s'il sature et crée ses propres harmoniques)
+                const bool harmonicRaw = peakAt (kf * 2.0) > here - 24.0f || peakAt (kf * 3.0) > here - 24.0f
+                                   || (kf / 2.0 > kLo && peakAt (kf / 2.0) > here - 12.0f && detPersLong[(size_t) std::lround (kf / 2.0)] > 0.2f);
+                const bool harmonic = harmonicRaw && frameCounter >= risingUntil[(size_t) k];
+                const bool confirmed = pl > 0.5f && ! harmonic;
+                const float firstDepth = -juce::jmin (maxRed, juce::jmax (6.0f, 9.0f * amount));
                 Notch* slot = nullptr;
                 for (auto& nt : notches)
-                    if (nt.active && std::abs (std::log2 (nt.freq / f)) < 1.0f / 24.0f) { slot = &nt; break; }
+                    if (nt.active && std::abs (std::log2 (nt.freq / f)) < 1.0f / 18.0f) { slot = &nt; break; }
                 if (slot == nullptr)
                     for (auto& nt : notches) if (! nt.active) { slot = &nt; break; }
-                if (slot == nullptr)   // tous occupés : on remplace le moins profond
+                if (slot == nullptr)   // tous occupés : on remplace un provisoire, sinon le moins profond / le plus ancien
                 {
-                    for (auto& nt : notches) if (slot == nullptr || nt.gainDb > slot->gainDb) slot = &nt;
-                    if (slot->gainDb < depth * 0.5f) continue;
+                    for (auto& nt : notches)
+                        if (slot == nullptr || (! nt.latched && slot->latched)
+                            || (nt.latched == slot->latched && (nt.fixedDb > slot->fixedDb || (nt.fixedDb == slot->fixedDb && nt.lastSeen < slot->lastSeen))))
+                            slot = &nt;
+                    if (slot->latched && (! confirmed || slot->fixedDb < firstDepth)) continue;
+                    slot->active = false;
                 }
-                if (! slot->active) { *slot = Notch(); slot->active = true; slot->freq = f; for (auto& b : slot->bq) b.reset(); }
-                else slot->freq = 0.8f * slot->freq + 0.2f * f;
-                slot->q = juce::jlimit (8.0f, 40.0f, 18.0f + 10.0f * sens);
-                slot->targetDb = juce::jmin (slot->targetDb, amount <= 0.0f ? 0.0f : depth);
+                if (! slot->active)
+                {
+                    *slot = Notch(); slot->active = true; slot->freq = f;
+                    for (auto& b : slot->bq) b.reset();
+                    slot->lastDeepen = frameCounter;
+                }
+                else slot->freq = 0.85f * slot->freq + 0.15f * f;
+                slot->q = juce::jlimit (6.0f, 30.0f, 10.0f + 8.0f * sens);
                 slot->lastSeen = frameCounter;
+                if (confirmed)
+                {
+                    if (! slot->latched) { slot->latched = true; slot->fixedDb = juce::jmin (firstDepth, slot->gainDb); slot->lastDeepen = frameCounter; }
+                    else if (frameCounter - slot->lastDeepen >= deepenEvery && slot->gainDb <= slot->fixedDb + 1.5f)
+                    {
+                        slot->fixedDb = juce::jmax (-maxRed, slot->fixedDb - 3.0f);   // il insiste : on creuse
+                        slot->lastDeepen = frameCounter;
+                    }
+                    slot->holdUntil = frameCounter + holdFrames;
+                }
+                else
+                    if (pv > 0.45f && ! harmonic)   // provisoire : léger, encore plus léger sur un pic qui a des harmoniques
+                        slot->transientDb = juce::jmin (slot->transientDb, -juce::jmin (harmonicRaw && here < -18.0f ? 3.0f : 6.0f, maxRed) * amount);
+            }
+            for (auto& nt : notches)
+            {
+                if (! nt.active) continue;
+                const bool held = nt.latched && (forever || frameCounter < nt.holdUntil);
+                if (nt.latched && ! held) nt.latched = false;   // maintien écoulé : il se relâche (Récupération)
+                nt.targetDb = amount <= 0.0f ? 0.0f : juce::jmin (held ? nt.fixedDb : 0.0f, nt.transientDb);
             }
             for (int i = 0; i < maxNotches; ++i)
             {
@@ -478,11 +553,11 @@ namespace bal
         std::unique_ptr<juce::dsp::FFT> fft;
         std::vector<float> window, pers, gains, red;
         int N = 256, hop = 64, order = 8, pos = 0;
-        std::atomic<float> *pAmount, *pSens, *pMax, *pReact, *pRec, *pLo, *pHi, *pListen, *pMode, *pXover;
+        std::atomic<float> *pAmount, *pSens, *pMax, *pReact, *pRec, *pLo, *pHi, *pListen, *pMode, *pXover, *pHold;
         std::unique_ptr<juce::dsp::FFT> detFft;
         std::vector<float> detWin, detRing, detSpec, detPrevPhase, detPrevDphi, detStab, detMag, detPers, detIfHist;
         static constexpr int ifHistLen = 40, shortLen = 6;
-        std::vector<float> detMagHist;
+        std::vector<float> detMagHist, detPersLong;
         std::vector<int> risingUntil;
         int ifHistPos = 0;
         int detN = 4096, detHop = 1024, detPos = 0, detCount = 0, frameCounter = 0, lastMode = -1;

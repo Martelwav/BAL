@@ -1177,6 +1177,7 @@ static void undoTests (bal::PluginManager& pm)
 }
 
 #include "TortureTests.h"
+#include "DeFeedBench.h"
 
 //==============================================================================
 static void makeDemoSession (const juce::File& f)
@@ -1310,6 +1311,12 @@ int main (int argc, char* argv[])
     { bal::PluginManager pm; sandboxTests (pm); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
     if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "multitrack")
     { bal::PluginManager pm; multitrackTests (pm); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
+    if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "defeedbench")
+    {
+        defeedbench::run();
+        std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n");
+        return failures == 0 ? 0 : 1;
+    }
     if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "torture")
     {
         bal::PluginManager pm;

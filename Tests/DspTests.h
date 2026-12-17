@@ -281,14 +281,19 @@ namespace baltest
                 const float diff = (float) (10.0 * std::log10 (eo / ei));
                 check (diff > -2.0f, BAL_TR ("DeFeed (réglages par défaut 12 ms / 70 %) : voix tenue avec vibrato épargnée (") + juce::String (diff, 2) + " dB)");
             }
-            // réaction : un larsen à 1 kHz qui démarre est réduit de 6 dB en moins de 60 ms
+            // réaction : un larsen naissant à 1 kHz (montée exponentielle de 40 dB/s, comme dans une vraie boucle)
+            // doit être réduit de 6 dB au plus tard 80 ms après avoir atteint son plafond
             {
                 bal::DeFeed dr; prep (dr);
                 setP (dr, "mode", 1); setP (dr, "amount", 100);
                 juce::Random rr (21);
-                const int start = (int) (SR * 1.0), nn = (int) (SR * 1.5);
+                const int onset = (int) (SR * 0.5);
+                const int start = onset + (int) (SR * 50.0 / 40.0);   // -60 dB -> -10 dB à 40 dB/s : plafond atteint
+                const int nn = start + (int) (SR * 0.5);
                 auto outR = run (dr, nn, [&] (int i, int) {
-                    return 0.03f * (rr.nextFloat() * 2 - 1) + (i >= start ? 0.3f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 1000.0 * i / SR) : 0.0f); });
+                    const double t = (i - onset) / SR;
+                    const float a = i < onset ? 0.0f : (float) juce::jmin (0.3, 0.0003 * std::pow (10.0, 2.0 * t));
+                    return 0.03f * (rr.nextFloat() * 2 - 1) + a * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 1000.0 * i / SR); });
                 int reactSamples = -1;
                 const int win = 480;
                 for (int t = start; t + win < nn; t += win / 2)
@@ -300,10 +305,10 @@ namespace baltest
                         re += outR[(size_t) i] * std::cos (phs); im += outR[(size_t) i] * std::sin (phs);
                     }
                     const double amp = 2.0 * std::sqrt (re * re + im * im) / win;
-                    if (amp < 0.15) { reactSamples = t + win - start; break; }
+                    if (amp < 0.15) { reactSamples = juce::jmax (1, t + win - start); break; }
                 }
                 check (reactSamples > 0 && reactSamples < SR * 0.08,
-                       BAL_TR ("DeFeed : larsen naissant à 1 kHz réduit de 6 dB en ") + juce::String (reactSamples * 1000.0 / SR, 0) + " ms (analyse comprise)");
+                       BAL_TR ("DeFeed : larsen naissant à 1 kHz réduit de 6 dB en ") + juce::String (reactSamples * 1000.0 / SR, 0) + BAL_TR (" ms (analyse comprise)"));
             }
 
             bal::DeFeed d2; prep (d2);
