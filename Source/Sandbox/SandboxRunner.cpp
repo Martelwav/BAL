@@ -199,7 +199,7 @@ namespace bal
             if (stateBox->data.getSize() > 0)
                 load.setProperty (ids::data, juce::var (stateBox->data), nullptr);
         }
-        r = proc->request (load, 30000);
+        r = proc->request (load, isSlowShellPlugin (description.fileOrIdentifier) ? 120000 : 30000);
         if (! r.isValid() || ! (bool) r[ids::ok])
         {
             error = r.isValid() ? r[ids::error].toString() : juce::String (BAL_TR ("Délai dépassé au chargement du plugin"));

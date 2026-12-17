@@ -30,6 +30,8 @@ namespace bal
 
         void saveKnownList();
         void loadKnownList();
+        /** Retire de la liste noire les shells Waves (WaveShell) : un ancien scan trop court les y avait mis. */
+        int unblacklistSlowShells();
         static juce::File getSettingsDirectory();
 
         /** Scanner qui exécute l'analyse de chaque plugin dans un process jetable. */

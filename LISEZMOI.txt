@@ -31,6 +31,8 @@ NOUVEAUTÉS 1.8.8
 - Racks d'effets : le nom du rack se modifie d'un clic (et via « Renommer le rack… »), il est demandé à
   la création d'un rack.
 - Un learn MIDI / OSC encore en attente est annulé quand on change d'onglet (racks / lecteur / multipiste).
+- Plugins Waves (F6, etc.) : le WaveShell a enfin le temps d'être analysé (jusqu'à 30 min au lieu de 60 s,
+  qui le mettait en liste noire). « Scanner les plugins… » réessaie automatiquement les Waves en liste noire.
 
 NOUVEAUTÉS 1.8.7
 ----------------

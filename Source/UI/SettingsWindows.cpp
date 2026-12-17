@@ -193,11 +193,14 @@ namespace bal::ui
                     BAL_TR ("Le scan peut durer plusieurs minutes selon le nombre de plugins installés.\n\n")
                     + BAL_TR ("Pendant le scan, une fenêtre de progression reste au premier plan et les fenêtres de BAL ")
                     + BAL_TR ("ne répondent plus aux clics (l'audio, lui, continue normalement). Ne fermez pas BAL.\n\n")
+                    + BAL_TR ("Les plugins Waves (WaveShell) sont analysés un par un : comptez plusieurs minutes pour eux seuls.\n\n")
                     + BAL_TR ("À éviter en plein spectacle. Lancer le scan maintenant ?"),
                     BAL_TR ("Scanner"), BAL_TR ("Annuler"), nullptr,
                     juce::ModalCallbackFunction::create ([safe] (int r)
                     {
                         if (r == 0 || safe == nullptr) return;
+                        // les shells Waves mis en liste noire par un ancien scan trop court (délai dépassé) sont réessayés
+                        safe->session.pluginManager.unblacklistSlowShells();
                         auto& fm = safe->session.pluginManager.getFormatManager();
                         for (auto* f : fm.getFormats())
                             if (f->canScanForPlugins()) { safe->list.scanFor (*f); break; }   // VST3 (puis AU via « Options… » sur Mac)

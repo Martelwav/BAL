@@ -843,5 +843,6 @@ namespace bal::i18n
         { "Grille de patch", "Patch grid" },
         { "Patcher entrées et sorties de toutes les pistes dans une grille (une piste peut aller vers plusieurs sorties)", "Patch inputs and outputs of all tracks in a grid (a track can go to several outputs)" },
         { "Remettre le multipiste à l'état d'origine (les fichiers enregistrés ne sont pas effacés)", "Reset the multitrack to its original state (recorded files are not deleted)" },
+        { "Les plugins Waves (WaveShell) sont analysés un par un : comptez plusieurs minutes pour eux seuls.\n\n", "Waves plugins (WaveShell) are analysed one by one: allow several minutes for them alone.\n\n" },
     };
 }

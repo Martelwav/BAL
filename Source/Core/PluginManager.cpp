@@ -23,7 +23,9 @@ namespace bal
                 juce::ValueTree req (sandbox::ids::scan);
                 req.setProperty (sandbox::ids::format, format.getName(), nullptr);
                 req.setProperty (sandbox::ids::file, fileOrIdentifier, nullptr);
-                auto r = proc->request (req, 60000);
+                // un WaveShell contient des centaines de plugins Waves, chacun instancié pendant l'analyse :
+                // plusieurs minutes, d'où un délai bien plus long (avant 1.8.8 : 60 s -> scan abandonné)
+                auto r = proc->request (req, isSlowShellPlugin (fileOrIdentifier) ? 30 * 60 * 1000 : 3 * 60 * 1000);
                 if (r.isValid())
                 {
                     for (auto c : r.getChildWithName (sandbox::ids::plugins))
@@ -82,6 +84,14 @@ namespace bal
     {
         if (auto xml = juce::parseXML (getSettingsDirectory().getChildFile ("plugins.xml")))
             knownPlugins.recreateFromXml (*xml);
+    }
+
+    int PluginManager::unblacklistSlowShells()
+    {
+        int n = 0;
+        for (auto& b : knownPlugins.getBlacklistedFiles())
+            if (isSlowShellPlugin (b)) { knownPlugins.removeFromBlacklist (b); ++n; }
+        return n;
     }
 
     juce::Array<juce::PluginDescription> PluginManager::getAllPlugins() const

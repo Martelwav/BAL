@@ -142,6 +142,13 @@ namespace bal
 
 namespace bal
 {
+    /** Plugins « shell » qui contiennent des centaines de plugins (Waves : WaveShell) : leur scan et leur
+        premier chargement prennent bien plus longtemps qu'un plugin ordinaire (vérification des licences). */
+    inline bool isSlowShellPlugin (const juce::String& fileOrIdentifier)
+    {
+        return fileOrIdentifier.containsIgnoreCase ("WaveShell") || fileOrIdentifier.containsIgnoreCase ("Waves");
+    }
+
     /** Ajoute VST3/AU/LV2… au gestionnaire de formats (API changée à partir de JUCE 8.0.11+). */
     inline void addDefaultPluginFormats (juce::AudioPluginFormatManager& fm)
     {
