@@ -1016,6 +1016,27 @@ static void cueFxTests()
            + juce::String (at16k, 1) + BAL_TR (" dB à 16 kHz (passe-bas)"));
     check (std::abs (b.compOutDb (-12.0f) - (-24.0f + 12.0f / 4.0f + 3.0f)) < 0.01f && std::abs (b.compOutDb (-40.0f) - (-37.0f)) < 0.01f,
            BAL_TR ("Courbe du compresseur : 4:1 au-dessus du seuil, gain de compensation appliqué"));
+    {
+        bal::PluginManager pmx;
+        bal::Session sx (pmx);
+        sx.newSession();
+        auto& pl = *sx.player;
+        const auto fa = writeTestWav ("bal_dd_a.wav", 48000.0, 0.3, 440.0, 1);
+        const auto fb = writeTestWav ("bal_dd_b.wav", 48000.0, 0.3, 660.0, 1);
+        auto ca = pl.addCue (fa); pl.addCue (fb);
+        ca->fx.eqOn = true; ca->fx.bands[1].gainDb = 5.0f; ca->hotkey = "F5"; ca->gainDb.store (-6.0f);
+        auto pa = pl.copyCueToPad (ca->id, 3);
+        const bool copyOk = pa != nullptr && pl.pads[3] == pa && pa->id != ca->id && pa->file == fa && pa->padIndex == 3 && pa->hotkey.isEmpty()
+                            && pa->fx.eqOn && std::abs (pa->fx.bands[1].gainDb - 5.0f) < 0.01f && std::abs (pa->gainDb.load() + 6.0f) < 0.01f && pl.cues.size() == 2;
+        auto back = pl.copyPadToList (3, 1);
+        const bool backOk = back != nullptr && pl.cues.size() == 3 && pl.cues[1] == back && back->padIndex == -1 && back->id != pa->id && back->file == fa;
+        pl.assignPad (5, fb);
+        pl.swapPads (3, 5);
+        const bool swapOk = pl.pads[5] == pa && pa->padIndex == 5 && pl.pads[3] != nullptr && pl.pads[3]->file == fb && pl.pads[3]->padIndex == 3;
+        pl.swapPads (5, 9);
+        const bool moveOk = pl.pads[9] == pa && pl.pads[5] == nullptr;
+        check (copyOk && backOk && swapOk && moveOk, BAL_TR ("Glisser-déposer : cue -> pad (copie avec réglages), pad -> cue list, pad <-> pad (échange / déplacement)"));
+    }
     // session 1.8.5 : graves / médium / aigus
     juce::ValueTree old ("CUE");
     old.setProperty ("fx", "1,60,4,-3,2,1500,0,-18,3,10,150,0", nullptr);

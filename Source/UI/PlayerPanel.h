@@ -8,6 +8,7 @@ namespace bal::ui
         Peut être affiché dans la fenêtre principale ou dans une fenêtre séparée. */
     class PlayerPanel : public juce::Component,
                         public juce::FileDragAndDropTarget,
+                        public juce::DragAndDropContainer,
                         private juce::ChangeListener,
                         private juce::Timer
     {

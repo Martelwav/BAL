@@ -222,7 +222,7 @@ namespace bal::ui
     };
 
     //==========================================================================
-    class PlayerPanel::CueList : public juce::Component, private juce::ListBoxModel
+    class PlayerPanel::CueList : public juce::Component, public juce::DragAndDropTarget, private juce::ListBoxModel
     {
     public:
         explicit CueList (PlayerPanel& o) : owner (o)
@@ -236,6 +236,59 @@ namespace bal::ui
         void update() { list.updateContent(); list.repaint(); }
         int getSelected() const { return list.getSelectedRow(); }
         void selectRow (int r) { list.selectRow (r); }
+
+        // glisser-déposer interne : pad -> cue list (copie), cue -> cue list (déplacement)
+        bool isInterestedInDragSource (const SourceDetails& d) override
+        {
+            const auto s = d.description.toString();
+            return ! liveLocked.load() && (s.startsWith ("pad:") || s.startsWith ("cue:"));
+        }
+        void itemDragEnter (const SourceDetails& d) override { itemDragMove (d); }
+        void itemDragMove (const SourceDetails& d) override
+        {
+            const auto p = list.getLocalPoint (this, d.localPosition);
+            const int ins = juce::jlimit (0, (int) player().cues.size(), list.getInsertionIndexForPosition (p.x, p.y));
+            if (ins != dropIndex) { dropIndex = ins; repaint(); }
+        }
+        void itemDragExit (const SourceDetails&) override { dropIndex = -1; repaint(); }
+        void itemDropped (const SourceDetails& d) override
+        {
+            const auto s = d.description.toString();
+            const int ins = dropIndex < 0 ? (int) player().cues.size() : dropIndex;
+            dropIndex = -1;
+            if (s.startsWith ("pad:"))
+            {
+                if (auto c = player().copyPadToList (s.fromFirstOccurrenceOf (":", false, false).getIntValue(), ins))
+                {
+                    update();
+                    owner.select (c);
+                    list.selectRow (ins);
+                }
+            }
+            else if (s.startsWith ("cue:"))
+            {
+                const int id = s.fromFirstOccurrenceOf (":", false, false).getIntValue();
+                for (int i = 0; i < (int) player().cues.size(); ++i)
+                    if (player().cues[(size_t) i]->id == id)
+                    {
+                        const int to = ins > i ? ins - 1 : ins;
+                        if (to != i) player().moveCue (i, to);
+                        update();
+                        list.selectRow (to);
+                        break;
+                    }
+            }
+            repaint();
+        }
+        void paintOverChildren (juce::Graphics& g) override
+        {
+            if (dropIndex < 0) return;
+            const int y = list.getY() + juce::jlimit (0, list.getHeight() - 2,
+                                                      dropIndex < (int) player().cues.size() ? list.getRowPosition (dropIndex, true).getY() : list.getRowPosition ((int) player().cues.size() - 1, true).getBottom());
+            g.setColour (col::accent);
+            g.fillRoundedRectangle (4.0f, (float) y - 1.5f, (float) getWidth() - 8.0f, 3.0f, 1.5f);
+        }
+
         void paint (juce::Graphics& g) override
         {
             g.setColour (col::row);
@@ -251,6 +304,12 @@ namespace bal::ui
     private:
         AudioPlayer& player() { return *owner.session.player; }
         int getNumRows() override { return (int) player().cues.size(); }
+        juce::var getDragSourceDescription (const juce::SparseSet<int>& rows) override
+        {
+            if (liveLocked.load() || rows.isEmpty() || ! juce::isPositiveAndBelow (rows[0], (int) player().cues.size())) return {};
+            return "cue:" + juce::String (player().cues[(size_t) rows[0]]->id);
+        }
+        int dropIndex = -1;
 
         void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected) override
         {
@@ -1144,7 +1203,7 @@ namespace bal::ui
     };
 
     //==========================================================================
-    class PlayerPanel::Pad : public juce::Component, public juce::FileDragAndDropTarget
+    class PlayerPanel::Pad : public juce::Component, public juce::FileDragAndDropTarget, public juce::DragAndDropTarget
     {
     public:
         Pad (PlayerPanel& o, int i) : owner (o), index (i) {}
@@ -1189,6 +1248,11 @@ namespace bal::ui
             }
             g.setColour (selected ? col::accent : (c ? col::line.brighter (0.2f) : col::line));
             g.drawRoundedRectangle (r, 8.0f, selected ? 2.0f : 1.0f);
+            if (dropHover)
+            {
+                g.setColour (col::neonCyan.withAlpha (0.18f)); g.fillRoundedRectangle (r, 8.0f);
+                g.setColour (col::neonCyan); g.drawRoundedRectangle (r, 8.0f, 2.5f);
+            }
             ControlTarget t; t.type = ControlTarget::Type::padTrigger; t.index = index;
             if (isTargetMapped (owner.session, t)) { g.setColour (col::learn); g.fillEllipse (r.getRight() - 14, r.getY() + 16, 6, 6); }
 
@@ -1216,8 +1280,40 @@ namespace bal::ui
         {
             if (e.mods.isPopupMenu()) { if (! blockedByLiveLock (this)) menu(); return; }
             if (cue() == nullptr) { owner.select (nullptr); if (! blockedByLiveLock (this)) assignFile(); return; }
+            startedOnPress = ! owner.session.player->isPlaying (cue()->id);
             owner.session.player->triggerPad (index, true);
             owner.select (cue());
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            // glisser un pad : vers un autre pad (échange) ou vers la cue list (copie)
+            if (dragging || liveLocked.load() || cue() == nullptr || e.getDistanceFromDragStart() < 10 || e.mods.isPopupMenu()) return;
+            auto* container = juce::DragAndDropContainer::findParentDragContainerFor (this);
+            if (container == nullptr) return;
+            dragging = true;
+            if (startedOnPress && owner.session.player->isPlaying (cue()->id)) owner.session.player->stopCue (cue()->id, false);
+            auto img = createComponentSnapshot (getLocalBounds()).rescaled (juce::jmax (1, getWidth() * 3 / 4), juce::jmax (1, getHeight() * 3 / 4));
+            container->startDragging ("pad:" + juce::String (index), this, juce::ScaledImage (img), true);
+        }
+        void mouseUp (const juce::MouseEvent&) override { dragging = false; startedOnPress = false; }
+
+        bool isInterestedInDragSource (const SourceDetails& d) override
+        {
+            const auto s = d.description.toString();
+            return ! liveLocked.load() && (s.startsWith ("cue:") || (s.startsWith ("pad:") && s.fromFirstOccurrenceOf (":", false, false).getIntValue() != index));
+        }
+        void itemDragEnter (const SourceDetails&) override { dropHover = true; repaint(); }
+        void itemDragExit (const SourceDetails&) override { dropHover = false; repaint(); }
+        void itemDropped (const SourceDetails& d) override
+        {
+            dropHover = false;
+            const auto s = d.description.toString();
+            const int n = s.fromFirstOccurrenceOf (":", false, false).getIntValue();
+            auto& pl = *owner.session.player;
+            if (s.startsWith ("cue:")) { if (auto c = pl.copyCueToPad (n, index)) owner.select (c); }
+            else if (s.startsWith ("pad:")) { pl.swapPads (n, index); owner.select (cue()); }
+            owner.repaintPads();
         }
 
         bool isInterestedInFileDrag (const juce::StringArray& f) override { return ! liveLocked.load() && f.size() > 0 && isAudioFile (juce::File (f[0])); }
@@ -1229,6 +1325,7 @@ namespace bal::ui
         bool selected = false;
 
     private:
+        bool dragging = false, startedOnPress = false, dropHover = false;
         void assignFile()
         {
             chooser = std::make_unique<juce::FileChooser> (BAL_TR ("Fichier pour le pad ") + juce::String (index + 1), juce::File(), audioWildcard);
@@ -1269,14 +1366,14 @@ namespace bal::ui
 
     //==========================================================================
     /** Grille de pads : taille au choix (de 1 x 1 à 8 x 8), affichable dans une fenêtre séparée. */
-    class PlayerPanel::PadGrid : public juce::Component
+    class PlayerPanel::PadGrid : public juce::Component, public juce::DragAndDropContainer
     {
     public:
         explicit PadGrid (PlayerPanel& o) : owner (o)
         {
             setWantsKeyboardFocus (true);
             styleCaption (caption, "PADS");
-            styleCaption (help, BAL_TR ("clic : jouer  ·  clic droit : réglages, learn  ·  glisser un fichier sur un pad"), juce::Justification::centredRight);
+            styleCaption (help, BAL_TR ("clic : jouer  ·  clic droit : réglages, learn  ·  glisser un fichier, un cue ou un pad sur un pad"), juce::Justification::centredRight);
             help.setFont (uiFont (12.0f));
             help.setMinimumHorizontalScale (0.6f);
             for (auto [c, r] : grids) gridBox.addItem (juce::String (c) + " x " + juce::String (r) + "  (" + juce::String (c * r) + " pads)", c * 10 + r);

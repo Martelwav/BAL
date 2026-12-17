@@ -274,6 +274,64 @@ namespace bal
         sendChangeMessage();
     }
 
+    namespace
+    {
+        std::shared_ptr<AudioCue> cloneCue (const AudioCue& src)
+        {
+            auto v = src.toValueTree();
+            v.removeProperty ("id", nullptr);   // nouvel identifiant
+            auto c = AudioCue::fromValueTree (v);
+            c->file = src.file;
+            c->hotkey = {};                      // une touche ne déclenche qu'un seul cue
+            c->media = src.media;                // son déjà chargé : partagé, pas de rechargement
+            return c;
+        }
+    }
+
+    std::shared_ptr<AudioCue> AudioPlayer::copyCueToPad (int cueId, int padIndex)
+    {
+        if (! juce::isPositiveAndBelow (padIndex, numPads)) return nullptr;
+        auto src = findCue (cueId);
+        if (src == nullptr) return nullptr;
+        if (pads[(size_t) padIndex] == src) return src;
+        if (pads[(size_t) padIndex] != nullptr) stopCue (pads[(size_t) padIndex]->id, false);
+        auto c = cloneCue (*src);
+        c->padIndex = padIndex;
+        c->follow = AudioCue::Follow::none;
+        pads[(size_t) padIndex] = c;
+        if (c->media == nullptr) loadAsync (c);
+        session.markDirty();
+        sendChangeMessage();
+        return c;
+    }
+
+    std::shared_ptr<AudioCue> AudioPlayer::copyPadToList (int padIndex, int insertIndex)
+    {
+        if (! juce::isPositiveAndBelow (padIndex, numPads) || pads[(size_t) padIndex] == nullptr) return nullptr;
+        auto c = cloneCue (*pads[(size_t) padIndex]);
+        c->padIndex = -1;
+        if (insertIndex < 0 || insertIndex > (int) cues.size()) cues.push_back (c);
+        else
+        {
+            cues.insert (cues.begin() + insertIndex, c);
+            if (standby > insertIndex) ++standby;
+        }
+        if (c->media == nullptr) loadAsync (c);
+        session.markDirty();
+        sendChangeMessage();
+        return c;
+    }
+
+    void AudioPlayer::swapPads (int a, int b)
+    {
+        if (a == b || ! juce::isPositiveAndBelow (a, numPads) || ! juce::isPositiveAndBelow (b, numPads)) return;
+        std::swap (pads[(size_t) a], pads[(size_t) b]);
+        if (pads[(size_t) a]) pads[(size_t) a]->padIndex = a;
+        if (pads[(size_t) b]) pads[(size_t) b]->padIndex = b;
+        session.markDirty();
+        sendChangeMessage();
+    }
+
     std::shared_ptr<AudioCue> AudioPlayer::findCue (int cueId) const
     {
         for (auto& c : cues) if (c->id == cueId) return c;

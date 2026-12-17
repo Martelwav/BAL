@@ -147,6 +147,12 @@ namespace bal
             replace = remplace la liste, sinon ajoute à la fin. Renvoie le nombre de cues importés (-1 = illisible). */
         int importCsv (const juce::File& f, bool replace, juce::StringArray& warnings);
         void moveCue (int from, int to);
+        /** Glisser-déposer : copie d'un cue de la liste sur un pad (réglages, EQ, couleur ; raccourci clavier non repris). */
+        std::shared_ptr<AudioCue> copyCueToPad (int cueId, int padIndex);
+        /** Glisser-déposer : copie d'un pad dans la cue list, insérée à `insertIndex` (-1 = à la fin). */
+        std::shared_ptr<AudioCue> copyPadToList (int padIndex, int insertIndex);
+        /** Glisser-déposer d'un pad sur un autre : les deux pads s'échangent. */
+        void swapPads (int a, int b);
         std::shared_ptr<AudioCue> findCue (int cueId) const;
         void reload (AudioCue& c);
 
