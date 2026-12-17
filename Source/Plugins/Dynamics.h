@@ -173,7 +173,7 @@ namespace bal
         }
 
         bool showsGainReduction() const override { return true; }
-        int getDisplayHeight() const override { return 90; }
+        int getDisplayHeight() const override { return 175; }
 
         void prepare (double, int) override
         {
@@ -205,7 +205,8 @@ namespace bal
             slow.set (sampleRate, att, 1500.0);
             detEnv.set (sampleRate, 0.0, 8.0, true);
 
-            float maxGr = 0.0f;
+            float maxGr = 0.0f, inPk = 0.0f;
+            for (int c = 0; c < nCh; ++c) inPk = juce::jmax (inPk, buf.getMagnitude (c, 0, n));
             for (int i = 0; i < n; ++i)
             {
                 float d = 0.0f;
@@ -229,29 +230,113 @@ namespace bal
             }
             grMeter.push (maxGr);
             needle.store (maxGr);
+            float outPk = 0.0f;
+            for (int c = 0; c < nCh; ++c) outPk = juce::jmax (outPk, buf.getMagnitude (c, 0, n));
+            inLevel.store (juce::jmax (inLevel.load (std::memory_order_relaxed), inPk), std::memory_order_relaxed);
+            outLevel.store (juce::jmax (outLevel.load (std::memory_order_relaxed), outPk), std::memory_order_relaxed);
         }
 
         void paintDisplay (juce::Graphics& g, juce::Rectangle<float> r) override
         {
-            // Vu-mètre à aiguille de réduction de gain (0 à -20 dB)
-            g.setColour (juce::Colour (0xfff3e9d2));
-            g.fillRoundedRectangle (r, 6.0f);
-            const auto c = juce::Point<float> (r.getCentreX(), r.getBottom() - 6);
-            const float radius = r.getHeight() - 16;
-            g.setColour (juce::Colours::black.withAlpha (0.7f));
-            g.setFont (10.0f);
-            for (int db : { 0, -4, -8, -12, -16, -20 })
-            {
-                const float a = juce::jmap ((float) db, 0.0f, -20.0f, 0.9f, -0.9f);
-                const auto p1 = c + juce::Point<float> (std::sin (a), -std::cos (a)) * radius;
-                const auto p2 = c + juce::Point<float> (std::sin (a), -std::cos (a)) * (radius - 6);
-                g.drawLine ({ p1, p2 }, 1.2f);
-                g.drawText (juce::String (db), juce::Rectangle<float> (16, 10).withCentre (c + juce::Point<float> (std::sin (a), -std::cos (a)) * (radius - 14)), juce::Justification::centred);
-            }
+            // Vumètre néon : arc de réduction de gain (0 à -20 dB) avec aiguille lumineuse, mémoire de crête,
+            // et barres d'entrée / sortie de chaque côté.
+            const juce::Colour cyan (0xff3fd8f2), violet (0xffb45cff), red (0xffff4d6a), amber (0xfff2b53a);
+            g.setGradientFill (juce::ColourGradient (juce::Colour (0xff121722), r.getCentreX(), r.getY(), juce::Colour (0xff080a0f), r.getCentreX(), r.getBottom(), false));
+            g.fillRoundedRectangle (r, 8.0f);
+            g.setColour (cyan.withAlpha (0.25f));
+            g.drawRoundedRectangle (r.reduced (0.5f), 8.0f, 1.0f);
+
+            // mesures lissées (interface)
             displayNeedle += (needle.load() - displayNeedle) * 0.35f;
-            const float a = juce::jmap (juce::jlimit (-20.0f, 0.0f, displayNeedle), 0.0f, -20.0f, 0.9f, -0.9f);
-            g.setColour (juce::Colour (0xffc62828));
-            g.drawLine ({ c, c + juce::Point<float> (std::sin (a), -std::cos (a)) * radius }, 2.0f);
+            const float gr = juce::jlimit (-20.0f, 0.0f, displayNeedle);
+            if (gr < peakGr || peakHoldFrames <= 0) { if (gr < peakGr) peakHoldFrames = 45; peakGr = juce::jmin (gr, peakGr + (peakHoldFrames <= 0 ? 0.4f : 0.0f)); }
+            --peakHoldFrames;
+            peakGr = juce::jmin (0.0f, peakGr);
+            auto toDb = [] (float x) { return x > 1.0e-5f ? 20.0f * std::log10 (x) : -100.0f; };
+            shownIn = juce::jmax (shownIn - 1.0f, toDb (inLevel.exchange (0.0f)));
+            shownOut = juce::jmax (shownOut - 1.0f, toDb (outLevel.exchange (0.0f)));
+
+            auto area = r.reduced (10.0f, 8.0f);
+            auto leftBar = area.removeFromLeft (24.0f).reduced (4.0f, 0.0f);
+            auto rightBar = area.removeFromRight (24.0f).reduced (4.0f, 0.0f);
+            area.reduce (10.0f, 0.0f);
+
+            auto levelBar = [&] (juce::Rectangle<float> b, float db, const char* label)
+            {
+                auto lab = b.removeFromBottom (12.0f);
+                g.setColour (juce::Colour (0xff05070a)); g.fillRoundedRectangle (b, 3.0f);
+                const float f = juce::jlimit (0.0f, 1.0f, (db + 48.0f) / 48.0f);
+                auto fill = b.withTrimmedTop (b.getHeight() * (1.0f - f));
+                if (fill.getHeight() > 0.5f)
+                {
+                    g.setGradientFill (juce::ColourGradient (red, 0, b.getY(), cyan, 0, b.getBottom(), false));
+                    g.fillRoundedRectangle (fill.reduced (2.0f, 1.0f), 2.0f);
+                    g.setColour (cyan.withAlpha (0.15f)); g.fillRoundedRectangle (fill, 3.0f);
+                }
+                g.setColour (juce::Colours::white.withAlpha (0.4f)); g.setFont (9.0f);
+                g.drawText (label, lab.expanded (6.0f, 0.0f), juce::Justification::centred, false);
+            };
+            levelBar (leftBar, shownIn, "IN");
+            levelBar (rightBar, shownOut, "OUT");
+
+            // arc
+            const float a0 = -1.25f, a1 = 1.25f;
+            const float radius = juce::jmin (area.getWidth() * 0.5f / std::sin (a1) - 6.0f, area.getHeight() - 20.0f);
+            const auto c = juce::Point<float> (area.getCentreX(), area.getY() + radius + 14.0f);   // 0 dB à gauche... -20 dB à droite
+            auto angleFor = [&] (float db) { return juce::jmap (juce::jlimit (-20.0f, 0.0f, db), 0.0f, -20.0f, a0, a1); };
+            auto colourFor = [&] (float db) { return db > -6.0f ? cyan.interpolatedWith (violet, -db / 6.0f) : violet.interpolatedWith (red, juce::jlimit (0.0f, 1.0f, (-db - 6.0f) / 10.0f)); };
+            const int segs = 40;
+            for (int k = 0; k < segs; ++k)
+            {
+                const float dbA = -20.0f * k / segs, dbB = -20.0f * (k + 1) / segs;
+                const bool lit = dbB >= gr - 0.25f;
+                juce::Path seg;
+                seg.addCentredArc (c.x, c.y, radius, radius, 0.0f, angleFor (dbA) + 0.012f, angleFor (dbB) - 0.012f, true);
+                const auto col = colourFor (dbA);
+                if (lit)
+                {
+                    g.setColour (col.withAlpha (0.20f)); g.strokePath (seg, juce::PathStrokeType (14.0f));
+                    g.setColour (col); g.strokePath (seg, juce::PathStrokeType (6.0f));
+                }
+                else
+                {
+                    g.setColour (col.withAlpha (0.12f)); g.strokePath (seg, juce::PathStrokeType (6.0f));
+                }
+            }
+            // graduations
+            g.setFont (10.0f);
+            for (int db : { 0, -3, -6, -10, -15, -20 })
+            {
+                const float a = angleFor ((float) db);
+                const auto dir = juce::Point<float> (std::sin (a), -std::cos (a));
+                g.setColour (juce::Colours::white.withAlpha (0.35f));
+                g.drawLine ({ c + dir * (radius - 9.0f), c + dir * (radius - 5.0f) }, 1.0f);
+                g.setColour (juce::Colours::white.withAlpha (0.55f));
+                g.drawText (juce::String (db), juce::Rectangle<float> (22, 11).withCentre (c + dir * (radius - 18.0f)), juce::Justification::centred);
+            }
+            // mémoire de crête
+            if (peakGr < -0.2f)
+            {
+                const auto dir = juce::Point<float> (std::sin (angleFor (peakGr)), -std::cos (angleFor (peakGr)));
+                g.setColour (amber); g.drawLine ({ c + dir * (radius - 4.0f), c + dir * (radius + 6.0f) }, 2.0f);
+            }
+            // aiguille néon
+            {
+                const auto dir = juce::Point<float> (std::sin (angleFor (gr)), -std::cos (angleFor (gr)));
+                const juce::Line<float> ln (c, c + dir * (radius + 4.0f));
+                const auto col = colourFor (gr);
+                g.setColour (col.withAlpha (0.18f)); g.drawLine (ln, 7.0f);
+                g.setColour (col.withAlpha (0.45f)); g.drawLine (ln, 3.5f);
+                g.setColour (juce::Colours::white); g.drawLine (ln, 1.4f);
+                g.setColour (col); g.fillEllipse (c.x - 5.0f, c.y - 5.0f, 10.0f, 10.0f);
+            }
+            // lecture numérique
+            g.setColour (juce::Colours::white);
+            g.setFont (juce::FontOptions (20.0f, juce::Font::bold));
+            g.drawText (juce::String (gr, 1), juce::Rectangle<float> (90.0f, 22.0f).withCentre ({ c.x, c.y - radius * 0.42f }), juce::Justification::centred);
+            g.setColour (juce::Colours::white.withAlpha (0.45f));
+            g.setFont (9.5f);
+            g.drawText ("GR dB", juce::Rectangle<float> (90.0f, 12.0f).withCentre ({ c.x, c.y - radius * 0.42f + 16.0f }), juce::Justification::centred);
         }
 
     private:
@@ -260,8 +345,9 @@ namespace bal
         dsp::GainSmoother fast, slow;
         dsp::EnvelopeFollower detEnv;
         int lastHpf = -1;
-        std::atomic<float> needle { 0.0f };
-        float displayNeedle = 0.0f;
+        std::atomic<float> needle { 0.0f }, inLevel { 0.0f }, outLevel { 0.0f };
+        float displayNeedle = 0.0f, peakGr = 0.0f, shownIn = -100.0f, shownOut = -100.0f;
+        int peakHoldFrames = 0;
     };
 
     //==========================================================================
