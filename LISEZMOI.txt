@@ -1,4 +1,4 @@
-BAL — La Boîte A Live 1.8.6
+BAL — La Boîte A Live 1.8.7
 made by French AV
 
 Hôte de plugins pour le spectacle vivant, gratuit et open source (AGPLv3).
@@ -7,7 +7,7 @@ Logiciel fourni tel quel : testez-le avant votre premier show.
 
 INSTALLATION
 ------------
-Windows : lancez « Installer BAL 1.8.6.exe ». Aucun droit administrateur n'est nécessaire.
+Windows : lancez « Installer BAL 1.8.7.exe ». Aucun droit administrateur n'est nécessaire.
   Le logiciel n'est pas signé : si Windows affiche « Windows a protégé votre ordinateur »,
   cliquez sur « Informations complémentaires » puis « Exécuter quand même ».
 Mac : ouvrez l'archive, glissez « La Boite A Live » dans Applications.
@@ -17,6 +17,18 @@ Mac : ouvrez l'archive, glissez « La Boite A Live » dans Applications.
 Une session de démonstration (racks, snapshots, cue list, pads et sons) est fournie :
 Windows : Documents\BAL\Exemples\Demo_Concert.bal      Mac : dans l'image disque / l'archive.
 
+
+NOUVEAUTÉS 1.8.7
+----------------
+- Correctif : BAL plantait en passant en DirectSound (une sonde Windows Audio était ouverte à côté du
+  périphérique DirectSound). DirectSound n'est plus sondé, et aucune réouverture automatique du
+  périphérique n'a lieu tant qu'un menu ou une fenêtre de réglage est ouvert.
+- DirectSound / Windows Audio : haut-parleurs et réseau de micros de la même carte (ex. « Realtek ») sont
+  reconnus comme une seule carte : plus d'alerte « deux cartes différentes » ni de coupure de l'entrée.
+- Lecteur audio : bouton PAUSE (F8) à côté de GO et STOP TOUT : fige tous les sons, GO ou REPRENDRE
+  repart au même endroit. PAUSE se mappe en MIDI / OSC (clic droit : learn ; OSC /bal/cue/pause).
+- Rapport de plantage : en cas de crash, BAL écrit la pile d'appels dans Documents\BAL\Plantages et le
+  signale au lancement suivant.
 
 NOUVEAUTÉS 1.8.6
 ----------------

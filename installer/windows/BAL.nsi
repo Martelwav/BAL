@@ -4,7 +4,7 @@ Unicode true
 SetCompressor /SOLID lzma
 
 !ifndef VERSION
-  !define VERSION "1.8.6"
+  !define VERSION "1.8.7"
 !endif
 !ifndef BUILDDIR
   !define BUILDDIR "..\..\build-win\BAL_artefacts\Release"

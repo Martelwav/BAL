@@ -1,6 +1,7 @@
 #include "AudioPlayer.h"
 #include "../Plugins/DspCommon.h"
 #include "Session.h"
+#include "../Plugins/DynEQ4.h"
 
 namespace bal
 {
@@ -76,6 +77,74 @@ namespace bal
         if (outputs.isEmpty()) outputs = { 0, 1 };
     }
 
+    void AudioCue::setVolumePoints (std::vector<VolPoint> pts)
+    {
+        std::sort (pts.begin(), pts.end(), [] (const VolPoint& a, const VolPoint& b) { return a.t < b.t; });
+        if ((int) pts.size() > maxVolPoints) pts.resize ((size_t) maxVolPoints);
+        for (auto& p : pts) { p.t = juce::jmax (0.0f, p.t); p.db = juce::jlimit (volFloorDb, 12.0f, p.db); }
+        volPoints = pts;
+        const int next = 1 - volActive.load();
+        auto& b = volBuf[(size_t) next];
+        b.n = (int) pts.size();
+        for (int i = 0; i < b.n; ++i) b.p[(size_t) i] = pts[(size_t) i];
+        volActive.store (next, std::memory_order_release);
+    }
+
+    float AudioCue::volumeDbAt (const std::vector<VolPoint>& pts, double t)
+    {
+        if (pts.empty()) return 0.0f;
+        if (t <= pts.front().t) return pts.front().db;
+        if (t >= pts.back().t) return pts.back().db;
+        for (size_t i = 1; i < pts.size(); ++i)
+            if (t < pts[i].t)
+            {
+                const auto& a = pts[i - 1]; const auto& b = pts[i];
+                const double k = (t - a.t) / juce::jmax (1.0e-6, (double) (b.t - a.t));
+                return (float) (a.db + (b.db - a.db) * k);
+            }
+        return pts.back().db;
+    }
+
+    float AudioCue::volumeGainAt (double t) const
+    {
+        const auto& b = volBuf[(size_t) volActive.load (std::memory_order_acquire)];
+        if (b.n <= 0) return 1.0f;
+        float db = b.p[0].db;
+        if (t >= b.p[(size_t) b.n - 1].t) db = b.p[(size_t) b.n - 1].db;
+        else if (t > b.p[0].t)
+            for (int i = 1; i < b.n; ++i)
+                if (t < b.p[(size_t) i].t)
+                {
+                    const auto& x = b.p[(size_t) i - 1]; const auto& y = b.p[(size_t) i];
+                    db = (float) (x.db + (y.db - x.db) * (t - x.t) / juce::jmax (1.0e-6, (double) (y.t - x.t)));
+                    break;
+                }
+        return db <= volFloorDb + 0.01f ? 0.0f : juce::Decibels::decibelsToGain (db);
+    }
+
+    juce::AudioProcessor* AudioCue::ensureDynEq (double sr)
+    {
+        sr = juce::jmax (8000.0, sr);
+        if (dynEq == nullptr)
+        {
+            auto p = std::make_shared<DynEQ4>();
+            p->setPlayConfigDetails (2, 2, sr, 512);
+            p->prepareToPlay (sr, 512);
+            if (dynEqState.getSize() > 0) p->setStateInformation (dynEqState.getData(), (int) dynEqState.getSize());
+            dynEq = p;
+            dynEqRate = sr;
+            dynEqPtr.store (p.get(), std::memory_order_release);
+        }
+        else if (std::abs (dynEqRate - sr) > 0.5)
+        {
+            dynEqPtr.store (nullptr, std::memory_order_release);
+            dynEq->prepareToPlay (sr, 512);
+            dynEqRate = sr;
+            dynEqPtr.store (dynEq.get(), std::memory_order_release);
+        }
+        return dynEq.get();
+    }
+
     juce::ValueTree AudioCue::toValueTree() const
     {
         juce::ValueTree v ("AUDIOCUE");
@@ -108,6 +177,19 @@ namespace bal
                 f.add (juce::String (x, 3));
             v.setProperty ("fx2", f.joinIntoString (","), nullptr);
         }
+        if (! volPoints.empty())
+        {
+            juce::StringArray a;
+            for (auto& pt : volPoints) a.add (juce::String (pt.t, 4) + ":" + juce::String (pt.db, 2));
+            v.setProperty ("vol", a.joinIntoString (","), nullptr);
+        }
+        v.setProperty ("dynEqOn", dynEqOn.load(), nullptr);
+        {
+            juce::MemoryBlock mb;
+            if (dynEq != nullptr) dynEq->getStateInformation (mb);
+            else mb = dynEqState;
+            if (mb.getSize() > 0) v.setProperty ("dynEq", mb.toBase64Encoding(), nullptr);
+        }
         return v;
     }
 
@@ -133,6 +215,16 @@ namespace bal
         c->colour = juce::Colour::fromString (v.getProperty ("colour", "ff4fc3f7").toString());
         c->notes = v["notes"].toString();
         c->hotkey = v["key"].toString();
+        {
+            std::vector<VolPoint> pts;
+            for (auto& tok : juce::StringArray::fromTokens (v["vol"].toString(), ",", ""))
+                if (tok.containsChar (':'))
+                    pts.push_back ({ juce::jmax (0.0f, tok.upToFirstOccurrenceOf (":", false, false).getFloatValue()),
+                                     juce::jlimit (volFloorDb, 12.0f, tok.fromFirstOccurrenceOf (":", false, false).getFloatValue()) });
+            c->setVolumePoints (std::move (pts));
+            c->dynEqOn.store ((bool) v.getProperty ("dynEqOn", false));
+            if (v.hasProperty ("dynEq")) c->dynEqState.fromBase64Encoding (v["dynEq"].toString());
+        }
         {
             auto& fx = c->fx;
             const auto f2 = juce::StringArray::fromTokens (v["fx2"].toString(), ",", "");
@@ -367,6 +459,7 @@ namespace bal
         v->in.setSize (maxRackChannels, 8 * 512 + 64);
         v->out.setSize (maxRackChannels, 512);
         const double sr = juce::jmax (8000.0, engine->getSampleRate());
+        if (cue->dynEqOn.load()) cue->ensureDynEq (sr);
         v->fadeInSamples = juce::jmax (64, (int) (cue->fadeIn * sr));
         v->envStep = 1.0f / (float) v->fadeInSamples;
         for (int c = 0; c < maxRackChannels; ++c)
@@ -408,6 +501,26 @@ namespace bal
                 const double sr = e ? e->getSampleRate() : 48000.0;
                 v->stopRequestSamples.store (juce::jmax (64, (int) (fadeSeconds * sr)));
             }
+    }
+
+    void AudioPlayer::pauseAll()
+    {
+        bool any = false;
+        for (auto& v : voices.get())
+            if (v && ! v->finished.load() && ! v->fadingOut) { v->paused.store (true); any = true; }
+        if (any) sendChangeMessage();
+    }
+
+    void AudioPlayer::resumeAll()
+    {
+        for (auto& v : voices.get()) if (v) v->paused.store (false);
+        sendChangeMessage();
+    }
+
+    bool AudioPlayer::isPaused() const
+    {
+        for (auto& v : voices.get()) if (v && ! v->finished.load() && v->paused.load()) return true;
+        return false;
     }
 
     void AudioPlayer::go()
@@ -597,6 +710,16 @@ namespace bal
         const bool resample = std::abs (ratio - 1.0) > 1.0e-9;
         const float cueGain = dbToGain (v.cue->gainDb.load (std::memory_order_relaxed));
         const bool loop = v.cue->loop;
+        const bool wantPause = v.paused.load (std::memory_order_relaxed);
+        const float pauseStep = 1.0f / (float) juce::jmax (64.0, 0.02 * sr);
+        if (wantPause && v.pauseEnv <= 0.0f)
+        {
+            // en pause : rien n'avance ; un stop pendant la pause termine la voix tout de suite
+            if (v.stopRequestSamples.exchange (-1) >= 0) v.finished.store (true);
+            return;
+        }
+        auto* dyn = v.cue->dynEqOn.load (std::memory_order_relaxed) ? v.cue->dynEqPtr.load (std::memory_order_acquire) : nullptr;
+        const bool volAuto = v.cue->hasVolumeAutomation();
 
         int done = 0;
         while (done < n)
@@ -638,6 +761,16 @@ namespace bal
                 for (int c = 0; c < nch; ++c) v.out.copyFrom (c, 0, v.in, c, 0, chunk);
 
             if (v.cue->fx.eqOn || v.cue->fx.compOn) processCueFx (v, nch, chunk, sr);
+            if (dyn != nullptr)
+            {
+                float* ch[2] = { v.out.getWritePointer (0), v.out.getWritePointer (juce::jmin (1, v.out.getNumChannels() - 1)) };
+                juce::AudioBuffer<float> ref (ch, juce::jmin (2, nch), chunk);
+                dyn->processBlock (ref, v.noMidi);
+                for (int c = 0; c < juce::jmin (2, nch); ++c)
+                    for (int i = 0; i < chunk; ++i)
+                        if (! std::isfinite (v.out.getSample (c, i))) { v.out.clear (c, 0, chunk); break; }
+            }
+            const double t0 = (double) v.srcPos / media.sampleRate;
 
             v.srcPos += consumed;
             if (loop && v.srcPos >= v.endSample) { v.srcPos = v.startSample + (v.srcPos - v.startSample) % loopLen; media.prime(); }
@@ -647,11 +780,21 @@ namespace bal
             const int stopReq = v.stopRequestSamples.exchange (-1);
             if (stopReq >= 0 && ! v.fadingOut) { v.fadingOut = true; v.envStep = -juce::jmax (v.env, 1.0e-3f) / (float) stopReq; }
 
+            // automation de volume : rampe entre le début et la fin du bloc (temps du fichier)
+            float vg0 = 1.0f, vg1 = 1.0f;
+            if (volAuto)
+            {
+                vg1 = v.cue->volumeGainAt ((double) v.srcPos / media.sampleRate);
+                vg0 = v.volGain >= 0.0f ? v.volGain : v.cue->volumeGainAt (t0);
+                v.volGain = vg1;
+            }
+            const float vgStep = (vg1 - vg0) / (float) chunk;
             float peak = 0.0f;
             for (int i = 0; i < chunk; ++i)
             {
                 v.env = juce::jlimit (0.0f, 1.0f, v.env + v.envStep);
-                const float g = v.env * cueGain;
+                v.pauseEnv = juce::jlimit (0.0f, 1.0f, v.pauseEnv + (wantPause ? -pauseStep : pauseStep));
+                const float g = v.env * cueGain * v.pauseEnv * (vg0 + vgStep * (float) i);
                 for (int c = 0; c < nch; ++c)
                 {
                     const float s = v.out.getSample (c, i) * g;
@@ -673,6 +816,7 @@ namespace bal
 
             done += chunk;
             if (v.fadingOut && v.env <= 0.0f) { v.finished.store (true); return; }
+            if (wantPause && v.pauseEnv <= 0.0f) break;   // pause atteinte : le reste du bloc reste silencieux
             if (! loop && v.srcPos >= v.endSample) { v.finished.store (true); v.positionSeconds.store ((double) (v.endSample - v.startSample) / media.sampleRate); return; }
         }
         v.positionSeconds.store ((double) (v.srcPos - v.startSample) / media.sampleRate, std::memory_order_relaxed);

@@ -18,7 +18,8 @@ namespace bal
             rackMute, rackInGain, rackOutGain,
             snapshotRecall, snapshotNext, snapshotPrev,
             transportPlay, transportStop,
-            cueGo, cueStopAll, padTrigger, cuePlay
+            cueGo, cueStopAll, padTrigger, cuePlay,
+            cuePause
         };
 
         Type type = Type::none;
@@ -27,7 +28,8 @@ namespace bal
         bool isValid() const          { return type != Type::none; }
         bool isTrigger() const        { return type == Type::snapshotRecall || type == Type::snapshotNext || type == Type::snapshotPrev
                                                || type == Type::transportPlay || type == Type::transportStop
-                                               || type == Type::cueGo || type == Type::cueStopAll || type == Type::padTrigger || type == Type::cuePlay; }
+                                               || type == Type::cueGo || type == Type::cueStopAll || type == Type::padTrigger || type == Type::cuePlay
+                                               || type == Type::cuePause; }
         bool isToggle() const         { return type == Type::slotBypass || type == Type::slotMute || type == Type::slotSolo || type == Type::rackMute; }
 
         bool operator== (const ControlTarget& o) const

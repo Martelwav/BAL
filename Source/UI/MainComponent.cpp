@@ -485,7 +485,8 @@ namespace bal::ui
                 return true;
             }
             if (id == "player.stopAll")   { session.player->stopAll (1.0); return true; }
-            if (id == "player.go" && playerTab) { session.player->go(); return true; }
+            if (id == "player.go" && playerTab) { session.player->playOrResume(); return true; }
+            if (id == "player.pause")    { session.player->togglePause(); return true; }
             if (id == "tc.playStop" && session.timecode.getSource() == TimecodeManager::Source::internal)
             {
                 if (session.timecode.isRunning()) session.timecode.stop(); else session.timecode.play();

@@ -88,6 +88,7 @@ namespace bal::ui
             add ("rack.editors", BAL_TR ("Ouvrir tous les éditeurs du rack"), rack, juce::KeyPress ('e', cmd, 0));
             add ("rack.addPlugin", BAL_TR ("Ajouter un plugin au rack"), rack, juce::KeyPress ('p', cmd | shift, 0));
             add ("player.go", BAL_TR ("GO (cue en standby)"), player, juce::KeyPress (juce::KeyPress::spaceKey));
+            add ("player.pause", BAL_TR ("PAUSE / reprise (lecteur)"), player, juce::KeyPress (juce::KeyPress::F8Key));
             add ("player.stopAll", BAL_TR ("STOP TOUT (lecteur)"), player, juce::KeyPress (juce::KeyPress::escapeKey, shift, 0));
             load();
         }

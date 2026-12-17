@@ -83,6 +83,17 @@ namespace bal
             // Mode process sandbox : pas d'interface, le worker héberge un plugin.
             if (startSandboxWorkerIfNeeded (commandLine)) return;
 
+            // rapport de plantage : pile d'appels écrite dans Documents/BAL/Plantages (à envoyer pour diagnostic)
+            juce::SystemStats::setApplicationCrashHandler ([] (void*)
+            {
+                const auto dir = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("BAL").getChildFile ("Plantages");
+                dir.createDirectory();
+                juce::String txt;
+                txt << "BAL " << BAL_VERSION_STRING << "  " << juce::Time::getCurrentTime().toString (true, true, true, true) << "\n"
+                    << juce::SystemStats::getOperatingSystemName() << "\n\n" << juce::SystemStats::getStackBacktrace();
+                dir.getChildFile ("BAL-plantage-" + juce::Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S") + ".txt").replaceWithText (txt);
+            });
+
             // préférences d'affichage (la langue d'abord : tous les textes en dépendent)
             bal::setLanguage (AppSettings::get().getValue ("language", "fr") == "en");
             ui::applyTheme (AppSettings::daylight());
@@ -123,6 +134,16 @@ namespace bal
             if (! loaded || session->getEngines().empty()) session->newSession();
             if (crashed && info.isNotEmpty())
                 info = BAL_TR ("BAL ne s'était pas fermé normalement. ") + info;
+            if (crashed)
+            {
+                const auto dir = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("BAL").getChildFile ("Plantages");
+                auto reports = dir.findChildFiles (juce::File::findFiles, false, "BAL-plantage-*.txt");
+                if (! reports.isEmpty())
+                {
+                    std::sort (reports.begin(), reports.end(), [] (const juce::File& a, const juce::File& b) { return a.getLastModificationTime() < b.getLastModificationTime(); });
+                    info << (info.isNotEmpty() ? "  " : "") << BAL_TR ("Rapport de plantage : ") << reports.getLast().getFullPathName();
+                }
+            }
             if (info.isNotEmpty()) session->notify (info);
             if (AppSettings::get().getBoolValue ("remoteOn", false))
             {

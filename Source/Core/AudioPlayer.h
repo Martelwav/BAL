@@ -95,8 +95,37 @@ namespace bal
         /** Mesures du traitement en lecture (thread audio -> interface). */
         std::atomic<float> fxInDb { -100.0f }, fxGrDb { 0.0f }, fxOutDb { -100.0f };
 
+        /** EQ dynamique BAL (DynEQ4) du cue, après l'EQ et le compresseur. Créé à la première activation. */
+        std::atomic<bool> dynEqOn { false };
+        std::shared_ptr<juce::AudioProcessor> dynEq;
+        std::atomic<juce::AudioProcessor*> dynEqPtr { nullptr };   // lu par le thread audio une fois prêt
+        juce::MemoryBlock dynEqState;            // état sauvegardé tant que le processeur n'est pas créé
+        double dynEqRate = 0.0;
+        /** Crée / prépare l'EQ dynamique (thread message). */
+        juce::AudioProcessor* ensureDynEq (double sampleRate);
+        std::unique_ptr<juce::DocumentWindow> dynEqWindow;
+
+        /** Automation de volume : points (temps dans le fichier en s, dB), interpolés en dB.
+            Aucun point = pas d'automation. Lecture sans verrou par le thread audio (double tampon). */
+        struct VolPoint { float t = 0.0f, db = 0.0f; };
+        static constexpr int maxVolPoints = 64;
+        static constexpr float volFloorDb = -48.0f;     // en dessous : silence
+        std::vector<VolPoint> volPoints;                 // copie de l'interface (thread message)
+        void setVolumePoints (std::vector<VolPoint> pts);
+        bool hasVolumeAutomation() const                 { return volBuf[(size_t) volActive.load (std::memory_order_acquire)].n > 0; }
+        /** Gain linéaire de l'automation au temps t (s, dans le fichier). Thread audio. */
+        float volumeGainAt (double t) const;
+        static float volumeDbAt (const std::vector<VolPoint>& pts, double t);
+
         std::shared_ptr<CueMedia> media;         // fichier chargé
         juce::String loadError;
+
+    private:
+        struct VolBuf { std::array<VolPoint, maxVolPoints> p {}; int n = 0; };
+        std::array<VolBuf, 2> volBuf {};
+        std::atomic<int> volActive { 0 };
+
+    public:
 
         juce::String outputsToString() const;
         void outputsFromString (const juce::String& s);
@@ -161,6 +190,13 @@ namespace bal
         void playCue (int cueId);
         void stopCue (int cueId, bool withFade = true);
         void stopAll (double fadeSeconds = 1.0);       // panique
+        /** Pause : fige tous les sons en cours (fondu de 20 ms) ; reprise au même endroit. */
+        void pauseAll();
+        void resumeAll();
+        void togglePause()                            { if (isPaused()) resumeAll(); else pauseAll(); }
+        bool isPaused() const;
+        /** GO / lecture : reprend si le lecteur est en pause, sinon lance le cue en standby. */
+        void playOrResume()                           { if (isPaused()) resumeAll(); else go(); }
         void triggerPad (int padIndex, bool pressed);
         void setStandby (int index);
 
@@ -197,6 +233,10 @@ namespace bal
             std::atomic<double> positionSeconds { 0.0 };
             std::atomic<float> level { 0.0f };
             bool restart = false;
+            std::atomic<bool> paused { false };
+            float pauseEnv = 1.0f;
+            float volGain = -1.0f;                       // gain d'automation au début du bloc (-1 : pas encore calculé)
+            juce::MidiBuffer noMidi;
             std::array<int, maxRackChannels> outMap {};
             int fadeInSamples = 0;
             // traitement du cue (EQ + compresseur), état temps réel

@@ -70,12 +70,18 @@ namespace bal
         auto* dev = deviceManager.getCurrentAudioDevice();
         if (dev == nullptr) return 0.0;
         const auto typeName = dev->getTypeName();
-        if (typeName != "DirectSound" && typeName != "Windows Audio" && typeName != "Windows Audio (Low Latency Mode)") return 0.0;
+        // DirectSound passe par le mélangeur de Windows qui rééchantillonne : rien à caler, et ouvrir en plus
+        // un périphérique WASAPI de sonde à côté d'un périphérique DirectSound actif a fait planter BAL (1.8.6).
+        if (typeName != "Windows Audio" && typeName != "Windows Audio (Low Latency Mode)") return 0.0;
         const auto setup = deviceManager.getAudioDeviceSetup();
 
         // Le mélangeur de Windows impose sa fréquence (panneau Son > Propriétés > Avancé) : on la lit via
         // WASAPI partagé, sur le même périphérique (les noms DirectSound et WASAPI sont ceux de Windows).
-        std::unique_ptr<juce::AudioIODeviceType> wt (juce::AudioIODeviceType::createAudioIODeviceType_WASAPI (juce::WASAPIDeviceMode::shared));
+        // un seul objet « type WASAPI » de sonde par moteur, gardé vivant (le détruire juste après l'avoir créé
+        // laisse des notifications de périphériques Windows en vol)
+        if (probeType == nullptr)
+            probeType.reset (juce::AudioIODeviceType::createAudioIODeviceType_WASAPI (juce::WASAPIDeviceMode::shared));
+        auto* wt = probeType.get();
         if (wt == nullptr) return 0.0;
         wt->scanForDevices();
         auto match = [&] (const juce::String& name, bool input) -> juce::String
@@ -107,6 +113,26 @@ namespace bal
        #endif
     }
 
+    juce::String AudioEngine::hardwareNameOf (const juce::String& endpoint)
+    {
+        // Windows nomme les points de terminaison « Rôle (Carte) » : « Haut-parleurs (Realtek(R) Audio) »,
+        // « Réseau de microphones (Realtek(R) Audio) », « Casque (2- Dell USB Audio) »… La carte est entre
+        // les parenthèses extérieures ; le préfixe « 2- » ajouté par Windows pour les doublons est ignoré.
+        const int open = endpoint.indexOfChar ('(');
+        const int close = endpoint.lastIndexOfChar (')');
+        if (open < 0 || close <= open) return endpoint.trim().toLowerCase();
+        auto hw = endpoint.substring (open + 1, close).trim();
+        if (hw.length() > 3 && juce::CharacterFunctions::isDigit (hw[0]) && hw.substring (1, 3) == "- ") hw = hw.substring (3);
+        return hw.trim().toLowerCase();
+    }
+
+    bool AudioEngine::sameHardware (const juce::String& a, const juce::String& b)
+    {
+        if (a == b) return true;
+        const auto ha = hardwareNameOf (a), hb = hardwareNameOf (b);
+        return ha.isNotEmpty() && ha == hb;
+    }
+
     bool AudioEngine::inputOnOtherClock() const
     {
         auto* dev = deviceManager.getCurrentAudioDevice();
@@ -115,7 +141,7 @@ namespace bal
         if (t != "DirectSound" && t != "Windows Audio" && t != "Windows Audio (Low Latency Mode)") return false;
         const auto setup = deviceManager.getAudioDeviceSetup();
         return setup.inputDeviceName.isNotEmpty() && setup.outputDeviceName.isNotEmpty()
-            && setup.inputDeviceName != setup.outputDeviceName
+            && ! sameHardware (setup.inputDeviceName, setup.outputDeviceName)
             && dev->getActiveInputChannels().countNumberOfSetBits() > 0
             && dev->getActiveOutputChannels().countNumberOfSetBits() > 0;
     }
@@ -436,7 +462,11 @@ namespace bal
         const bool silent = open && now - lastCallbackProgressMs > 1500.0 && startedAgo > 3000.0;
         // Un changement fait par l'utilisateur dans Réglages > Audio n'est jamais annulé par la
         // reconnexion automatique : on la suspend quelques secondes après chaque changement.
-        const bool userJustChanged = now - lastUserChangeMs < 8000.0;
+        // Menu déroulant ou fenêtre modale ouverts (ex. choix du pilote dans Réglages > Audio) : aucune
+        // réouverture automatique du périphérique pendant que l'utilisateur est en train de le changer.
+        const bool uiBusy = juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0;
+        if (uiBusy) lastUserChangeMs = juce::jmax (lastUserChangeMs, now - 6000.0);
+        const bool userJustChanged = uiBusy || now - lastUserChangeMs < 8000.0;
 
         if (! open || silent || deviceErrorFlag.load())
         {
@@ -480,7 +510,7 @@ namespace bal
 
         // Calage automatique sur la fréquence du driver : peu après l'ouverture ou un changement de réglage,
         // et quand des décrochages persistent (fréquence changée dans Windows pendant que BAL tourne).
-        if (matchDriverRate.load() && autoMatchAtMs > 0.0 && now >= autoMatchAtMs)
+        if (matchDriverRate.load() && autoMatchAtMs > 0.0 && now >= autoMatchAtMs && ! uiBusy)
         {
             autoMatchAtMs = 0.0;
             const double native = probeDriverSampleRate();

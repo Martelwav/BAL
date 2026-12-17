@@ -486,6 +486,7 @@ namespace bal::ui
         if (style == "primary") ink = col::amberInk;
         else if (style == "neon") ink = juce::Colour (0xff0b0a1a);
         else if (style == "go") ink = juce::Colour (0xff06210f);
+        else if (style == "pause" && b.getProperties()["paused"]) ink = col::amberInk;
         else if (on && narrow) ink = b.findColour (juce::TextButton::buttonOnColourId).getPerceivedBrightness() > 0.55f ? col::amberInk : juce::Colours::white;
         if (! b.isEnabled()) ink = ink.withMultipliedAlpha (0.5f);
         g.setColour (ink);
@@ -498,7 +499,7 @@ namespace bal::ui
     juce::Font BalLookAndFeel::getTextButtonFont (juce::TextButton& b, int h)
     {
         const auto style = b.getProperties()["style"].toString();
-        if ((style == "go" || style == "danger") && h >= 44) return titleFont (juce::jmin (30.0f, h * 0.42f));
+        if ((style == "go" || style == "danger" || style == "pause") && h >= 44) return titleFont (juce::jmin (30.0f, h * 0.42f));
         return uiFont (juce::jmin (b.getWidth() < 56 ? 13.5f : 16.0f, h * 0.55f), true);
     }
 

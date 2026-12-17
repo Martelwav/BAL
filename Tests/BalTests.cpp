@@ -1158,6 +1158,94 @@ static void cueFxTests()
            BAL_TR ("Ancien EQ graves / médium / aigus repris dans les bandes 1, 3 et 5"));
 }
 
+static void playerPauseTests (bal::PluginManager& pm)
+{
+    std::cout << "\n== Lecteur : pause, automation de volume, EQ dynamique, cartes DirectSound ==\n";
+    check (bal::AudioEngine::sameHardware ("Haut-parleurs (Realtek(R) Audio)", "Réseau de microphones (Realtek(R) Audio)")
+           && ! bal::AudioEngine::sameHardware ("Microphone (Realtek(R) Audio)", "Haut-parleurs (2- Dell USB Audio)")
+           && bal::AudioEngine::sameHardware ("Casque (2- Dell USB Audio)", "Microphone (Dell USB Audio)")
+           && ! bal::AudioEngine::sameHardware ("Pilote de capture audio principal", "Pilote de son principal"),
+           BAL_TR ("DirectSound : haut-parleurs et réseau de micros de la même carte = même horloge"));
+
+    bal::Session s (pm);
+    s.newSession();
+    auto* engine = s.getEngines().front();
+    auto& pl = *s.player;
+    const auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("bal_pause.wav");
+    {
+        f.deleteFile();
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> os (f.createOutputStream());
+        std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (os.get(), 48000.0, 1, 32, {}, 0));
+        os.release();
+        juce::AudioBuffer<float> b (1, 48000 * 6);
+        for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, 0.5f);
+        w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+    }
+    auto c = pl.addCue (f);
+    c->outputs = { 0 };
+    waitFor ([&] { return c->media != nullptr; }, 5000);
+    constexpr int N = 512;
+    juce::AudioBuffer<float> out (2, N);
+    float lastPk = 0.0f;
+    bool finite = true;
+    auto render = [&] (int blocks)
+    {
+        for (int b = 0; b < blocks; ++b)
+        {
+            out.clear();
+            pl.renderOutput (engine->getId(), out.getArrayOfWritePointers(), 2, N, 48000.0);
+            lastPk = 0.0f;
+            for (int i = 0; i < N; ++i) { const float x = out.getSample (0, i); finite &= std::isfinite (x); lastPk = juce::jmax (lastPk, std::abs (x)); }
+            juce::Thread::sleep (0);
+        }
+    };
+    pl.go();
+    render (30);
+    const bool playingBefore = lastPk > 0.45f;
+    pl.pauseAll();
+    render (6);
+    const double posPaused = pl.getPositionSeconds (c->id);
+    render (40);
+    check (playingBefore && pl.isPaused() && lastPk < 1.0e-6f && std::abs (pl.getPositionSeconds (c->id) - posPaused) < 1.0e-9,
+           BAL_TR ("Pause : silence et position figée (") + juce::String (posPaused, 3) + " s)");
+    pl.playOrResume();     // GO pendant la pause = reprise, pas de nouveau cue
+    render (10);
+    check (! pl.isPaused() && lastPk > 0.45f && pl.getPositionSeconds (c->id) > posPaused && pl.standby == 1,
+           BAL_TR ("GO après pause : reprise au même endroit"));
+
+    // automation de volume (temps du fichier) : -6 dB à 1 s, silence dès 3 s
+    c->setVolumePoints ({ { 0.0f, 0.0f }, { 1.0f, -6.0f }, { 2.5f, -6.0f }, { 3.0f, bal::AudioCue::volFloorDb } });
+    pl.stopAll (0.01); render (4); pump (100);
+    pl.playCue (c->id);
+    render ((int) (1.5 * 48000 / N));
+    const float at15 = lastPk;
+    render ((int) (1.7 * 48000 / N));
+    const float at32 = lastPk;
+    check (std::abs (at15 - 0.5f * juce::Decibels::decibelsToGain (-6.0f)) < 0.01f && at32 < 1.0e-4f,
+           BAL_TR ("Automation de volume : -6 dB à 1,5 s (") + juce::String (at15, 3) + BAL_TR ("), silence après 3 s"));
+    auto v = c->toValueTree();
+    auto c2 = bal::AudioCue::fromValueTree (v);
+    check (c2->volPoints.size() == 4 && std::abs (c2->volPoints[1].db + 6.0f) < 0.01f && c2->hasVolumeAutomation(),
+           BAL_TR ("Automation de volume sauvegardée"));
+    c->setVolumePoints ({});
+
+    // EQ dynamique du cue
+    pl.stopAll (0.01); render (4); pump (100);
+    c->dynEqOn.store (true);
+    pl.playCue (c->id);
+    render (60);
+    const bool dynOk = c->dynEq != nullptr && finite && lastPk > 0.1f;
+    auto v2 = c->toValueTree();
+    check (dynOk && (bool) v2.getProperty ("dynEqOn") && v2.hasProperty ("dynEq"), BAL_TR ("EQ dynamique BAL dans le lecteur (sauvegardé)"));
+
+    // stop pendant une pause : la voix se termine
+    pl.pauseAll(); render (6);
+    pl.stopAll (1.0); render (4); pump (100);
+    check (pl.getNumPlaying() == 0, BAL_TR ("STOP pendant la pause : sons arrêtés"));
+    f.deleteFile();
+}
+
 static void playerTests (bal::PluginManager& pm)
 {
     std::cout << "\n== Lecteur audio (cue list + pads) ==\n";
@@ -1744,6 +1832,8 @@ int main (int argc, char* argv[])
         std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n");
         return failures == 0 ? 0 : 1;
     }
+    if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "player")
+    { bal::PluginManager pm; playerPauseTests (pm); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
     if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "bridge")
     { bridgeTests(); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
     bridgeTests();
@@ -1754,6 +1844,7 @@ int main (int argc, char* argv[])
         bal::PluginManager pm;
         sessionTests (pm);
         playerTests (pm);
+        playerPauseTests (pm);
         cueFxTests();
         multitrackTests (pm);
         multitrackHardeningTests (pm);

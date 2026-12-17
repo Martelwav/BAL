@@ -1493,11 +1493,12 @@ namespace bal::ui
     }
 
     //==========================================================================
-    PlayerPanel::PlayerPanel (Session& s) : session (s), goBtn (s, "GO"), stopAllBtn (s, BAL_TR ("STOP TOUT"))
+    PlayerPanel::PlayerPanel (Session& s) : session (s), goBtn (s, "GO"), pauseBtn (s, "PAUSE"), stopAllBtn (s, BAL_TR ("STOP TOUT"))
     {
         setWantsKeyboardFocus (true);
         goBtn.target.type = ControlTarget::Type::cueGo;
         stopAllBtn.target.type = ControlTarget::Type::cueStopAll;
+        pauseBtn.target.type = ControlTarget::Type::cuePause;
         list = std::make_unique<CueList> (*this);
         inspector = std::make_unique<Inspector> (*this);
         addAndMakeVisible (*list);
@@ -1508,8 +1509,11 @@ namespace bal::ui
         padGrid->syncGrid();
 
         setButtonStyle (goBtn, "go");
-        goBtn.setTooltip (BAL_TR ("Lance le cue en standby  ·  barre d'espace  ·  clic droit : MIDI / OSC learn"));
-        goBtn.onClick = [this] { session.player->go(); };
+        goBtn.setTooltip (BAL_TR ("Lance le cue en standby (ou reprend après une pause)  ·  barre d'espace  ·  clic droit : MIDI / OSC learn"));
+        goBtn.onClick = [this] { session.player->playOrResume(); };
+        setButtonStyle (pauseBtn, "pause");
+        pauseBtn.setTooltip (BAL_TR ("Pause / reprise de tous les sons en cours (au même endroit)  ·  F8  ·  clic droit : MIDI / OSC learn"));
+        pauseBtn.onClick = [this] { session.player->togglePause(); };
         setButtonStyle (stopAllBtn, "danger");
         stopAllBtn.setTooltip (BAL_TR ("Arrête tous les sons avec un fondu d'1 s  ·  Échap  ·  clic droit : learn"));
         stopAllBtn.onClick = [this] { session.player->stopAll (1.0); };
@@ -1524,7 +1528,7 @@ namespace bal::ui
         downBtn.onClick = [this] { const int i = list->getSelected(); if (i >= 0) { session.player->moveCue (i, i + 1); list->selectRow (juce::jmin (i + 1, (int) session.player->cues.size() - 1)); } };
         detachBtn.onClick = [this] { if (onToggleDetach) onToggleDetach(); };
         csvBtn.onClick = [this] { showCsvMenu(); };
-        for (auto* b : std::initializer_list<juce::Component*> { &goBtn, &stopAllBtn, &addBtn, &removeBtn, &upBtn, &downBtn, &detachBtn, &csvBtn }) addAndMakeVisible (b);
+        for (auto* b : std::initializer_list<juce::Component*> { &goBtn, &pauseBtn, &stopAllBtn, &addBtn, &removeBtn, &upBtn, &downBtn, &detachBtn, &csvBtn }) addAndMakeVisible (b);
 
         styleCaption (standbyCaption, BAL_TR ("PROCHAIN CUE (STANDBY)"));
         standbyLabel.setFont (titleFont (24.0f));
@@ -1554,7 +1558,8 @@ namespace bal::ui
     bool PlayerPanel::keyPressed (const juce::KeyPress& k)
     {
         if (onKey) return onKey (k);
-        if (k.isKeyCode (juce::KeyPress::spaceKey)) { session.player->go(); return true; }
+        if (k.isKeyCode (juce::KeyPress::spaceKey)) { session.player->playOrResume(); return true; }
+        if (k.isKeyCode (juce::KeyPress::F8Key)) { session.player->togglePause(); return true; }
         if (k.isKeyCode (juce::KeyPress::escapeKey)) { session.player->stopAll (1.0); return true; }
         return false;
     }
@@ -1691,6 +1696,15 @@ namespace bal::ui
                                                      : BAL_TR ("Fin de la liste · GO = retour au cue 1")), juce::dontSendNotification);
         standbyLabel.setColour (juce::Label::textColourId, juce::isPositiveAndBelow (pl.standby, (int) pl.cues.size()) ? col::accent : col::dim);
         goBtn.setEnabled (! pl.cues.empty());
+        const bool paused = pl.isPaused();
+        pauseBtn.setButtonText (paused ? BAL_TR ("REPRENDRE") : juce::String ("PAUSE"));
+        if ((bool) pauseBtn.getProperties()["paused"] != paused)
+        {
+            pauseBtn.getProperties().set ("paused", paused);
+            pauseBtn.setColour (juce::TextButton::buttonColourId, paused ? col::yellow : col::panel2);
+            pauseBtn.repaint();
+        }
+        pauseBtn.setEnabled (paused || pl.getNumPlaying() > 0);
     }
 
     void PlayerPanel::paint (juce::Graphics& g)
@@ -1727,6 +1741,8 @@ namespace bal::ui
         goArea = r.removeFromTop (74);
         auto bar = goArea.reduced (10, 9);
         goBtn.setBounds (bar.removeFromLeft (150));
+        bar.removeFromLeft (8);
+        pauseBtn.setBounds (bar.removeFromLeft (120));
         bar.removeFromLeft (8);
         stopAllBtn.setBounds (bar.removeFromLeft (120));
         bar.removeFromLeft (16);
@@ -1778,7 +1794,7 @@ namespace bal::ui
 {
     bool PlayerPanel::isLiveAllowedAt (juce::Point<int> p) const
     {
-        for (auto* c : std::initializer_list<const juce::Component*> { &goBtn, &stopAllBtn, &detachBtn })
+        for (auto* c : std::initializer_list<const juce::Component*> { &goBtn, &pauseBtn, &stopAllBtn, &detachBtn })
             if (screenHit (*c, p)) return true;
         if (list != nullptr && screenHit (*list, p)) return true;
         for (auto* pad : pads) if (pad->isVisible() && screenHit (*pad, p)) return true;

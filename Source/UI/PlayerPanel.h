@@ -49,7 +49,7 @@ namespace bal::ui
         void timerCallback() override;
         void addFiles();
 
-        TargetButton goBtn, stopAllBtn;
+        TargetButton goBtn, pauseBtn, stopAllBtn;
         IconButton addBtn { Icon::plus, BAL_TR ("Ajouter des sons") }, removeBtn { Icon::close, BAL_TR ("Supprimer") },
                    upBtn { Icon::up, {}, BAL_TR ("Monter le cue") }, downBtn { Icon::down, {}, BAL_TR ("Descendre le cue") },
                    detachBtn { Icon::window, BAL_TR ("Fenêtre séparée") },

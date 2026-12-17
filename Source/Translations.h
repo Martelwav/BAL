@@ -807,5 +807,12 @@ namespace bal::i18n
         { "Port", "Port" },
         { "Ports ", "Ports " },
         { "CPU RACK", "RACK CPU" },
+        { "Lance le cue en standby (ou reprend après une pause)  ·  barre d'espace  ·  clic droit : MIDI / OSC learn", "Starts the standby cue (or resumes after a pause)  ·  space bar  ·  right-click: MIDI / OSC learn" },
+        { "Pause / reprise de tous les sons en cours (au même endroit)  ·  F8  ·  clic droit : MIDI / OSC learn", "Pause / resume all playing sounds (same position)  ·  F8  ·  right-click: MIDI / OSC learn" },
+        { "REPRENDRE", "RESUME" },
+        { "PAUSE / reprise (lecteur)", "PAUSE / resume (player)" },
+        { "Lecteur : pause / reprise", "Player: pause / resume" },
+        { "Lecteur : GO / lecture (reprend après pause)", "Player: GO / play (resumes after pause)" },
+        { "Rapport de plantage : ", "Crash report: " },
     };
 }

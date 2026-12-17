@@ -331,6 +331,7 @@ namespace bal
         {
             if (parts[1] == "go") t.type = ControlTarget::Type::cueGo;
             else if (parts[1] == "stop") t.type = ControlTarget::Type::cueStopAll;
+            else if (parts[1] == "pause") t.type = ControlTarget::Type::cuePause;
             else if (parts.size() >= 3 && parts[2] == "go") { t.type = ControlTarget::Type::cuePlay; t.index = parts[1].getIntValue() - 1; }
             else return false;
             session.setTargetValue (t, 1.0f, Session::ChangeSource::controller);

@@ -106,6 +106,10 @@ namespace bal
 
         /** Caler automatiquement la fréquence du moteur sur celle du driver (réglage de l'application). */
         static inline std::atomic<bool> matchDriverRate { true };
+        /** Nom de la carte physique d'un point de terminaison Windows (« Haut-parleurs (Realtek Audio) » -> « realtek audio »). */
+        static juce::String hardwareNameOf (const juce::String& endpointName);
+        /** Vrai si deux points de terminaison sont sur la même carte (même horloge). */
+        static bool sameHardware (const juce::String& a, const juce::String& b);
         /** Fréquence réellement utilisée par le pilote / le mélangeur du système pour ce périphérique
             (Windows : DirectSound et Windows Audio partagé suivent la fréquence du panneau Son).
             0 si inconnue (ASIO, CoreAudio, ALSA… : le moteur impose déjà sa fréquence au matériel). */
@@ -119,6 +123,7 @@ namespace bal
         /** Message à publier dans le journal (calage automatique…), vidé à la lecture. */
         juce::String takeNotice()                           { auto n = notice; notice = {}; return n; }
     private:
+        std::unique_ptr<juce::AudioIODeviceType> probeType;   // sonde WASAPI (fréquence du mélangeur), gardée vivante
 
         const int id;
         juce::AudioDeviceManager deviceManager;
