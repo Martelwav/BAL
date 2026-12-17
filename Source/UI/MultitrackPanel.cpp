@@ -47,6 +47,12 @@ namespace bal::ui
         }
 
         MultitrackRecorder::Track& track() { return owner.mt.tracks[(size_t) index]; }
+        void mouseDown (const juce::MouseEvent&) override
+        {
+            // clic sur la ligne : sa forme d'onde s'affiche au-dessus (re-clic : toutes les pistes)
+            owner.mt.selectTrack (owner.mt.getSelectedTrack() == index ? -1 : index);
+            owner.repaint();
+        }
         bool isLiveAllowedAt (juce::Point<int> p) const { return screenHit (mute, p) || screenHit (solo, p); }
 
         void fillChannels (const juce::StringArray& ins, const juce::StringArray& outs)
@@ -85,6 +91,11 @@ namespace bal::ui
             const bool recording = owner.mt.getState() == MultitrackRecorder::State::recording && track().armed;
             g.setColour (index % 2 ? col::row : col::panel);
             g.fillRoundedRectangle (r, 5.0f);
+            if (owner.mt.getSelectedTrack() == index)
+            {
+                g.setColour (col::neonCyan.withAlpha (0.10f)); g.fillRoundedRectangle (r, 5.0f);
+                g.setColour (col::neonCyan); g.drawRoundedRectangle (r.reduced (0.5f), 5.0f, 1.5f);
+            }
             if (recording) { g.setColour (col::red.withAlpha (0.12f)); g.fillRoundedRectangle (r, 5.0f); }
             g.setColour (col::dim);
             g.setFont (monoFont (14.0f));
@@ -141,7 +152,11 @@ namespace bal::ui
     public:
         explicit TakeTimeline (MultitrackRecorder& m) : mt (m) { setWantsKeyboardFocus (false); }
 
-        double length() const { return juce::jmax (1.0, juce::jmax (mt.getTakeLengthSeconds(), mt.getOverview().size() / MultitrackRecorder::overviewRate)); }
+        double length() const
+        {
+            return juce::jmax (1.0, mt.getTakeLengthSeconds(), (double) mt.getOverview().size() / MultitrackRecorder::overviewRate,
+                               (double) mt.getTrackOverview().size() / MultitrackRecorder::overviewRate);
+        }
         float timeToX (double t) const { return area().getX() + (float) ((t - viewStart) / viewLen()) * area().getWidth(); }
         double xToTime (float x) const { return viewStart + (x - area().getX()) / juce::jmax (1.0f, area().getWidth()) * viewLen(); }
         double viewLen() const { return zoomLen > 0.0 ? juce::jmin (zoomLen, length()) : length(); }
@@ -181,7 +196,19 @@ namespace bal::ui
             }
             if (dragSel) { g.setColour (col::accent.withAlpha (0.2f)); g.fillRect (juce::Rectangle<float> (juce::jmin (selA, selB), a.getY(), std::abs (selB - selA), a.getHeight())); }
             // aperçu (forme d'onde globale, miroir)
-            const auto& ov = mt.getOverview();
+            const int selTrack = mt.getSelectedTrack();
+            const auto& ov = selTrack >= 0 ? mt.getTrackOverview() : mt.getOverview();
+            if (selTrack >= 0)
+            {
+                int ch = 0;
+                const auto f = mt.fileForTrack (selTrack, ch);
+                auto name = mt.tracks[(size_t) selTrack].name.isNotEmpty() ? mt.tracks[(size_t) selTrack].name : mt.defaultTrackName (selTrack);
+                g.setFont (uiFont (11.5f, true));
+                g.setColour (col::neonCyan);
+                g.drawText (BAL_TR ("Piste ") + juce::String (selTrack + 1) + " : " + name
+                              + (f.existsAsFile() ? "  ·  " + f.getFileName() + (ch > 0 ? BAL_TR (" (canal ") + juce::String (ch + 1) + ")" : juce::String()) : BAL_TR ("  ·  aucun fichier")),
+                            getLocalBounds().removeFromTop (16).withTrimmedRight (10), juce::Justification::right);
+            }
             if (! ov.empty())
             {
                 juce::Path p;
@@ -203,7 +230,8 @@ namespace bal::ui
             {
                 g.setColour (col::faint);
                 g.setFont (uiFont (13.0f));
-                g.drawText (mt.isOverviewBuilding() ? BAL_TR ("Calcul de l'aperçu…") : BAL_TR ("Enregistrez ou relisez une prise : sa forme d'onde s'affiche ici"),
+                g.drawText (selTrack >= 0 ? (mt.isTrackOverviewReady() ? BAL_TR ("Piste vide") : BAL_TR ("Calcul de la forme d'onde de la piste…"))
+                            : mt.isOverviewBuilding() ? BAL_TR ("Calcul de l'aperçu…") : BAL_TR ("Enregistrez ou relisez une prise : sa forme d'onde s'affiche ici"),
                             a.toNearestInt(), juce::Justification::centred);
             }
             // marqueurs
@@ -219,7 +247,7 @@ namespace bal::ui
                 g.drawText (m.name, (int) x + 3, (int) a.getY() + 11, 140, 13, juce::Justification::left);
             }
             // tête de lecture
-            if (mt.getState() != MultitrackRecorder::State::stopped || mt.getPositionSeconds() > 0)
+            if (mt.getState() != MultitrackRecorder::State::stopped || mt.getPositionSeconds() > 0 || mt.getStartPointSeconds() > 0)
             {
                 const float x = timeToX (mt.getPositionSeconds());
                 g.setColour (mt.getState() == MultitrackRecorder::State::recording ? col::red : col::text);

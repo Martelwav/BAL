@@ -713,6 +713,7 @@ static void multitrackTests (bal::PluginManager& pm)
     mt.processInputs (eid, in.getArrayOfReadPointers(), 4, vptr.data(), 64, out.getArrayOfWritePointers(), 2, bs);
     check (std::abs (mt.getPositionSeconds() - (1.5 + bs / SR)) < 0.001, BAL_TR ("Déplacement dans la prise (locate)"));
     mt.stop();
+    mt.locate (0.0);   // l'arrêt garde le curseur
     mt.loadMarkers (take);
     check (mt.markers.size() == 2 && mt.markers[0].name == "Intro" && std::abs (mt.markers[1].time - 1.25) < 1.0e-6,
            BAL_TR ("Marqueurs enregistrés dans le dossier de la prise (") + juce::String ((int) mt.markers.size()) + ")");
@@ -759,6 +760,7 @@ static void multitrackTests (bal::PluginManager& pm)
                BAL_TR ("Glisser-déposer : stéréo réparti sur 2 pistes, noms repris (") + juce::String (filled) + BAL_TR (" pistes)"));
         mt.tracks[2].output = 1;
         mt.tracks[0].output = 7; mt.tracks[1].output = 7; mt.tracks[3].output = 7;
+        mt.locate (0.0);
         check (mt.startPlaybackAssigned (err) && mt.isPlayingAssigned(), BAL_TR ("Lecture des fichiers glissés ") + err);
         double e3 = 0; int checked = 0;
         for (int pos = 0; pos < 24000; pos += bs)
@@ -861,6 +863,7 @@ static void multitrackHardeningTests (bal::PluginManager& pm)
                BAL_TR ("Fichier ") + juce::String (c.fileRate / 1000.0, 1) + BAL_TR (" kHz sur moteur ") + juce::String (c.engineRate / 1000.0, 1)
                + BAL_TR (" kHz : ") + juce::String (hz, 1) + BAL_TR (" Hz lus (1000 attendus), position ") + juce::String (posS, 3) + " s / " + juce::String (played, 3) + " s");
         mt.stop();
+        mt.locate (0.0);   // l'arrêt garde le curseur : on repart du début pour le cas suivant
     }
 
     // 2. relocalisation et boucle pendant une lecture rééchantillonnée : pas de valeur aberrante, position cohérente
@@ -925,6 +928,57 @@ static void multitrackHardeningTests (bal::PluginManager& pm)
         check (filled == bal::MultitrackRecorder::maxTracks && skipped.size() == 40 - bal::MultitrackRecorder::maxTracks / 2,
                BAL_TR ("Plus de fichiers que de pistes : ") + juce::String (filled) + BAL_TR (" pistes remplies, ") + juce::String (skipped.size()) + BAL_TR (" refusés"));
         mt.clearAssignedFiles();
+    }
+
+    // 4b. fichiers de longueurs différentes : la lecture va jusqu'au plus long, les pistes plus courtes se taisent
+    {
+        const auto shortF = wavAt ("court.wav", 48000.0, 0.5, { 300.0 });
+        const auto longF = wavAt ("long.wav", 48000.0, 1.5, { 800.0 });
+        mt.clearAssignedFiles();
+        juce::StringArray skipped;
+        mt.assignFiles ({ shortF.getFullPathName(), longF.getFullPathName() }, 0, skipped);
+        mt.tracks[0].output = 0; mt.tracks[1].output = 1;
+        mt.playEngineRate.store (48000.0);
+        bool ok = mt.startPlaybackAssigned (err);
+        mt.playEngineRate.store (48000.0);
+        std::vector<float> r0, r1;
+        for (int pos = 0; pos < 72000; pos += bs)
+        {
+            if ((pos / bs) % 16 == 0) juce::Thread::sleep (2);
+            out.clear();
+            mt.processInputs (eid, in.getArrayOfReadPointers(), 2, vptr.data(), 64, out.getArrayOfWritePointers(), 8, bs);
+            for (int i = 0; i < bs; ++i) { r0.push_back (out.getSample (0, i)); r1.push_back (out.getSample (1, i)); }
+        }
+        float shortAfter = 0.0f, longAfter = 0.0f;
+        for (size_t i = 30000; i < 70000; ++i) { shortAfter = juce::jmax (shortAfter, std::abs (r0[i])); longAfter = juce::jmax (longAfter, std::abs (r1[i])); }
+        ok &= mt.getState() == bal::MultitrackRecorder::State::playing && std::abs (mt.getTakeLengthSeconds() - 1.5) < 0.01;
+        check (ok && shortAfter < 1.0e-6f && longAfter > 0.3f,
+               BAL_TR ("Longueurs différentes : prise de ") + juce::String (mt.getTakeLengthSeconds(), 2) + BAL_TR (" s (le plus long), piste courte muette après sa fin, piste longue continue"));
+
+        // 4c. point de départ choisi à l'arrêt, curseur gardé à l'arrêt
+        mt.stop();
+        const double stoppedAt = mt.getPositionSeconds();
+        mt.locate (1.0);
+        const bool cursorOk = std::abs (mt.getPositionSeconds() - 1.0) < 0.01 && std::abs (mt.getStartPointSeconds() - 1.0) < 0.01;
+        ok = mt.startPlaybackAssigned (err);
+        const bool startOk = std::abs (mt.getPositionSeconds() - 1.0) < 0.01;
+        render (4800, 1, nullptr);
+        mt.stop();
+        const bool keepOk = std::abs (mt.getStartPointSeconds() - mt.getPositionSeconds()) < 0.001 && mt.getStartPointSeconds() > 1.05;
+        check (ok && cursorOk && startOk && keepOk && stoppedAt > 1.4,
+               BAL_TR ("Curseur choisi à l'arrêt (1,00 s) : la lecture part de là, et l'arrêt garde la position (") + juce::String (mt.getStartPointSeconds(), 2) + " s)");
+        mt.locate (0.0);
+
+        // 4d. forme d'onde de la piste choisie
+        mt.selectTrack (1);
+        waitFor ([&] { return mt.isTrackOverviewReady(); }, 5000);
+        const auto& tov = mt.getTrackOverview();
+        int ch = -1;
+        const auto tf = mt.fileForTrack (1, ch);
+        check (mt.isTrackOverviewReady() && tf == longF && ch == 0 && std::abs ((double) tov.size() / bal::MultitrackRecorder::overviewRate - 1.5) < 0.1
+               && ! tov.empty() && tov[5] > 0.3f,
+               BAL_TR ("Piste choisie : forme d'onde de son fichier (") + juce::String ((double) tov.size() / bal::MultitrackRecorder::overviewRate, 2) + " s, " + tf.getFileName() + ")");
+        mt.selectTrack (-1);
     }
 
     // 5. torture : le thread audio tourne pendant que l'on démarre / arrête / relocalise / change la fréquence moteur

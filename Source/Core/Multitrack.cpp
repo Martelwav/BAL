@@ -242,7 +242,11 @@ namespace bal
 
         currentTake = take;
         rate.store (p->sampleRate);
-        position.store (0);
+        {
+            // départ au point choisi sur la forme d'onde (0 s s'il est au-delà de la fin)
+            const auto start = (juce::int64) (startPoint * p->sampleRate);
+            position.store (start >= 0 && start < p->length ? start : 0);
+        }
         pendingLocate.store (-1);
         p->loopHeads.resize (p->readers.size());
         p->interp.resize (p->readers.size());
@@ -338,6 +342,8 @@ namespace bal
                 currentTake.getChildFile ("BAL - apercu.bin").replaceWithData (overview.data(), overview.size() * sizeof (float));
             saveMarkers();
         }
+        if (was == State::playing) startPoint = getPositionSeconds();
+        else if (was == State::recording) startPoint = 0.0;
         playOwned.reset();
         for (auto& t : tracks) t.level.store (0.0f);
         if (was != State::stopped) sendChangeMessage();
@@ -349,7 +355,72 @@ namespace bal
         if (auto* p = playOwned.get()) return (double) p->length / juce::jmax (1.0, p->sampleRate);
         return getPositionSeconds();
     }
-    void MultitrackRecorder::locate (double s)                { pendingLocate.store ((juce::int64) (juce::jmax (0.0, s) * rate.load())); }
+    void MultitrackRecorder::locate (double s)
+    {
+        s = juce::jmax (0.0, s);
+        if (state.load() == State::stopped)
+        {
+            // à l'arrêt : le curseur se place et la prochaine lecture partira de là
+            startPoint = s;
+            position.store ((juce::int64) (s * rate.load()));
+            sendChangeMessage();
+            return;
+        }
+        pendingLocate.store ((juce::int64) (s * rate.load()));
+    }
+
+    juce::File MultitrackRecorder::fileForTrack (int t, int& channel) const
+    {
+        channel = 0;
+        if (! juce::isPositiveAndBelow (t, maxTracks)) return {};
+        if (auto& a = assigned[(size_t) t]; a.file.existsAsFile()) { channel = a.channel; return a.file; }
+        for (auto take : { currentTake, lastRecorded })
+            if (take.isDirectory())
+                for (auto& f : takeFiles (take))
+                    if (trackNumberFromFile (f) == t + 1) return f;
+        return {};
+    }
+
+    void MultitrackRecorder::selectTrack (int t)
+    {
+        if (t == selectedTrack) return;
+        selectedTrack = juce::isPositiveAndBelow (t, maxTracks) ? t : -1;
+        trackOverview.clear();
+        trackOverviewTrack = -1;
+        sendChangeMessage();
+        if (selectedTrack < 0) return;
+        int ch = 0;
+        const auto f = fileForTrack (selectedTrack, ch);
+        if (! f.existsAsFile()) return;
+        const int wanted = selectedTrack;
+        std::weak_ptr<int> w (alive);
+        jobs.addJob ([this, w, f, ch, wanted]
+        {
+            juce::AudioFormatManager fm; fm.registerBasicFormats();
+            std::vector<float> ov;
+            if (std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (f)); rd != nullptr && ch < (int) rd->numChannels)
+            {
+                const auto bin = juce::jmax ((juce::int64) 1, (juce::int64) (rd->sampleRate / overviewRate));
+                const auto bins = (size_t) (rd->lengthInSamples / bin);
+                ov.resize (bins, 0.0f);
+                const int chunk = (int) juce::jmin ((juce::int64) 4096, bin);
+                juce::AudioBuffer<float> b ((int) rd->numChannels, chunk);
+                for (size_t i = 0; i < bins; ++i)
+                {
+                    if (w.expired()) return;
+                    rd->read (&b, 0, chunk, (juce::int64) i * bin, true, true);
+                    ov[i] = b.getMagnitude (ch, 0, chunk);
+                }
+            }
+            juce::MessageManager::callAsync ([this, w, ov = std::move (ov), wanted]() mutable
+            {
+                if (w.expired() || selectedTrack != wanted) return;
+                trackOverview = std::move (ov);
+                trackOverviewTrack = wanted;
+                sendChangeMessage();
+            });
+        });
+    }
 
     juce::int64 MultitrackRecorder::getFreeDiskBytes() const
     {
@@ -700,7 +771,11 @@ namespace bal
         for (int i = 0; i < rd.blockSize1; ++i) overview.push_back (peakData[(size_t) (rd.startIndex1 + i)]);
         for (int i = 0; i < rd.blockSize2; ++i) overview.push_back (peakData[(size_t) (rd.startIndex2 + i)]);
         if (state.load() == State::playing && playOwned != nullptr && position.load() >= playOwned->length + (juce::int64) (rate.load() * 0.2))
+        {
             stop();
+            startPoint = 0.0;           // fin de prise : la prochaine lecture repart du début
+            position.store (0);
+        }
     }
 
     //==========================================================================

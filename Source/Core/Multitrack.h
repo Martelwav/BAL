@@ -114,6 +114,17 @@ namespace bal
         static constexpr double overviewRate = 20.0;
         bool isOverviewBuilding() const           { return overviewJobRunning.load(); }
 
+        /** Piste choisie dans la liste : la forme d'onde affichée est alors celle de son fichier (-1 = toutes). */
+        void selectTrack (int track);
+        int getSelectedTrack() const              { return selectedTrack; }
+        /** Crêtes du fichier de la piste choisie (20 valeurs par seconde), vide tant qu'elles se calculent. */
+        const std::vector<float>& getTrackOverview() const { return trackOverview; }
+        bool isTrackOverviewReady() const         { return trackOverviewTrack == selectedTrack && selectedTrack >= 0; }
+        /** Fichier lu sur une piste (fichier glissé, sinon fichier de la prise courante) et canal lu. */
+        juce::File fileForTrack (int track, int& channel) const;
+        /** Point de départ de la prochaine lecture (choisi sur la forme d'onde, même à l'arrêt). */
+        double getStartPointSeconds() const       { return startPoint; }
+
         juce::String lastError;
         std::atomic<int> droppedBlocks { 0 };
         juce::int64 getFreeDiskBytes() const;
@@ -133,6 +144,9 @@ namespace bal
         struct Source { int track; juce::File file; int channel; };
         bool startPlaybackSources (const std::vector<Source>& sources, const juce::File& take, juce::String& error);
         bool playingAssigned = false;
+        int selectedTrack = -1, trackOverviewTrack = -1;
+        std::vector<float> trackOverview;
+        double startPoint = 0.0;
         void loadLoopHeads();
 
         struct Recording
