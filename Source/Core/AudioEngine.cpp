@@ -71,7 +71,62 @@ namespace bal
 
     bool AudioEngine::isSharedWindowsDriver (const juce::String& t)
     {
-        return t == "DirectSound" || t == "Windows Audio";
+        return t == "DirectSound" || t == "Windows Audio" || t == "Windows Audio (Low Latency Mode)";
+    }
+
+    juce::String AudioEngine::lowerWindowsAudioLatency()
+    {
+        auto* dev = deviceManager.getCurrentAudioDevice();
+        if (dev == nullptr) return BAL_TR ("aucune carte son ouverte");
+        const auto type = dev->getTypeName();
+        if (type != "Windows Audio" && type != "Windows Audio (Low Latency Mode)")
+            return BAL_TR ("réservé au pilote Windows Audio (en ASIO, réglez le buffer dans le panneau du pilote)");
+        const juce::String lowType = "Windows Audio (Low Latency Mode)";
+        const auto previous = deviceManager.getAudioDeviceSetup();
+        const int before = dev->getCurrentBufferSizeSamples();
+        lastUserChangeMs = juce::Time::getMillisecondCounterHiRes();
+        reconnecting = true;
+        juce::String err;
+        // « Windows Audio » partagé = période fixe du mélangeur (10 ms) : seul le mode faible latence
+        // (IAudioClient3, Windows 10+) descend en dessous, si le pilote de la carte le permet.
+        if (type != lowType)
+        {
+            auto s = previous;
+            s.bufferSize = 0;
+            err = openDeviceRobust (lowType, s);
+            if (err.isNotEmpty() || deviceManager.getCurrentAudioDevice() == nullptr)
+            {
+                openDeviceRobust (type, previous);
+                reconnecting = false;
+                return BAL_TR ("mode faible latence refusé par le pilote : ") + err;
+            }
+        }
+        dev = deviceManager.getCurrentAudioDevice();
+        const double sr = dev->getCurrentSampleRate();
+        // cible ~5 ms : en dessous, les cartes intégrées (Realtek…) recommencent à cliquer
+        const int target = juce::roundToInt (0.005 * sr);
+        int pick = 0;
+        for (auto b : dev->getAvailableBufferSizes())
+            if (b >= target && (pick == 0 || b < pick)) pick = b;
+        if (pick == 0) for (auto b : dev->getAvailableBufferSizes()) pick = juce::jmax (pick, b);
+        if (pick > 0 && pick != dev->getCurrentBufferSizeSamples())
+        {
+            auto s = deviceManager.getAudioDeviceSetup();
+            s.bufferSize = pick;
+            err = openDeviceRobust (lowType, s);
+        }
+        reconnecting = false;
+        lastAutoOpenMs = lastCallbackProgressMs = juce::Time::getMillisecondCounterHiRes();
+        xrunTimes.clear(); lastXruns = -1;
+        dev = deviceManager.getCurrentAudioDevice();
+        if (dev == nullptr) return BAL_TR ("échec : ") + err;
+        const int now = dev->getCurrentBufferSizeSamples();
+        const auto ms = [sr] (int b) { return juce::String (1000.0 * b / juce::jmax (1.0, sr), 1) + " ms"; };
+        if (now >= before)
+            return BAL_TR ("le pilote de cette carte n'accepte pas moins de ") + ms (now)
+                 + BAL_TR (" en Windows Audio. Pour moins : ASIO (ASIO4ALL / FlexASIO) ou « Windows Audio (Exclusive Mode) ».");
+        return BAL_TR ("Windows Audio faible latence : buffer ") + juce::String (before) + " → " + juce::String (now)
+             + BAL_TR (" éch. (") + ms (before) + " → " + ms (now) + ")";
     }
 
     int AudioEngine::nextSaferBufferSize (const juce::Array<int>& available, int current)
@@ -207,6 +262,11 @@ namespace bal
             && ! sameHardware (setup.inputDeviceName, setup.outputDeviceName)
             && dev->getActiveInputChannels().countNumberOfSetBits() > 0
             && dev->getActiveOutputChannels().countNumberOfSetBits() > 0;
+    }
+
+    bool AudioEngine::clockMismatchAudible() const
+    {
+        return inputOnOtherClock() && juce::Time::getMillisecondCounterHiRes() - lastXrunMs.load() < 20000.0;
     }
 
     juce::String AudioEngine::syncToDriver()
@@ -611,7 +671,10 @@ namespace bal
         // instabilité : décrochages récents ou CPU saturé
         const int x = dev->getXRunCount();
         if (lastXruns >= 0 && x > lastXruns)
+        {
             for (int i = 0; i < x - lastXruns; ++i) xrunTimes.push_back (now);
+            lastXrunMs.store (now);
+        }
         lastXruns = x;
         xrunTimes.erase (std::remove_if (xrunTimes.begin(), xrunTimes.end(), [now] (double t) { return now - t > 10000.0; }), xrunTimes.end());
         const double cpu = deviceManager.getCpuUsage();

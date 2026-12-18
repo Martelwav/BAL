@@ -896,5 +896,16 @@ namespace bal::i18n
         { " cœurs) : chaque rack sur son propre cœur, sandbox en parallèle", " cores): each rack on its own core, sandboxes in parallel" },
         { "Comme REAPER : avec plusieurs racks, la charge se répartit sur les cœurs du processeur. À couper seulement pour diagnostiquer un plugin récalcitrant.", "Like REAPER: with several racks, the load is spread over the CPU cores. Turn off only to troubleshoot a misbehaving plugin." },
         { "Traitement multicœur des racks (", "Multi-core rack processing (" },
+        { " en Windows Audio. Pour moins : ASIO (ASIO4ALL / FlexASIO) ou « Windows Audio (Exclusive Mode) ».", " in Windows Audio. For less: ASIO (ASIO4ALL / FlexASIO) or “Windows Audio (Exclusive Mode)”." },
+        { "Décrochages : l'entrée et la sortie semblent être sur deux cartes différentes, dont les horloges dérivent en DirectSound / Windows Audio. Prenez la même carte en entrée et en sortie, décochez les entrées, ou passez en ASIO.", "Dropouts: input and output seem to be on two different cards, whose clocks drift in DirectSound / Windows Audio. Use the same card for input and output, untick the inputs, or switch to ASIO." },
+        { "Réduire la latence", "Lower latency" },
+        { "Simple : racks, lecteur audio, multipiste. Avancé : en plus la timeline et les cues, les snapshots, le timecode et le mélange de cartes son.", "Simple: racks, audio player, multitrack. Advanced: adds the timeline and cues, snapshots, timecode and multi-card mixing." },
+        { "Windows Audio : passe en mode faible latence (buffer ~5 ms au lieu de 10 ms) si le pilote de la carte le permet", "Windows Audio: switches to low latency mode (~5 ms buffer instead of 10 ms) if the card's driver allows it" },
+        { "Windows Audio faible latence : buffer ", "Windows Audio low latency: buffer " },
+        { "aucune carte son ouverte", "no sound card open" },
+        { "le pilote de cette carte n'accepte pas moins de ", "this card's driver does not accept less than " },
+        { "mode faible latence refusé par le pilote : ", "low latency mode refused by the driver: " },
+        { "réservé au pilote Windows Audio (en ASIO, réglez le buffer dans le panneau du pilote)", "Windows Audio driver only (with ASIO, set the buffer in the driver's panel)" },
+        { "échec : ", "failed: " },
     };
 }

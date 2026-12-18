@@ -116,7 +116,7 @@ namespace bal::ui
     };
 
     /** Sélecteur segmenté (comme Liste / Pads dans Point Vidéo). */
-    class Segmented : public juce::Component
+    class Segmented : public juce::Component, public juce::SettableTooltipClient
     {
     public:
         explicit Segmented (juce::StringArray items) : labels (std::move (items)) {}

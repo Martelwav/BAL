@@ -232,6 +232,7 @@ namespace bal::ui
         int view = 0;
         juce::Label footerLeft, footerCentre;
         DrawnIconButton langBtn, remoteBtn;
+        Segmented modeSel { { BAL_TR ("Simple"), BAL_TR ("Avancé") } };   // mode d'interface, toujours visible en bas
         TargetButton panicBtn { session, "PANIC" };
         bool advanced = true;   // mode avancé (timeline, snapshots, timecode, mélange de cartes)
 

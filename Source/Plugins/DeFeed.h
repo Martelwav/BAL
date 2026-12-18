@@ -39,6 +39,7 @@ namespace bal
             g->addChild (makeFloat ("react", "Reaction", 5.0f, 500.0f, 12.0f, 60.0f, "ms"));
             g->addChild (makeFloat ("recovery", "Recovery", 50.0f, 3000.0f, 600.0f, 500.0f, "ms"));
             g->addChild (makeFloat ("hold", "Hold", 0.0f, 300.0f, 60.0f, 20.0f, "s"));
+            g->addChild (makeFloat ("denoise", "Voice Denoise", 0.0f, 100.0f, 30.0f, 0.0f, "%"));
             l.add (std::move (g));
             auto f = makeGroup ("focus", "Focus");
             f->addChild (makeFloat ("lo", "Low Limit", 60.0f, 5000.0f, 100.0f, 500.0f, "Hz"));
@@ -55,6 +56,7 @@ namespace bal
             pAmount = raw ("amount"); pSens = raw ("sens"); pMax = raw ("maxred"); pReact = raw ("react");
             pRec = raw ("recovery"); pLo = raw ("lo"); pHi = raw ("hi"); pListen = raw ("listen");
             pMode = raw ("mode"); pXover = raw ("xover"); pHold = raw ("hold"); pKill = raw ("kill");
+            pDenoise = raw ("denoise");
             for (auto& r : reductionView) r.store (0.0f);
         }
 
@@ -65,6 +67,7 @@ namespace bal
             return qWidth / std::pow (10.0f, juce::jmin (-0.01f, gainDb) / 40.0f);
         }
 
+        /** Fenêtre d'analyse (résolution) : 64 points à 48 kHz. */
         static int fftSizeFor (double sr)
         {
             if (sr > 140000.0) return 256;
@@ -76,12 +79,33 @@ namespace bal
         {
             N = fftSizeFor (sr);
             hop = N / 4;
+            // Fenêtres asymétriques (STFT à faible retard, Mauler & Martin) : analyse longue (résolution
+            // fréquentielle de N points) mais synthèse courte sur les L derniers échantillons :
+            // la latence ne vaut plus N mais L ~ 1 ms (48 éch. à 48 kHz au lieu de 64 auparavant).
+            L = juce::jlimit (2 * hop, N - hop, juce::roundToInt (0.001 * sr / hop) * hop);
+            const int M = L / 2;
             specAllowDecay = (float) std::exp (-1.0 / (0.4 * sr / hop));   // autorisation valable ~0,4 s
             order = juce::roundToInt (std::log2 ((double) N));
             fft = std::make_unique<juce::dsp::FFT> (order);
+            const float pi = juce::MathConstants<float>::pi;
             window.assign ((size_t) N, 0.0f);
+            synWin.assign ((size_t) N, 0.0f);
+            double wsum = 0.0;
             for (int i = 0; i < N; ++i)
-                window[(size_t) i] = std::sqrt (0.5f - 0.5f * std::cos (2.0f * juce::MathConstants<float>::pi * (float) i / (float) N));
+            {
+                const float wa = i < N - M ? std::sqrt (0.5f - 0.5f * std::cos (pi * (float) i / (float) (N - M)))
+                                           : std::sqrt (0.5f - 0.5f * std::cos (pi * (float) (i - (N - 2 * M)) / (float) M));
+                window[(size_t) i] = wa;
+                wsum += wa;
+                if (i >= N - L && wa > 1.0e-6f)
+                {
+                    // produit analyse x synthèse = Hann de L points, somme des recouvrements (pas hop) = 1
+                    const float p = (0.5f - 0.5f * std::cos (2.0f * pi * (float) (i - (N - L)) / (float) L)) * 2.0f * (float) hop / (float) L;
+                    synWin[(size_t) i] = p / wa;
+                }
+            }
+            magNorm = (float) (2.546 / juce::jmax (1.0, wsum));   // même calibrage que l'ancienne fenêtre
+            noiseUp = (float) std::pow (10.0, 6.0 / 10.0 / (sr / hop));    // plancher de bruit : remonte de 6 dB/s au plus
             for (auto& ch : chans)
             {
                 ch.inFrame.assign ((size_t) N, 0.0f);
@@ -91,6 +115,10 @@ namespace bal
                 ch.prevDphi.assign ((size_t) N / 2 + 1, 0.0f);
                 ch.stab.assign ((size_t) N / 2 + 1, 0.0f);
                 ch.magDb.assign ((size_t) N / 2 + 1, -120.0f);
+                ch.pow.assign ((size_t) N / 2 + 1, 0.0f);
+                ch.powSlow.assign ((size_t) N / 2 + 1, -1.0f);
+                ch.noise.assign ((size_t) N / 2 + 1, 1.0f);
+                ch.dnGain.assign ((size_t) N / 2 + 1, 1.0f);
             }
             pers.assign ((size_t) N / 2 + 1, 0.0f);
             specAllow.assign ((size_t) N / 2 + 1, 0.0f);
@@ -126,7 +154,7 @@ namespace bal
         void updateLatency()
         {
             const int m = vi (pMode);
-            if (m != lastMode) { lastMode = m; setLatencySamples (m == 1 ? 0 : N); }
+            if (m != lastMode) { lastMode = m; setLatencySamples (m == 1 ? 0 : L); }
         }
 
         void process (juce::AudioBuffer<float>& buf, int nCh, int n) override
@@ -187,7 +215,7 @@ namespace bal
                     auto& ch = chans[(size_t) c];
                     auto* d = buf.getWritePointer (c);
                     ch.inFrame[(size_t) (N - hop + pos)] = d[i];
-                    d[i] = ch.outAcc[(size_t) pos];
+                    d[i] = ch.outAcc[(size_t) (N - L + pos)];
                 }
                 if (++pos == hop)
                 {
@@ -243,8 +271,8 @@ namespace bal
             }
             g.setColour (juce::Colours::white.withAlpha (0.6f));
             g.setFont (11.0f);
-            g.drawText ((lastMode == 1 ? BAL_TR ("Notches  |  latence 0 ms") : lastMode == 0 ? BAL_TR ("Notches + spectral  |  latence ") + juce::String (N * 1000.0 / sampleRate, 1) + " ms"
-                                                                         : BAL_TR ("Spectral  |  latence ") + juce::String (N * 1000.0 / sampleRate, 1) + " ms"),
+            g.drawText ((lastMode == 1 ? BAL_TR ("Notches  |  latence 0 ms") : lastMode == 0 ? BAL_TR ("Notches + spectral  |  latence ") + juce::String (L * 1000.0 / sampleRate, 1) + " ms"
+                                                                         : BAL_TR ("Spectral  |  latence ") + juce::String (L * 1000.0 / sampleRate, 1) + " ms"),
                         r.reduced (6).removeFromTop (14), juce::Justification::topRight);
         }
 
@@ -612,7 +640,13 @@ namespace bal
             const int kLo = juce::jmax (1, (int) (loHz / binHz));
             const int kHi = juce::jmin (K - 1, (int) (v (pHi) / binHz) + 1);
             const bool listen = vb (pListen) && lastMode == 2;   // en hybride, l'écoute passe par les notches
-            const float norm = 4.0f / (float) N;
+            const float norm = magNorm;
+            const float dn = juce::jlimit (0.0f, 1.0f, v (pDenoise) * 0.01f);
+            denoiseFloor = dbToGain (-18.0f * dn);                        // jusqu'à -18 dB entre les mots
+            dnOpen  = (float) (1.0 - std::exp (-1.0 / (0.002 * frameRate)));
+            dnClose = (float) (1.0 - std::exp (-1.0 / (0.080 * frameRate)));
+            dnSlow  = (float) (1.0 - std::exp (-1.0 / (0.040 * frameRate)));
+            dnFast  = (float) (1.0 - std::exp (-1.0 / (0.005 * frameRate)));
 
             // 1) analyse de chaque canal
             std::fill (red.begin(), red.end(), 0.0f);
@@ -635,6 +669,28 @@ namespace bal
                     ch.prevDphi[(size_t) k] = dphi;
                     ch.stab[(size_t) k] = 0.7f * ch.stab[(size_t) k] + 0.3f * (1.0f - std::abs (ddphi) / juce::MathConstants<float>::pi);
                     ch.magDb[(size_t) k] = 20.0f * std::log10 (mag * norm + 1.0e-9f);
+                }
+
+                // débruitage voix : plancher de bruit par case (statistique de minimum : descend tout de
+                // suite, remonte lentement), gain de Wiener adouci, borné par le réglage
+                if (denoiseFloor < 0.999f)
+                {
+                    for (int k = 1; k < K; ++k)
+                    {
+                        const float re = ch.spec[(size_t) (2 * k)], im = ch.spec[(size_t) (2 * k + 1)];
+                        const float pw = re * re + im * im;
+                        auto& ps = ch.pow[(size_t) k];
+                        auto& sl = ch.powSlow[(size_t) k];
+                        if (sl < 0.0f) sl = ps = pw;                              // premier passage
+                        ps += dnFast * (pw - ps);                                 // ~5 ms
+                        sl += dnSlow * (pw - sl);                                 // ~40 ms : estimation stable du fond
+                        auto& nz = ch.noise[(size_t) k];
+                        nz = sl < nz ? sl : nz * noiseUp;                         // suit le creux, remonte doucement
+                        const float snr = ps / juce::jmax (1.0e-12f, 4.0f * nz);
+                        const float g = juce::jlimit (denoiseFloor, 1.0f, 1.0f - 1.0f / juce::jmax (1.0f, snr));
+                        auto& dg = ch.dnGain[(size_t) k];
+                        dg += (g > dg ? dnOpen : dnClose) * (g - dg);            // s'ouvre vite (attaques), se ferme lentement
+                    }
                 }
 
                 for (int k = kLo; k <= kHi; ++k)
@@ -677,17 +733,25 @@ namespace bal
             for (int c = 0; c < nCh; ++c)
             {
                 auto& ch = chans[(size_t) c];
+                const bool dnOn = denoiseFloor < 0.999f && ! listen;
                 for (int k = 0; k <= K; ++k)
                 {
-                    ch.spec[(size_t) (2 * k)]     *= gains[(size_t) k];
-                    ch.spec[(size_t) (2 * k + 1)] *= gains[(size_t) k];
+                    float g = gains[(size_t) k];
+                    if (dnOn && k > 0 && k < K)
+                    {
+                        // gain lissé sur les cases voisines (moins de « bruit musical »)
+                        const float a = ch.dnGain[(size_t) (k - 1)], b = ch.dnGain[(size_t) k], c2 = k + 1 < K ? ch.dnGain[(size_t) (k + 1)] : b;
+                        g *= 0.25f * a + 0.5f * b + 0.25f * c2;
+                    }
+                    ch.spec[(size_t) (2 * k)]     *= g;
+                    ch.spec[(size_t) (2 * k + 1)] *= g;
                 }
                 fft->performRealOnlyInverseTransform (ch.spec.data());
 
                 std::memmove (ch.outAcc.data(), ch.outAcc.data() + hop, sizeof (float) * (size_t) (N - hop));
                 std::fill (ch.outAcc.begin() + (N - hop), ch.outAcc.end(), 0.0f);
-                for (int i = 0; i < N; ++i)
-                    ch.outAcc[(size_t) i] += ch.spec[(size_t) i] * window[(size_t) i] * 0.5f; // Hann² hop N/4 -> somme = 2
+                for (int i = N - L; i < N; ++i)
+                    ch.outAcc[(size_t) i] += ch.spec[(size_t) i] * synWin[(size_t) i];   // synthèse courte : latence L
 
                 std::memmove (ch.inFrame.data(), ch.inFrame.data() + hop, sizeof (float) * (size_t) (N - hop));
             }
@@ -695,15 +759,17 @@ namespace bal
 
         struct Chan
         {
-            std::vector<float> inFrame, outAcc, spec, prevPhase, prevDphi, stab, magDb;
+            std::vector<float> inFrame, outAcc, spec, prevPhase, prevDphi, stab, magDb, pow, powSlow, noise, dnGain;
         };
 
         std::array<Chan, 2> chans;
         std::unique_ptr<juce::dsp::FFT> fft;
-        std::vector<float> window, pers, gains, red, specAllow;
+        std::vector<float> window, synWin, pers, gains, red, specAllow;
+        float magNorm = 0.0f, noiseUp = 1.0f, denoiseFloor = 1.0f, dnOpen = 0.5f, dnClose = 0.05f, dnSlow = 0.01f, dnFast = 0.1f;
+        int L = 48;
         float specAllowDecay = 0.999f;
         int N = 256, hop = 64, order = 8, pos = 0;
-        std::atomic<float> *pAmount, *pSens, *pMax, *pReact, *pRec, *pLo, *pHi, *pListen, *pMode, *pXover, *pHold, *pKill = nullptr;
+        std::atomic<float> *pAmount, *pSens, *pMax, *pReact, *pRec, *pLo, *pHi, *pListen, *pMode, *pXover, *pHold, *pKill = nullptr, *pDenoise = nullptr;
         std::unique_ptr<juce::dsp::FFT> detFft;
         std::vector<float> detWin, detRing, detSpec, detPrevPhase, detMag, detIf, detProm, detMagHist, detIfHist;
         std::vector<double> detCum;

@@ -73,6 +73,17 @@ namespace bal::ui
                     RackWorkerPool::enabled.store (multicore.getToggleState());
                     for (auto* e : session.getEngines()) e->refreshRackPool();
                 };
+                lowLatBtn.setButtonText (BAL_TR ("Réduire la latence"));
+                lowLatBtn.setTooltip (BAL_TR ("Windows Audio : passe en mode faible latence (buffer ~5 ms au lieu de 10 ms) si le pilote de la carte le permet"));
+                lowLatBtn.onClick = [this]
+                {
+                    auto engines = session.getEngines();
+                    const int i = selector.getSelectedItemIndex();
+                    if (! juce::isPositiveAndBelow (i, (int) engines.size())) return;
+                    const auto msg = engines[(size_t) i]->lowerWindowsAudioLatency();
+                    session.notify (engines[(size_t) i]->name + " : " + msg);
+                    syncResult.setText (msg, juce::dontSendNotification);
+                };
                 autoRate.setButtonText (BAL_TR ("Caler automatiquement la fréquence du moteur sur celle du driver (DirectSound, Windows Audio)"));
                 autoRate.setToggleState (AppSettings::matchDriverRate(), juce::dontSendNotification);
                 autoRate.setTooltip (BAL_TR ("À l'ouverture et quand des décrochages persistent, BAL reprend la fréquence réglée dans le panneau Son de Windows"));
@@ -83,10 +94,10 @@ namespace bal::ui
                     AudioEngine::matchDriverRate.store (autoRate.getToggleState());
                 };
                 syncResult.setColour (juce::Label::textColourId, col::accent);
-                clockWarn.setText (BAL_TR ("Attention : entrée et sortie sur deux cartes différentes. En DirectSound / Windows Audio leurs horloges dérivent et le son décroche en continu. Prenez la même carte en entrée et en sortie, décochez les entrées, ou passez en ASIO."), juce::dontSendNotification);
+                clockWarn.setText (BAL_TR ("Décrochages : l'entrée et la sortie semblent être sur deux cartes différentes, dont les horloges dérivent en DirectSound / Windows Audio. Prenez la même carte en entrée et en sortie, décochez les entrées, ou passez en ASIO."), juce::dontSendNotification);
                 clockWarn.setColour (juce::Label::textColourId, juce::Colour (0xffff6b5a));
                 clockWarn.setMinimumHorizontalScale (1.0f);
-                for (auto* c : std::initializer_list<juce::Component*> { &selector, &nameEdit, &addBtn, &removeBtn, &info, &syncBtn, &autoRate, &multicore, &syncResult })
+                for (auto* c : std::initializer_list<juce::Component*> { &selector, &nameEdit, &addBtn, &removeBtn, &info, &syncBtn, &lowLatBtn, &autoRate, &multicore, &syncResult })
                     addAndMakeVisible (c);
                 // plusieurs moteurs (cartes son mélangées) : mode avancé
                 addBtn.setVisible (AppSettings::advanced());
@@ -100,8 +111,13 @@ namespace bal::ui
             {
                 auto engines = session.getEngines();
                 const int i = selector.getSelectedItemIndex();
-                const bool warn = juce::isPositiveAndBelow (i, (int) engines.size()) && engines[(size_t) i]->inputOnOtherClock();
+                const bool warn = juce::isPositiveAndBelow (i, (int) engines.size()) && engines[(size_t) i]->clockMismatchAudible();
                 if (warn != clockWarn.isVisible()) { clockWarn.setVisible (warn); resized(); }
+                bool wasapiShared = false;
+                if (juce::isPositiveAndBelow (i, (int) engines.size()))
+                    if (auto* d = engines[(size_t) i]->getDeviceManager().getCurrentAudioDevice())
+                        wasapiShared = d->getTypeName() == "Windows Audio" || d->getTypeName() == "Windows Audio (Low Latency Mode)";
+                lowLatBtn.setVisible (wasapiShared);
             }
 
             void rebuild()
@@ -139,6 +155,8 @@ namespace bal::ui
                 info.setBounds (r.removeFromTop (40));
                 auto sync = r.removeFromTop (34);
                 syncBtn.setBounds (sync.removeFromLeft (220).reduced (0, 2));
+                sync.removeFromLeft (6);
+                lowLatBtn.setBounds (sync.removeFromLeft (170).reduced (0, 2));
                 sync.removeFromLeft (10);
                 syncResult.setBounds (sync);
                 autoRate.setBounds (r.removeFromTop (28));
@@ -154,7 +172,7 @@ namespace bal::ui
             juce::TextEditor nameEdit;
             juce::TextButton addBtn { BAL_TR ("+ Ajouter un moteur") }, removeBtn { BAL_TR ("Supprimer ce moteur") };
             juce::Label info, syncResult, clockWarn;
-            juce::TextButton syncBtn { BAL_TR ("Synchroniser sur le driver") };
+            juce::TextButton syncBtn { BAL_TR ("Synchroniser sur le driver") }, lowLatBtn;
             juce::ToggleButton autoRate, multicore;
             std::unique_ptr<juce::AudioDeviceSelectorComponent> deviceSelector;
         };

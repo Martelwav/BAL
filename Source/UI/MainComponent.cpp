@@ -136,6 +136,14 @@ namespace bal::ui
             juce::MessageManager::callAsync ([] { if (rebuildUi) rebuildUi(); });
         };
         addAndMakeVisible (langBtn);
+        modeSel.setSelected (advanced ? 1 : 0);
+        modeSel.setTooltip (BAL_TR ("Simple : racks, lecteur audio, multipiste. Avancé : en plus la timeline et les cues, les snapshots, le timecode et le mélange de cartes son."));
+        modeSel.onChange = [] (int i)
+        {
+            AppSettings::setAdvanced (i == 1);
+            if (rebuildUi) juce::MessageManager::callAsync ([] { if (rebuildUi) rebuildUi(); });
+        };
+        addAndMakeVisible (modeSel);
         remoteBtn.setTooltip (BAL_TR ("Télécommande sur téléphone / tablette : GO, cues, pads, snapshots, mutes (QR code à scanner)"));
         remoteBtn.onClick = [this] { SettingsWindow::show (session, 7); };
         remoteBtn.fontSize = 14.0f;
@@ -329,7 +337,8 @@ namespace bal::ui
 
         langBtn.setBounds (footerArea.getRight() - 150 - 128, footerArea.getY() + 3, 124, footerArea.getHeight() - 6);
         remoteBtn.setBounds (langBtn.getX() - 246, footerArea.getY() + 3, 240, footerArea.getHeight() - 6);
-        footerCentre.setBounds (footerArea.withLeft (footerArea.getX() + 330).withRight (remoteBtn.getX() - 6));
+        modeSel.setBounds (remoteBtn.getX() - 186, footerArea.getY() + 3, 180, footerArea.getHeight() - 6);
+        footerCentre.setBounds (footerArea.withLeft (footerArea.getX() + 330).withRight (modeSel.getX() - 6));
         auto top = r.removeFromTop (topH).reduced (10, 10);
         if (alertBar.isVisible()) alertBar.setBounds (r.removeFromTop (40));
         sessionName.setBounds (62, 34, 170, 18);

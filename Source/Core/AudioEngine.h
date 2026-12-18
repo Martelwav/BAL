@@ -121,6 +121,10 @@ namespace bal
         /** Entrée et sortie ouvertes sur deux cartes différentes en DirectSound / Windows Audio : leurs
             horloges dérivent et JUCE n'a pas de rééchantillonnage, d'où des décrochages en continu. */
         bool inputOnOtherClock() const;
+        /** Idem, et des décrochages ont été entendus ces 20 dernières secondes (pas d'alerte si tout va bien). */
+        bool clockMismatchAudible() const;
+        /** Windows Audio : passe en mode faible latence (IAudioClient3) avec un buffer ~5 ms si le pilote l'accepte. */
+        juce::String lowerWindowsAudioLatency();
         /** Pilotes « mélangeur Windows » (DirectSound, Windows Audio partagé) : buffer trop court = clics. */
         static bool isSharedWindowsDriver (const juce::String& typeName);
         /** Buffer minimum imposé en DirectSound (Realtek & co cliquent en dessous). */
@@ -162,6 +166,7 @@ namespace bal
         juce::String notice;
         int lastXruns = -1, reconnectAttempts = 0;
         std::vector<double> xrunTimes;
+        std::atomic<double> lastXrunMs { -1.0e9 };
         bool hasGoodSetup = false;
         juce::String goodType;
         juce::AudioDeviceManager::AudioDeviceSetup goodSetup;

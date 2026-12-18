@@ -1,4 +1,4 @@
-BAL — La Boîte A Live 1.10.0
+BAL — La Boîte A Live 1.10.1
 made by French AV
 
 Hôte de plugins pour le spectacle vivant, gratuit et open source (AGPLv3).
@@ -7,7 +7,7 @@ Logiciel fourni tel quel : testez-le avant votre premier show.
 
 INSTALLATION
 ------------
-Windows : lancez « Installer BAL 1.10.0.exe ». Aucun droit administrateur n'est nécessaire.
+Windows : lancez « Installer BAL 1.10.1.exe ». Aucun droit administrateur n'est nécessaire.
   Le logiciel n'est pas signé : si Windows affiche « Windows a protégé votre ordinateur »,
   cliquez sur « Informations complémentaires » puis « Exécuter quand même ».
 Mac : ouvrez l'archive, glissez « La Boite A Live » dans Applications.
@@ -16,6 +16,18 @@ Mac : ouvrez l'archive, glissez « La Boite A Live » dans Applications.
 
 Une session de démonstration (racks, snapshots, cue list, pads et sons) est fournie :
 Windows : Documents\BAL\Exemples\Demo_Concert.bal      Mac : dans l'image disque / l'archive.
+
+
+NOUVEAUTÉS 1.10.1
+-----------------
+- DeFeed : latence ramenée à 1,0 ms (au lieu de 1,33 ms) grâce à des fenêtres asymétriques, sans
+  perte d'efficacité contre le larsen ; nouveau réglage « Voice Denoise » (débruitage voix, 30 % par
+  défaut, jusqu'à -18 dB de souffle entre les mots ; inactif en mode Notches 0 latence).
+- Windows Audio : bouton « Réduire la latence » (Réglages > Audio) : mode faible latence, buffer ~5 ms
+  au lieu de 10 ms si le pilote de la carte le permet.
+- DirectSound : l'alerte « deux cartes différentes » ne s'affiche plus que si des décrochages sont
+  réellement entendus.
+- Sélecteur Simple / Avancé toujours visible en bas de la fenêtre principale.
 
 
 NOUVEAUTÉS 1.10.0  (moteur audio)

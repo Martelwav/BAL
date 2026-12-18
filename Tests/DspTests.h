@@ -215,7 +215,7 @@ namespace baltest
         // 10) DeFeed : latence exacte et transparence à 0 %
         {
             bal::DeFeed d; prep (d);
-            setP (d, "amount", 0);
+            setP (d, "amount", 0); setP (d, "denoise", 0);
             juce::Random r (3);
             std::vector<float> in ((size_t) SR);
             for (auto& s : in) s = 0.3f * (r.nextFloat() * 2 - 1);
@@ -225,6 +225,41 @@ namespace baltest
             for (size_t i = 4096; i < in.size(); ++i) { const double e = out[i] - in[i - (size_t) lat]; err += e * e; ref += (double) in[i - (size_t) lat] * in[i - (size_t) lat]; }
             const float snr = (float) (10.0 * std::log10 (ref / juce::jmax (1.0e-20, err)));
             check (snr > 80.0f, BAL_TR ("DeFeed reconstruction parfaite à 0 % (latence ") + juce::String (lat) + BAL_TR (" éch., SNR ") + juce::String (snr, 1) + " dB)");
+
+            // débruitage voix : bruit de fond seul atténué, voix (syllabes) quasi intacte
+            {
+                juce::Random rd (31);
+                const int nn = (int) (SR * 4);
+                std::vector<float> noise ((size_t) nn), voice ((size_t) nn);
+                double ph = 0.0;
+                for (int i = 0; i < nn; ++i)
+                {
+                    noise[(size_t) i] = 0.003f * (rd.nextFloat() * 2 - 1);          // souffle ~ -55 dBFS
+                    const double t = i / SR;
+                    const float env = (std::fmod (t, 0.5) < 0.3) ? 1.0f : 0.0f;    // syllabes de 300 ms
+                    ph += 2.0 * juce::MathConstants<double>::pi * 180.0 / SR;
+                    float v = 0; for (int h = 1; h <= 12; ++h) v += 0.2f / (float) h * (float) std::sin (h * ph);
+                    voice[(size_t) i] = env * v;
+                }
+                auto measure = [&] (float dnPct, bool withVoice, int from, int to)
+                {
+                    bal::DeFeed dd; prep (dd);
+                    setP (dd, "amount", 0); setP (dd, "denoise", dnPct);
+                    auto o = run (dd, nn, [&] (int i, int) { return noise[(size_t) i] + (withVoice ? voice[(size_t) i] : 0.0f); });
+                    const int lat = dd.getLatencySamples();
+                    double e = 0; for (int i = from; i < to; ++i) e += (double) o[(size_t) (i + lat)] * o[(size_t) (i + lat)];
+                    return 10.0 * std::log10 (e / juce::jmax (1, to - from) + 1.0e-20);
+                };
+                const int a = (int) (SR * 2), b = (int) (SR * 3.5);
+                const double noiseOff = measure (0, false, a, b), noiseOn = measure (100, false, a, b);
+                // pendant les syllabes (2,05 .. 2,25 s) : énergie de la voix conservée
+                const int va = (int) (SR * 2.05), vb2 = (int) (SR * 2.25);
+                const double voiceOff = measure (0, true, va, vb2), voiceOn = measure (100, true, va, vb2);
+                check (noiseOn - noiseOff < -8.0,
+                       juce::String (juce::CharPointer_UTF8 ("DeFeed débruitage 100 % : bruit de fond seul réduit de ")) + juce::String (noiseOff - noiseOn, 1) + " dB");
+                check (std::abs (voiceOn - voiceOff) < 1.0,
+                       juce::String (juce::CharPointer_UTF8 ("DeFeed débruitage 100 % : voix conservée (")) + juce::String (voiceOn - voiceOff, 2) + " dB)");
+            }
 
             // mode notches : 0 latence, larsen grave à 250 Hz réduit, bruit intact
             {
