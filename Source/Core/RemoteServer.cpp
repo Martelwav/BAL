@@ -367,6 +367,8 @@ namespace bal
         else if (action == "playcue")  { if (! juce::isPositiveAndBelow (i, (int) pl.cues.size())) { error = "index"; return false; } fire (T::cuePlay, i); }
         else if (action == "stopcue")  { if (! juce::isPositiveAndBelow (i, (int) pl.cues.size())) { error = "index"; return false; } pl.stopCue (pl.cues[(size_t) i]->id); }
         else if (action == "pad")      { if (! juce::isPositiveAndBelow (i, AudioPlayer::numPads)) { error = "index"; return false; } fire (T::padTrigger, i); fire (T::padTrigger, i, 0, 0.0f); }
+        else if (action == "cueprev")  { if (pl.standby > 0) pl.setStandby (pl.standby - 1); }
+        else if (action == "cuenext")  { if (pl.standby < (int) pl.cues.size()) pl.setStandby (pl.standby + 1); }
         else if (action == "snapnext") fire (T::snapshotNext);
         else if (action == "snapprev") fire (T::snapshotPrev);
         else if (action == "snap")     { if (! juce::isPositiveAndBelow (i, (int) session.snapshots.size())) { error = "index"; return false; } fire (T::snapshotRecall, i); }

@@ -105,6 +105,10 @@
       <div class="sb" id="sb">—</div>
       <div class="note" id="sbnote"></div>
     </div>
+    <div class="big" style="margin-bottom:8px">
+      <button class="btn sec" data-cmd="cueprev" id="cueprev" style="font-size:18px">▲ CUE PRÉC.</button>
+      <button class="btn sec" data-cmd="cuenext" id="cuenext" style="font-size:18px">▼ CUE SUIV.</button>
+    </div>
     <div class="cap" id="cap-list">Cue list · toucher = mettre en standby</div>
     <div class="list" id="cues"></div>
   </section>
@@ -133,11 +137,11 @@
   let pin = localStorage.getItem("balpin") || "";
   let state = null, lang = "fr", snapSel = -1, failures = 0, busy = false;
   const T = {
-    fr: { player:"Lecteur", pads:"Pads", snaps:"Snapshots", racks:"Racks", next:"Prochain cue (standby)", end:"Fin de la liste · GO = retour au cue 1",
+    fr: { cprev:"▲ CUE PRÉC.", cnext:"▼ CUE SUIV.", player:"Lecteur", pads:"Pads", snaps:"Snapshots", racks:"Racks", next:"Prochain cue (standby)", end:"Fin de la liste · GO = retour au cue 1",
           list:"Cue list · toucher = mettre en standby", stop:"STOP TOUT", prev:"◀ PRÉCÉDENT", nxt:"SUIVANT ▶", cur:"En cours",
           snapsHelp:"Toucher un snapshot puis « Rappeler »", recall:"Rappeler", noCues:"Aucun cue", noSnaps:"Aucun snapshot",
           noRacks:"Aucun rack", unmute:"Rouvrir le son de « %s » ?", pinCap:"Code de la télécommande", play:"▶", empty:"vide" },
-    en: { player:"Player", pads:"Pads", snaps:"Snapshots", racks:"Racks", next:"Next cue (standby)", end:"End of list · GO = back to cue 1",
+    en: { cprev:"▲ PREV CUE", cnext:"▼ NEXT CUE", player:"Player", pads:"Pads", snaps:"Snapshots", racks:"Racks", next:"Next cue (standby)", end:"End of list · GO = back to cue 1",
           list:"Cue list · tap = set standby", stop:"STOP ALL", prev:"◀ PREVIOUS", nxt:"NEXT ▶", cur:"Current",
           snapsHelp:"Tap a snapshot then « Recall »", recall:"Recall", noCues:"No cue", noSnaps:"No snapshot",
           noRacks:"No rack", unmute:"Unmute « %s »?", pinCap:"Remote code", play:"▶", empty:"empty" } };
@@ -166,9 +170,11 @@
   if (savedTab && $("t-" + savedTab)) $("t-" + savedTab).click();
   document.querySelectorAll("[data-cmd]").forEach(b => b.onclick = () => cmd({ action:b.dataset.cmd }));
 
+  let lastStandby = -1;
   function renderTexts() {
     $("t-player").textContent = tr("player"); $("t-pads").textContent = tr("pads"); $("t-snaps").textContent = tr("snaps"); $("t-racks").textContent = tr("racks");
     $("cap-next").textContent = tr("next"); $("cap-list").textContent = tr("list"); $("stopall").textContent = tr("stop");
+    $("cueprev").textContent = tr("cprev"); $("cuenext").textContent = tr("cnext");
     $("prev").textContent = tr("prev"); $("next").textContent = tr("nxt"); $("cap-cursnap").textContent = tr("cur");
     $("cap-snaps").textContent = tr("snapsHelp"); $("pin-cap").textContent = tr("pinCap");
     document.documentElement.lang = lang;
@@ -185,6 +191,8 @@
     const sb = s.cues[s.standby];
     $("sb").textContent = sb ? sb.n + ".  " + sb.name : tr("end");
     $("sbnote").style.display = sb && sb.note ? "block" : "none"; $("sbnote").textContent = sb ? sb.note : "";
+    const cueList = $("cues");
+    const keepScroll = cueList.scrollTop;
     $("cues").innerHTML = s.cues.length ? s.cues.map((c, i) =>
       `<div class="item${i === s.standby ? " sby" : ""}" data-i="${i}">
          ${c.playing ? `<div class="bar" style="width:${(100 * c.pos / Math.max(.001, c.dur)).toFixed(1)}%"></div>` : ""}
@@ -193,6 +201,11 @@
          <span class="d">${c.playing ? "-" + fmt(c.dur - c.pos) : fmt(c.dur)}</span>
          <button class="play" data-play="${i}">${c.playing ? "■" : "▶"}</button></div>`).join("")
       : `<div class="empty-msg">${tr("noCues")}</div>`;
+    // défilement : le cue en standby reste visible (même après un ▲ / ▼ ou un GO)
+    const sbItem = cueList.querySelector(".item.sby");
+    if (sbItem && s.standby !== lastStandby) sbItem.scrollIntoView({ block: "nearest" });
+    else cueList.scrollTop = keepScroll;
+    lastStandby = s.standby;
 
     // pads
     $("padgrid").style.gridTemplateColumns = `repeat(${Math.max(1, Math.min(8, s.padCols || 4))},1fr)`;
