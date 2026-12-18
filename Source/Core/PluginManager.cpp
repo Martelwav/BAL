@@ -161,19 +161,43 @@ namespace bal
         }
         menu.addSubMenu (BAL_TR ("Banque BAL (faible latence)"), bal);
 
-        std::map<juce::String, juce::PopupMenu> makers;
+        // constructeur > catégorie (EQ, Dynamics, Reverb…) > plugins : un gros éditeur (Waves) reste lisible
+        struct Maker { std::map<juce::String, std::vector<juce::PluginDescription>> byCat; };
+        std::map<juce::String, Maker> makers;
         auto types = knownPlugins.getTypes();
         std::sort (types.begin(), types.end(), [] (auto& a, auto& b) { return a.name.compareIgnoreCase (b.name) < 0; });
         for (auto& t : types)
         {
-            outList.add (t);
             const auto maker = t.manufacturerName.isEmpty() ? juce::String (BAL_TR ("Autres")) : t.manufacturerName;
-            makers[maker].addItem (firstId + outList.size() - 1, t.name + "  (" + t.pluginFormatName + ")");
+            // VST3 : « Fx|EQ » ou « Fx|Dynamics|Comp » -> on garde le dernier niveau utile
+            const auto parts = juce::StringArray::fromTokens (t.category, "|", "");
+            juce::String cat = parts.isEmpty() ? juce::String() : parts[parts.size() - 1];
+            if (cat.trim().isEmpty() || cat.equalsIgnoreCase ("Fx") || cat.equalsIgnoreCase ("Other")) cat = BAL_TR ("Autres");
+            makers[maker].byCat[cat.trim()].push_back (t);
         }
         if (! makers.empty())
         {
             menu.addSeparator();
-            for (auto& [maker, sub] : makers) menu.addSubMenu (maker, sub);
+            for (auto& [maker, m] : makers)
+            {
+                juce::PopupMenu sub;
+                size_t total = 0;
+                for (auto& [cat, list] : m.byCat) total += list.size();
+                // peu de plugins : liste à plat ; beaucoup (Waves…) : sous-dossiers par catégorie
+                const bool nest = total > 8 && m.byCat.size() > 1;
+                for (auto& [cat, list] : m.byCat)
+                {
+                    juce::PopupMenu catMenu;
+                    juce::PopupMenu& target = nest ? catMenu : sub;
+                    for (auto& t : list)
+                    {
+                        outList.add (t);
+                        target.addItem (firstId + outList.size() - 1, t.name + "  (" + t.pluginFormatName + ")");
+                    }
+                    if (nest) sub.addSubMenu (cat + "  (" + juce::String ((int) list.size()) + ")", catMenu);
+                }
+                menu.addSubMenu (maker, sub);
+            }
         }
         else
         {
