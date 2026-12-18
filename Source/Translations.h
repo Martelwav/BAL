@@ -916,5 +916,11 @@ namespace bal::i18n
         { "Arrête seulement les PADS (fondu d'1 s), la cue list continue  ·  clic droit : learn", "Stops only the PADS (1 s fade), the cue list keeps playing  ·  right-click: learn" },
         { "Lecteur : stop de la cue list (fondu)", "Player: stop cue list (fade)" },
         { "Lecteur : stop des PADS (fondu)", "Player: stop PADS (fade)" },
+        { "Aucune IR (cliquez pour charger un .wav)", "No IR (click to load a .wav)" },
+        { "Choisir une réponse impulsionnelle", "Choose an impulse response" },
+        { "Cliquer : charger un fichier .wav", "Click: load a .wav file" },
+        { "Fichier utilisateur", "User file" },
+        { "Réverbe algorithmique (Hall, Plate, Room, Gated, Vocal, Drum)", "Algorithmic reverb (Hall, Plate, Room, Gated, Vocal, Drum)" },
+        { "Réverbe à convolution sans latence (IR fournies ou .wav)", "Zero-latency convolution reverb (built-in IRs or .wav)" },
     };
 }

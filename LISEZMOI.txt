@@ -31,6 +31,12 @@ NOUVEAUTÉS 1.10.2
   sinon « Écouter » part de là). Les repères E / S se déplacent en les attrapant.
 - Lecteur audio (mode avancé) : boutons STOP LISTE (arrête la cue list, laisse jouer les PADS) et
   STOP PADS (l'inverse) à côté de STOP TOUT ; pilotables en MIDI/OSC (/bal/cue/stoplist, /bal/cue/stoppads).
+- Nouveau plugin BAL Reverb : réverbe algorithmique sans latence (~1 % d'un cœur), presets Hall, Plate,
+  Room, Gated Reverb, Vocal Reverb et Drum Reverb ; pré-délai, taille, decay, réflexions, diffusion,
+  amortissement, coupe-bas/haut, modulation, porte (gate), largeur, dry/wet.
+- Nouveau plugin BAL Convolution : réverbe à convolution sans latence (3 à 5 % d'un cœur), IR fournies
+  (salle de concert, plaque, chambre d'écho, théâtre, studio, cathédrale) ou votre propre fichier .wav
+  (cliquer sur l'affichage) ; longueur, pré-délai, coupe-bas/haut, largeur, dry/wet.
 
 
 NOUVEAUTÉS 1.10.1

@@ -8,6 +8,8 @@
 #include "Plugins/AntiLarsen.h"
 #include "Plugins/DeFeed.h"
 #include "Plugins/Exciter.h"
+#include "Plugins/Reverb.h"
+#include "Plugins/ConvReverb.h"
 #include "Plugins/CrashTestPlugin.h"
 #include <iostream>
 
@@ -86,6 +88,8 @@ namespace baltest
         auto out = run (p, n, sine (f, amp));
         return rmsDb (out, (size_t) n / 2, (size_t) n) - bal::gainToDb (amp / std::sqrt (2.0f));
     }
+
+    inline void runReverbTests();
 
     inline void runDspTests()
     {
@@ -374,5 +378,165 @@ namespace baltest
             auto out = run (e, n, sine (3000, 0.3f));
             check (rmsDb (out, (size_t) n / 2, (size_t) n) > -40.0f, BAL_TR ("Exciter génère des harmoniques (latence ") + juce::String (e.getLatencySamples()) + BAL_TR (" éch.)"));
         }
+        // 12) Réverbes : latence, temps de réverbération, presets, niveau, charge CPU
+        runReverbTests();
+    }
+
+    /** Temps de réverbération mesuré (s) : pente -5..-35 dB de l'intégrale de Schroeder, x2. */
+    inline float measureRt60 (const std::vector<float>& h, double sr)
+    {
+        std::vector<double> e (h.size() + 1, 0.0);
+        for (size_t i = h.size(); i-- > 0;) e[i] = e[i + 1] + (double) h[i] * h[i];
+        if (e[0] <= 0) return 0.0f;
+        int i5 = -1, i35 = -1;
+        for (size_t i = 0; i < h.size(); ++i)
+        {
+            const double db = 10.0 * std::log10 (e[i] / e[0] + 1e-30);
+            if (i5 < 0 && db <= -5.0) i5 = (int) i;
+            if (i35 < 0 && db <= -35.0) { i35 = (int) i; break; }
+        }
+        if (i5 < 0 || i35 < 0) return 0.0f;
+        return (float) (2.0 * (i35 - i5) / sr);
+    }
+
+    /** % d'un cœur pour traiter 10 s stéréo en blocs de `block` échantillons. */
+    inline float cpuPercent (bal::BalProcessor& p, int block)
+    {
+        p.setRateAndBufferSizeDetails (SR, block);
+        p.prepareToPlay (SR, block);
+        juce::AudioBuffer<float> b (2, block);
+        juce::MidiBuffer midi;
+        juce::Random r (7);
+        const int blocks = (int) (SR * 10.0) / block;
+        double best = 1e9;
+        for (int rep = 0; rep < 2; ++rep)
+        {
+            const auto t0 = juce::Time::getHighResolutionTicks();
+            for (int k = 0; k < blocks; ++k)
+            {
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < block; ++i) b.setSample (c, i, 0.1f * (r.nextFloat() * 2.0f - 1.0f));
+                p.processBlock (b, midi);
+            }
+            best = std::min (best, juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0));
+        }
+        return (float) (best / 10.0 * 100.0);
+    }
+
+    inline void runReverbTests()
+    {
+        std::cout << "\n== Reverbes BAL ==\n";
+        const auto U = [] (const char* t) { return juce::String::fromUTF8 (t); };
+
+        // --- BAL Reverb (algorithmique)
+        {
+            bal::Reverb rv; prep (rv);
+            check (rv.getLatencySamples() == 0, "BAL Reverb : latence 0");
+            // impulsion : le direct sort au même échantillon
+            setP (rv, "mix", 25);
+            auto out = run (rv, BS, [] (int i, int) { return i == 0 ? 1.0f : 0.0f; });
+            check (std::abs (out[0] - 1.0f) < 0.01f, U ("BAL Reverb : le direct n'est pas retardé (") + juce::String (out[0], 3) + ")");
+
+            const char* expected[] = { "Hall", "Plate", "Room", "Gated", "Vocal", "Drum" };
+            for (int pr = 0; pr < bal::Reverb::numPresets; ++pr)
+            {
+                bal::Reverb r; prep (r);
+                r.applyPreset (pr);
+                setP (r, "mix", 50);   // effet seul (direct à 100 %, on le retire)
+                setP (r, "predelay", 0);
+                const int n = (int) (SR * 7.0);
+                auto h = run (r, n, [] (int i, int c) { return i == 0 && c == 0 ? 1.0f : 0.0f; });
+                h[0] -= 1.0f;   // retire le direct
+                const auto pv = bal::Reverb::presetValues (pr);
+                if (pr == bal::Reverb::gated)
+                {
+                    // porte : plus rien 60 ms après la fermeture
+                    auto burst = run (r, (int) SR, [] (int i, int) { return i < 2400 ? 0.5f * std::sin (0.05f * (float) i) : 0.0f; });
+                    const float during = rmsDb (burst, 2400, 2400 + 4800);
+                    const float after = rmsDb (burst, (size_t) (2400 + SR * 0.45), (size_t) (2400 + SR * 0.55));
+                    check (during - after > 50.0f, U ("BAL Reverb Gated : coupe nette après ~320 ms (") + juce::String (during - after, 1) + " dB)");
+                }
+                else
+                {
+                    const float rt = measureRt60 (h, SR);
+                    check (std::abs (rt - pv.decay) / pv.decay < 0.35f,
+                           U ("BAL Reverb ") + expected[pr] + U (" : RT60 mesuré ") + juce::String (rt, 2) + " s (preset " + juce::String (pv.decay, 2) + " s)");
+                }
+            }
+
+            // niveau : bruit -20 dB, effet seul ≈ même niveau (±8 dB)
+            {
+                bal::Reverb r; prep (r);
+                setP (r, "mix", 100);
+                juce::Random rn (3);
+                const int n = (int) (SR * 4);
+                auto o = run (r, n, [&] (int, int) { return 0.1f * (rn.nextFloat() * 2 - 1) * 1.732f; });
+                const float lvl = rmsDb (o, (size_t) n / 2, (size_t) n) + 20.0f;
+                check (std::abs (lvl) < 8.0f, U ("BAL Reverb : niveau de l'effet seul ") + juce::String (lvl, 1) + " dB / direct");
+            }
+            bal::Reverb cpu;
+            const float c64 = cpuPercent (cpu, 64), c256 = cpuPercent (cpu, 256);
+            std::cout << "  [INFO] BAL Reverb CPU (1 coeur, stereo 48 kHz) : bloc 64 = " << c64 << " %, bloc 256 = " << c256 << " %\n";
+            check (c64 < 10.0f, U ("BAL Reverb : charge CPU raisonnable (") + juce::String (c64, 2) + " %)");
+        }
+
+        // --- BAL Convolution
+        {
+            // IR Dirac en fichier : vérifie le chargement .wav ET la latence nulle (sortie = entrée)
+            auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("bal_dirac_ir.wav");
+            {
+                tmp.deleteFile();
+                juce::WavAudioFormat wav;
+                std::unique_ptr<juce::OutputStream> os (tmp.createOutputStream().release());
+                std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (os.get(), SR, 1, 24, {}, 0));
+                if (w != nullptr)
+                {
+                    os.release();
+                    juce::AudioBuffer<float> d (1, 4800); d.clear(); d.setSample (0, 0, 1.0f);
+                    w->writeFromAudioSampleBuffer (d, 0, d.getNumSamples());
+                }
+            }
+            bal::ConvReverb cv;
+            cv.apvts.state.setProperty ("irFile", tmp.getFullPathName(), nullptr);
+            setP (cv, "ir", (float) bal::ConvReverb::fileIndex());
+            setP (cv, "mix", 100); setP (cv, "lowcut", 20); setP (cv, "highcut", 20000);
+            prep (cv);
+            check (cv.getLatencySamples() == 0, "BAL Convolution : latence 0");
+            {
+                auto imp = run (cv, BS, [] (int i, int) { return i == 3 ? 1.0f : 0.0f; });
+                int arg = 0;
+                for (int i = 0; i < BS; ++i) if (std::abs (imp[(size_t) i]) > std::abs (imp[(size_t) arg])) arg = i;
+                check (arg == 3 && std::abs (imp[2]) < 1.0e-6f,
+                       U ("BAL Convolution : IR Dirac (.wav) -> l'impulsion ressort au même échantillon (retard ") + juce::String (arg - 3) + U (" éch.)"));
+            }
+            tmp.deleteFile();
+
+            const auto& irs = bal::ir::builtins();
+            for (int k = 0; k < (int) irs.size(); ++k)
+            {
+                bal::ConvReverb c;
+                setP (c, "ir", (float) k);
+                setP (c, "mix", 100); setP (c, "lowcut", 20); setP (c, "highcut", 20000);
+                prep (c);
+                const int n = (int) (SR * (irs[(size_t) k].rtLow + 1.0f));
+                auto h = run (c, n, [] (int i, int c2) { return i == 0 && c2 == 0 ? 1.0f : 0.0f; });
+                const float rt = measureRt60 (h, SR);
+                check (std::abs (rt - irs[(size_t) k].rtMid) / irs[(size_t) k].rtMid < 0.4f,
+                       U ("BAL Convolution ") + U (irs[(size_t) k].name) + " : RT60 " + juce::String (rt, 2) + " s");
+                juce::Random rr (9);
+                auto ns = run (c, (int) (SR * 3), [&] (int, int) { return 0.1f * (rr.nextFloat() * 2 - 1) * 1.732f; });
+                const float lvl = rmsDb (ns, (size_t) SR * 2, (size_t) SR * 3) + 20.0f;
+                check (std::abs (lvl) < 8.0f, U ("BAL Convolution ") + U (irs[(size_t) k].name) + U (" : niveau effet ") + juce::String (lvl, 1) + " dB");
+            }
+            for (int k : { 0, 5 })
+            {
+                bal::ConvReverb c; setP (c, "ir", (float) k);
+                const float c64 = cpuPercent (c, 64), c256 = cpuPercent (c, 256);
+                std::cout << "  [INFO] BAL Convolution " << irs[(size_t) k].name << " (" << irs[(size_t) k].rtLow * 1.05f
+                          << " s) CPU : bloc 64 = " << c64 << " %, bloc 256 = " << c256 << " %\n";
+                check (c64 < 25.0f, U ("BAL Convolution : charge CPU raisonnable (") + juce::String (c64, 2) + " %)");
+            }
+        }
     }
 }
+

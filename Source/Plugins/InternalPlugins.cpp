@@ -6,6 +6,8 @@
 #include "AntiLarsen.h"
 #include "DeFeed.h"
 #include "Exciter.h"
+#include "Reverb.h"
+#include "ConvReverb.h"
 #include "CrashTestPlugin.h"
 
 namespace bal
@@ -33,6 +35,8 @@ namespace bal
                 { "BAL AntiLarsen", "Feedback", BAL_TR ("Anti-larsen automatique à notches (mono/stéréo)"), [] { return std::make_unique<AntiLarsen>(); } },
                 { "BAL DeFeed",     "Feedback", BAL_TR ("Réducteur de larsen spectral large bande"),      [] { return std::make_unique<DeFeed>(); } },
                 { "BAL Exciter",    "Enhancer", "Exciter harmonique",                            [] { return std::make_unique<Exciter>(); } },
+                { "BAL Reverb",     "Reverb",   BAL_TR ("Réverbe algorithmique (Hall, Plate, Room, Gated, Vocal, Drum)"), [] { return std::make_unique<Reverb>(); } },
+                { "BAL Convolution", "Reverb",  BAL_TR ("Réverbe à convolution sans latence (IR fournies ou .wav)"), [] { return std::make_unique<ConvReverb>(); } },
                 { "BAL BusComp",    "Dynamics", "Compresseur de bus (glue)",                     [] { return std::make_unique<BusComp>(); } },
                #if BAL_TESTS
                 { "BAL CrashTest",  "Test",     "Plugin de test (crash / blocage)",              [] { return std::make_unique<CrashTestPlugin>(); } },
