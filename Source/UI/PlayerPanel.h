@@ -48,6 +48,8 @@ namespace bal::ui
         void changeListenerCallback (juce::ChangeBroadcaster*) override;
         void timerCallback() override;
         void addFiles();
+        void addFilesDirect();
+        void addPlaylist();
 
         TargetButton goBtn, pauseBtn, stopAllBtn;
         IconButton addBtn { Icon::plus, BAL_TR ("Ajouter des sons") }, removeBtn { Icon::close, BAL_TR ("Supprimer") },

@@ -43,6 +43,22 @@ namespace bal
     {
         enum class Follow { none = 0, autoContinue, autoFollow };
         enum class PadMode { toggle = 0, oneShot, retrigger };
+        /** Fichier unique ou playlist (plusieurs fichiers lus dans un seul cue). */
+        enum class Kind { file = 0, playlist };
+        enum class PlaylistMode { sequence = 0, shuffleOnce, loopAll };
+        Kind kind = Kind::file;
+        bool isPlaylist() const  { return kind == Kind::playlist; }
+
+        // Playlist : fichiers et mode (à la suite / aléatoire, chaque titre une fois / toute la liste en boucle)
+        juce::Array<juce::File> playlist;
+        PlaylistMode playlistMode = PlaylistMode::sequence;
+        // état de lecture de la playlist (thread message)
+        std::vector<int> order;                  // ordre de lecture (indices dans playlist)
+        int orderPos = -1;                       // position dans order (-1 : arrêtée)
+        bool playlistRunning = false;
+        int currentTrack() const                 { return juce::isPositiveAndBelow (orderPos, (int) order.size()) ? order[(size_t) orderPos] : -1; }
+        std::shared_ptr<CueMedia> nextMedia;     // titre suivant préchargé
+        int nextMediaTrack = -1;
 
         int id = nextObjectId();
         juce::String name;
@@ -200,6 +216,13 @@ namespace bal
         void triggerPad (int padIndex, bool pressed);
         void setStandby (int index);
 
+        /** Playlist : titre suivant (+1) ou précédent (-1). */
+        void skipTrack (int cueId, int delta);
+        /** Nouveau cue playlist (fichiers déjà choisis, liste vide permise), ajouté à la liste. */
+        std::shared_ptr<AudioCue> addPlaylistCue (const juce::Array<juce::File>& files, int insertIndex = -1);
+        /** Playlist modifiée dans l'inspecteur : recharge le premier titre si besoin. */
+        void playlistChanged (AudioCue& c);
+
         bool isPlaying (int cueId) const;
         double getPositionSeconds (int cueId) const;
         float getLevel (int cueId) const;
@@ -254,6 +277,10 @@ namespace bal
         std::shared_ptr<Voice> findVoice (int cueId) const;
         void renderVoice (Voice& v, float* const* out, int numOut, int n, double sr);
         void loadAsync (std::shared_ptr<AudioCue> cue);
+        /** Playlist : charge le titre `track` ; start = lancer la lecture dès qu'il est prêt, sinon préchargement. */
+        void loadTrack (std::shared_ptr<AudioCue> cue, int track, bool start);
+        void startPlaylist (const std::shared_ptr<AudioCue>& cue);
+        void advancePlaylist (const std::shared_ptr<AudioCue>& cue, int delta, bool fromNaturalEnd);
 
         Session& session;
         juce::AudioFormatManager formats;

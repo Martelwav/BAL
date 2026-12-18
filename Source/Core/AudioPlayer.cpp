@@ -166,6 +166,14 @@ namespace bal
         v.setProperty ("colour", colour.toString(), nullptr);
         v.setProperty ("notes", notes, nullptr);
         v.setProperty ("key", hotkey, nullptr);
+        if (kind != Kind::file)
+        {
+            v.setProperty ("kind", (int) kind, nullptr);
+            v.setProperty ("plMode", (int) playlistMode, nullptr);
+            juce::StringArray files;
+            for (auto& f : playlist) files.add (f.getFullPathName());
+            v.setProperty ("playlist", files.joinIntoString ("\n"), nullptr);
+        }
         {
             juce::StringArray f;
             for (auto x : { (float) fx.eqOn, fx.hpfHz })
@@ -215,6 +223,10 @@ namespace bal
         c->colour = juce::Colour::fromString (v.getProperty ("colour", "ff4fc3f7").toString());
         c->notes = v["notes"].toString();
         c->hotkey = v["key"].toString();
+        c->kind = (Kind) juce::jlimit (0, 1, (int) v.getProperty ("kind", 0));
+        c->playlistMode = (PlaylistMode) juce::jlimit (0, 2, (int) v.getProperty ("plMode", 0));
+        for (auto& path : juce::StringArray::fromLines (v["playlist"].toString()))
+            if (path.isNotEmpty()) c->playlist.add (juce::File (path));
         {
             std::vector<VolPoint> pts;
             for (auto& tok : juce::StringArray::fromTokens (v["vol"].toString(), ",", ""))
@@ -281,6 +293,12 @@ namespace bal
 
     void AudioPlayer::loadAsync (std::shared_ptr<AudioCue> cue)
     {
+        if (cue->isPlaylist())
+        {
+            // premier titre chargé d'avance : départ instantané au GO
+            if (! cue->playlist.isEmpty()) loadTrack (cue, cue->playlistMode == AudioCue::PlaylistMode::shuffleOnce ? -1 : 0, false);
+            return;
+        }
         const auto file = cue->file;
         const double in = cue->inPoint;
         std::weak_ptr<int> alive (aliveToken);
@@ -298,6 +316,144 @@ namespace bal
                 sendChangeMessage();
             });
         });
+    }
+
+    void AudioPlayer::loadTrack (std::shared_ptr<AudioCue> cue, int track, bool start)
+    {
+        // track = -1 : premier titre de l'ordre de lecture (tiré au sort au démarrage en mode aléatoire)
+        if (track < 0) track = cue->currentTrack() >= 0 ? cue->currentTrack() : 0;
+        if (! juce::isPositiveAndBelow (track, cue->playlist.size())) return;
+        const auto file = cue->playlist[track];
+        std::weak_ptr<int> alive (aliveToken);
+        loader.addJob ([this, cue, file, track, start, alive]
+        {
+            if (alive.expired()) return;
+            juce::String err;
+            auto media = CueMedia::load (formats, readThread, file, 0.0, err);
+            juce::MessageManager::callAsync ([this, cue, media, err, track, start, alive]
+            {
+                if (alive.expired()) return;
+                if (media == nullptr)
+                {
+                    session.notify (BAL_TR ("Playlist « ") + cue->name + " » : " + err);
+                    // titre illisible : on passe au suivant plutôt que de s'arrêter
+                    if (start && cue->playlistRunning && cue->currentTrack() == track) advancePlaylist (cue, +1, true);
+                    return;
+                }
+                if (start)
+                {
+                    if (! cue->playlistRunning || cue->currentTrack() != track) return;   // arrêté / sauté entre-temps
+                    cue->media = media;
+                    startVoice (cue);
+                    // préchargement du titre suivant
+                    const int np = cue->orderPos + 1;
+                    if (juce::isPositiveAndBelow (np, (int) cue->order.size())) loadTrack (cue, cue->order[(size_t) np], false);
+                    else if (cue->playlistMode == AudioCue::PlaylistMode::loopAll && ! cue->order.empty()) loadTrack (cue, cue->order.front(), false);
+                }
+                else
+                {
+                    if (cue->media == nullptr) cue->media = media;     // premier titre : prêt pour le GO
+                    cue->nextMedia = media;
+                    cue->nextMediaTrack = track;
+                }
+                sendChangeMessage();
+            });
+        });
+    }
+
+    void AudioPlayer::startPlaylist (const std::shared_ptr<AudioCue>& cue)
+    {
+        const int n = cue->playlist.size();
+        if (n == 0) { session.notify (BAL_TR ("Playlist « ") + cue->name + BAL_TR (" » vide : déposez des fichiers dans l'inspecteur")); return; }
+        cue->order.resize ((size_t) n);
+        for (int i = 0; i < n; ++i) cue->order[(size_t) i] = i;
+        if (cue->playlistMode == AudioCue::PlaylistMode::shuffleOnce)
+        {
+            juce::Random r;
+            for (int i = n - 1; i > 0; --i) std::swap (cue->order[(size_t) i], cue->order[(size_t) r.nextInt (i + 1)]);
+        }
+        cue->orderPos = 0;
+        cue->playlistRunning = true;
+        const int t = cue->order.front();
+        if (cue->nextMedia != nullptr && cue->nextMediaTrack == t)
+        {
+            cue->media = cue->nextMedia;
+            startVoice (cue);
+            if (n > 1) loadTrack (cue, cue->order[1], false);
+        }
+        else loadTrack (cue, t, true);
+    }
+
+    void AudioPlayer::advancePlaylist (const std::shared_ptr<AudioCue>& cue, int delta, bool fromNaturalEnd)
+    {
+        const int n = (int) cue->order.size();
+        if (n == 0 || ! cue->playlistRunning) return;
+        int p = cue->orderPos + delta;
+        if (p >= n)
+        {
+            if (cue->playlistMode != AudioCue::PlaylistMode::loopAll)
+            {
+                cue->playlistRunning = false;
+                cue->orderPos = -1;
+                if (fromNaturalEnd && cue->follow == AudioCue::Follow::autoFollow && cue->padIndex < 0)
+                    for (size_t i = 0; i + 1 < cues.size(); ++i)
+                        if (cues[i]->id == cue->id) { standby = (int) i + 1; go(); break; }
+                sendChangeMessage();
+                return;
+            }
+            p = 0;
+        }
+        if (p < 0) p = cue->playlistMode == AudioCue::PlaylistMode::loopAll ? n - 1 : 0;
+        cue->orderPos = p;
+        const int t = cue->order[(size_t) p];
+        if (cue->nextMedia != nullptr && cue->nextMediaTrack == t)
+        {
+            cue->media = cue->nextMedia;
+            startVoice (cue);
+            const int np = p + 1 < n ? p + 1 : (cue->playlistMode == AudioCue::PlaylistMode::loopAll ? 0 : -1);
+            if (np >= 0 && cue->order[(size_t) np] != t) loadTrack (cue, cue->order[(size_t) np], false);
+        }
+        else loadTrack (cue, t, true);
+        sendChangeMessage();
+    }
+
+    void AudioPlayer::skipTrack (int cueId, int delta)
+    {
+        auto cue = findCue (cueId);
+        if (cue == nullptr) return;
+        if (! cue->isPlaylist()) return;
+        if (! cue->playlistRunning) { startPlaylist (cue); return; }
+        // titre en cours : court fondu (la voix en fondu ne déclenche pas d'enchaînement)
+        for (auto& v : voices.get())
+            if (v && v->cue == cue)
+            {
+                auto* e = session.findEngine (v->engineId);
+                v->stopRequestSamples.store ((int) (0.15 * (e ? e->getSampleRate() : 48000.0)));
+            }
+        advancePlaylist (cue, delta, false);
+    }
+
+    std::shared_ptr<AudioCue> AudioPlayer::addPlaylistCue (const juce::Array<juce::File>& files, int insertIndex)
+    {
+        auto c = std::make_shared<AudioCue>();
+        c->kind = AudioCue::Kind::playlist;
+        c->playlist = files;
+        c->name = BAL_TR ("Playlist");
+        if (auto engines = session.getEngines(); ! engines.empty()) c->engineId = engines.front()->getId();
+        c->colour = juce::Colour (0xff9575cd);
+        if (insertIndex < 0 || insertIndex > (int) cues.size()) cues.push_back (c);
+        else cues.insert (cues.begin() + insertIndex, c);
+        loadAsync (c);
+        session.markDirty();
+        sendChangeMessage();
+        return c;
+    }
+
+    void AudioPlayer::playlistChanged (AudioCue& c)
+    {
+        if (! c.playlistRunning) { c.media = nullptr; c.nextMedia = nullptr; c.nextMediaTrack = -1; reload (c); }
+        session.markDirty();
+        sendChangeMessage();
     }
 
     void AudioPlayer::reload (AudioCue& c)
@@ -452,8 +608,8 @@ namespace bal
         auto v = std::make_shared<Voice>();
         v->media = cue->media;
         v->cue = cue;
-        v->startSample = cue->inSample();
-        v->endSample = cue->outSample();
+        v->startSample = cue->isPlaylist() ? 0 : cue->inSample();
+        v->endSample = cue->isPlaylist() ? juce::jmax ((juce::int64) 1, cue->media->length) : cue->outSample();
         v->srcPos = v->startSample;
         v->engineId = engine->getId();
         v->in.setSize (maxRackChannels, 8 * 512 + 64);
@@ -475,13 +631,22 @@ namespace bal
         if (cue == nullptr) return;
         if (cue->snapshotId != 0) session.recallSnapshotById (cue->snapshotId);
         if (auto existing = findVoice (cueId)) existing->stopRequestSamples.store (256); // relance propre
-        startVoice (cue);
+        if (cue->isPlaylist())
+        {
+            for (auto& v : voices.get()) if (v && v->cue == cue) v->stopRequestSamples.store (256);
+            startPlaylist (cue);
+        }
+        else startVoice (cue);
         sendChangeMessage();
     }
 
     void AudioPlayer::stopCue (int cueId, bool withFade)
     {
         auto cue = findCue (cueId);
+        if (cue != nullptr)
+        {
+            if (cue->playlistRunning) { cue->playlistRunning = false; cue->orderPos = -1; sendChangeMessage(); }
+        }
         for (auto& v : voices.get())
             if (v && v->cue->id == cueId)
             {
@@ -494,6 +659,12 @@ namespace bal
 
     void AudioPlayer::stopAll (double fadeSeconds)
     {
+        auto stopState = [] (const std::shared_ptr<AudioCue>& c)
+        {
+            if (c != nullptr && c->playlistRunning) { c->playlistRunning = false; c->orderPos = -1; }
+        };
+        for (auto& c : cues) stopState (c);
+        for (auto& p : pads) stopState (p);
         for (auto& v : voices.get())
             if (v)
             {
@@ -557,7 +728,12 @@ namespace bal
         }
     }
 
-    bool AudioPlayer::isPlaying (int cueId) const { return findVoice (cueId) != nullptr; }
+    bool AudioPlayer::isPlaying (int cueId) const
+    {
+        if (findVoice (cueId) != nullptr) return true;
+        if (auto c = findCue (cueId)) return c->playlistRunning;   // playlist entre deux titres
+        return false;
+    }
 
     double AudioPlayer::getPositionSeconds (int cueId) const
     {
@@ -709,7 +885,7 @@ namespace bal
         const double ratio = media.sampleRate / sr;
         const bool resample = std::abs (ratio - 1.0) > 1.0e-9;
         const float cueGain = dbToGain (v.cue->gainDb.load (std::memory_order_relaxed));
-        const bool loop = v.cue->loop;
+        const bool loop = v.cue->loop && v.cue->kind == AudioCue::Kind::file;
         const bool wantPause = v.paused.load (std::memory_order_relaxed);
         const float pauseStep = 1.0f / (float) juce::jmax (64.0, 0.02 * sr);
         if (wantPause && v.pauseEnv <= 0.0f)
@@ -860,6 +1036,13 @@ namespace bal
         bool changed = ! ended.empty();
         for (auto& v : ended)
         {
+            // playlist : titre suivant à la fin naturelle (l'enchaînement se fait à la fin de la playlist)
+            if (v->cue->isPlaylist())
+            {
+                if (! v->fadingOut && v->stopRequestSamples.load() < 0 && v->cue->playlistRunning && findVoice (v->cue->id) == nullptr)
+                    advancePlaylist (v->cue, +1, true);
+                continue;
+            }
             // enchaînement automatique à la fin naturelle d'un cue de la liste
             if (! v->fadingOut && v->cue->follow == AudioCue::Follow::autoFollow && v->cue->padIndex < 0)
                 for (size_t i = 0; i + 1 < cues.size(); ++i)

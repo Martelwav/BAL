@@ -4,7 +4,7 @@ Unicode true
 SetCompressor /SOLID lzma
 
 !ifndef VERSION
-  !define VERSION "1.9.0"
+  !define VERSION "1.9.1"
 !endif
 !ifndef BUILDDIR
   !define BUILDDIR "..\..\build-win\BAL_artefacts\Release"
@@ -59,10 +59,14 @@ Section "BAL" SecMain
 
   ; raccourcis
   CreateDirectory "$SMPROGRAMS\BAL"
-  CreateShortcut "$SMPROGRAMS\BAL\La Boîte A Live.lnk" "$INSTDIR\${EXENAME}" "" "$INSTDIR\icon.ico"
+  ; « BAL » en tête : la recherche Windows le trouve en tapant BAL (l'ancien raccourci est retiré)
+  Delete "$SMPROGRAMS\BAL\La Boîte A Live.lnk"
+  Delete "$DESKTOP\La Boîte A Live.lnk"
+  Delete "$DESKTOP\BAL - La Boîte A Live.lnk"
+  CreateShortcut "$SMPROGRAMS\BAL\BAL - La Boîte A Live.lnk" "$INSTDIR\${EXENAME}" "" "$INSTDIR\icon.ico"
   CreateShortcut "$SMPROGRAMS\BAL\Session de démonstration.lnk" "$DOCUMENTS\BAL\Exemples\Demo_Concert.bal"
   CreateShortcut "$SMPROGRAMS\BAL\Désinstaller BAL.lnk" "$INSTDIR\Desinstaller BAL.exe"
-  CreateShortcut "$DESKTOP\La Boîte A Live.lnk" "$INSTDIR\${EXENAME}" "" "$INSTDIR\icon.ico"
+  CreateShortcut "$DESKTOP\BAL - La Boîte A Live.lnk" "$INSTDIR\${EXENAME}" "" "$INSTDIR\icon.ico"
 
   ; fichiers .bal (utilisateur courant)
   WriteRegStr HKCU "Software\Classes\.bal" "" "BAL.Session"
@@ -72,7 +76,7 @@ Section "BAL" SecMain
 
   ; désinstallation
   WriteUninstaller "$INSTDIR\Desinstaller BAL.exe"
-  WriteRegStr HKCU "${REGKEY}" "DisplayName" "La Boîte A Live (BAL)"
+  WriteRegStr HKCU "${REGKEY}" "DisplayName" "BAL - La Boîte A Live"
   WriteRegStr HKCU "${REGKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${REGKEY}" "Publisher" "French AV"
   WriteRegStr HKCU "${REGKEY}" "DisplayIcon" "$INSTDIR\icon.ico"
@@ -98,6 +102,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\BAL\*.lnk"
   RMDir "$SMPROGRAMS\BAL"
   Delete "$DESKTOP\La Boîte A Live.lnk"
+  Delete "$DESKTOP\BAL - La Boîte A Live.lnk"
   DeleteRegKey HKCU "Software\Classes\BAL.Session"
   DeleteRegValue HKCU "Software\Classes\.bal" ""
   DeleteRegKey HKCU "${REGKEY}"

@@ -588,6 +588,100 @@ namespace
 
 //==============================================================================
 
+/** Cue Playlist : à la suite, en boucle, aléatoire (chaque titre une fois), sauvegarde, titre suivant. */
+static void playlistTests (bal::PluginManager& pm)
+{
+    std::cout << "\n== Lecteur : cue Playlist ==\n";
+    bal::Session s (pm);
+    s.newSession();
+    auto* engine = s.getEngines().front();
+    auto& pl = *s.player;
+    const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("bal_playlist");
+    dir.deleteRecursively(); dir.createDirectory();
+    juce::Array<juce::File> files;
+    const float levels[] = { 0.1f, 0.2f, 0.3f };
+    for (int k = 0; k < 3; ++k)
+    {
+        auto f = dir.getChildFile ("t" + juce::String (k + 1) + ".wav");
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> os (f.createOutputStream());
+        std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (os.get(), 48000.0, 1, 32, {}, 0));
+        os.release();
+        juce::AudioBuffer<float> b (1, 48000 / 4);   // 0,25 s
+        for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, levels[k]);
+        w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+        files.add (f);
+    }
+    constexpr int N = 512;
+    juce::AudioBuffer<float> out (2, N);
+    // lit jusqu'à `seconds` et renvoie la suite des niveaux entendus (un par titre)
+    auto playAndListen = [&] (double seconds)
+    {
+        std::vector<int> seq;
+        for (int b = 0; b < (int) (seconds * 48000 / N); ++b)
+        {
+            out.clear();
+            pl.renderOutput (engine->getId(), out.getArrayOfWritePointers(), 2, N, 48000.0);
+            const float v = out.getSample (0, N / 2);
+            for (int k = 0; k < 3; ++k)
+                if (std::abs (v - levels[k]) < 0.01f && (seq.empty() || seq.back() != k)) seq.push_back (k);
+            pump (3);
+        }
+        return seq;
+    };
+    auto c = pl.addPlaylistCue (files);
+    waitFor ([&] { return c->media != nullptr; }, 5000);
+    pl.playCue (c->id);
+    pump (50);
+    auto seq = playAndListen (2.0);
+    check (seq == std::vector<int> { 0, 1, 2 } && ! c->playlistRunning && ! pl.isPlaying (c->id),
+           juce::String (juce::CharPointer_UTF8 ("Playlist à la suite : 3 titres dans l'ordre puis arrêt")));
+
+    c->playlistMode = bal::AudioCue::PlaylistMode::loopAll;
+    pl.playCue (c->id);
+    pump (50);
+    seq = playAndListen (1.6);
+    const bool looped = seq.size() >= 5 && seq[0] == 0 && seq[1] == 1 && seq[2] == 2 && seq[3] == 0 && c->playlistRunning;
+    pl.stopCue (c->id, false);
+    playAndListen (0.1);
+    check (looped && ! c->playlistRunning, juce::String (juce::CharPointer_UTF8 ("Playlist en boucle : repart au premier titre, STOP l'arrête")));
+
+    c->playlistMode = bal::AudioCue::PlaylistMode::shuffleOnce;
+    pl.playCue (c->id);
+    pump (50);
+    seq = playAndListen (2.0);
+    auto sorted = seq; std::sort (sorted.begin(), sorted.end());
+    check (sorted == std::vector<int> { 0, 1, 2 } && ! c->playlistRunning,
+           juce::String (juce::CharPointer_UTF8 ("Playlist aléatoire : chaque titre une seule fois")));
+
+    // titre suivant pendant la lecture
+    c->playlistMode = bal::AudioCue::PlaylistMode::sequence;
+    pl.playCue (c->id);
+    pump (50);
+    playAndListen (0.05);
+    pl.skipTrack (c->id, +1);
+    pump (100);
+    seq = playAndListen (0.2);   // fondu croisé de 0,15 s : au-delà, seul le titre 2 reste
+    check (c->currentTrack() == 1 && ! seq.empty() && seq.back() == 1, juce::String (juce::CharPointer_UTF8 ("Playlist : « Suivant » passe au titre 2")));
+    pl.stopAll (0.0); playAndListen (0.05);
+
+    // sauvegarde / pad
+    auto v = c->toValueTree();
+    auto c2 = bal::AudioCue::fromValueTree (v);
+    auto pad = pl.copyCueToPad (c->id, 0);
+    check (c2->isPlaylist() && c2->playlist.size() == 3 && c2->playlist[2] == files[2] && pad != nullptr && pad->isPlaylist() && pad->playlist.size() == 3,
+           juce::String (juce::CharPointer_UTF8 ("Playlist sauvegardée et copiable sur un PAD")));
+    if (pad)
+    {
+        pl.triggerPad (0, true); pump (80);
+        seq = playAndListen (0.1);
+        const bool padPlays = pl.isPlaying (pad->id) && ! seq.empty();
+        pl.triggerPad (0, true); playAndListen (0.1);
+        check (padPlays && ! pl.isPlaying (pad->id), juce::String (juce::CharPointer_UTF8 ("Playlist sur un PAD : bascule lecture / stop")));
+    }
+    dir.deleteRecursively();
+}
+
 /** Pont d'horloge : deux périphériques simulés qui dérivent l'un par rapport à l'autre. */
 static void bridgeTests()
 {
@@ -1942,7 +2036,7 @@ int main (int argc, char* argv[])
         return failures == 0 ? 0 : 1;
     }
     if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "player")
-    { bal::PluginManager pm; playerPauseTests (pm); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
+    { bal::PluginManager pm; playerPauseTests (pm); playlistTests (pm); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
     if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "bridge")
     { bridgeTests(); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
     bridgeTests();
@@ -1954,6 +2048,7 @@ int main (int argc, char* argv[])
         sessionTests (pm);
         playerTests (pm);
         playerPauseTests (pm);
+        playlistTests (pm);
         cueFxTests();
         multitrackTests (pm);
         multitrackHardeningTests (pm);

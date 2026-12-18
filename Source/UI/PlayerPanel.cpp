@@ -3,6 +3,7 @@
 #include "LiveLock.h"
 #include "../BalBranding.h"
 #include "../Core/PluginRunner.h"
+#include "AppSettings.h"
 
 namespace bal::ui
 {
@@ -524,7 +525,15 @@ namespace bal::ui
             g.setColour (col::dim);
             if (c.snapshotId != 0) g.drawText ("SNAP", (int) bx, 0, 40, h, juce::Justification::centredLeft);
             g.drawText (describeOutputs (owner.session, c), w - 260, 0, 110, h, juce::Justification::centred);
-            if (c.media)
+            if (c.kind != AudioCue::Kind::file)
+            {
+                g.setColour (playing ? col::text : col::dim);
+                g.setFont (uiFont (13.0f, true));
+                const auto t = c.playlistRunning ? juce::String (c.orderPos + 1) + "/" + juce::String ((int) c.order.size())
+                                                 : juce::String (c.playlist.size()) + BAL_TR (" titres");
+                g.drawText (BAL_TR ("PLAYLIST ") + t, w - 150, 0, 90, h, juce::Justification::centredRight);
+            }
+            else if (c.media)
             {
                 const double dur = c.playDuration();
                 g.setColour (playing ? col::text : col::dim);
@@ -1075,6 +1084,194 @@ namespace bal::ui
         juce::Label lFreq, lGain, lQ, lHpf, lThr, lRatio, lAtt, lRel, lKnee, lMk;
     };
 
+    /** Inspecteur d'un cue Playlist : liste de fichiers, mode de lecture, précédent / suivant. */
+    class PlaylistBox : public juce::Component,
+                        public juce::FileDragAndDropTarget,
+                        private juce::ListBoxModel,
+                        private juce::Timer
+    {
+    public:
+        explicit PlaylistBox (Session& s) : session (s)
+        {
+            list.setModel (this);
+            list.setRowHeight (22);
+            list.setMultipleSelectionEnabled (true);
+            list.setColour (juce::ListBox::backgroundColourId, col::field);
+            addAndMakeVisible (list);
+            modeSel.onChange = [this] (int i)
+            {
+                if (! cue) return;
+                cue->playlistMode = (AudioCue::PlaylistMode) i;
+                session.player->playlistChanged (*cue);
+            };
+            addAndMakeVisible (modeSel);
+            for (auto* b : { &addBtn, &removeBtn, &upBtn, &downBtn, &prevBtn, &nextBtn }) addAndMakeVisible (b);
+            addBtn.onClick = [this] { chooseFiles(); };
+            removeBtn.onClick = [this]
+            {
+                if (! cue) return;
+                auto rows = list.getSelectedRows();
+                for (int k = rows.size(); --k >= 0;) cue->playlist.remove (rows[k]);
+                list.deselectAllRows();
+                changed();
+            };
+            upBtn.onClick = [this] { move (-1); };
+            downBtn.onClick = [this] { move (+1); };
+            prevBtn.onClick = [this] { if (cue) session.player->skipTrack (cue->id, -1); };
+            nextBtn.onClick = [this] { if (cue) session.player->skipTrack (cue->id, +1); };
+            info.setFont (uiFont (13.0f));
+            info.setColour (juce::Label::textColourId, col::text);
+            info.setJustificationType (juce::Justification::centredLeft);
+            addAndMakeVisible (info);
+            startTimerHz (2);
+        }
+
+        void setCue (std::shared_ptr<AudioCue> c)
+        {
+            cue = c;
+            if (c && c->isPlaylist()) modeSel.setSelected ((int) c->playlistMode);
+            list.updateContent();
+            resized();
+            timerCallback();
+            repaint();
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            auto r = getLocalBounds().toFloat();
+            g.setColour (col::field);
+            g.fillRoundedRectangle (r, 6.0f);
+            g.setColour (dropHover ? col::neonCyan : col::line);
+            g.drawRoundedRectangle (r.reduced (0.5f), 6.0f, dropHover ? 2.0f : 1.0f);
+            if (cue && cue->isPlaylist() && cue->playlist.isEmpty())
+            {
+                g.setColour (col::dim);
+                g.setFont (uiFont (14.0f));
+                g.drawText (BAL_TR ("Glissez ici les fichiers de la playlist (ou « + Fichiers… »)"), list.getBounds().toFloat(), juce::Justification::centred);
+            }
+        }
+
+        void resized() override
+        {
+            auto r = getLocalBounds().reduced (6);
+            auto top = r.removeFromTop (30);
+            nextBtn.setBounds (top.removeFromRight (110)); top.removeFromRight (4);
+            prevBtn.setBounds (top.removeFromRight (110)); top.removeFromRight (8);
+            modeSel.setBounds (top.removeFromLeft (juce::jmin (360, top.getWidth() / 2)));
+            top.removeFromLeft (8);
+            info.setBounds (top);
+            r.removeFromTop (6);
+            // boutons empilés, ou en 2 x 2 quand la place manque en hauteur
+            const bool grid = r.getHeight() < 4 * 30;
+            auto side = r.removeFromRight (grid ? 236 : 120);
+            r.removeFromRight (6);
+            list.setBounds (r);
+            if (grid)
+            {
+                juce::Component* bs[] = { &addBtn, &removeBtn, &upBtn, &downBtn };
+                for (int i = 0; i < 4; ++i)
+                    bs[i]->setBounds (side.getX() + (i % 2) * 120, side.getY() + (i / 2) * 30, 116, 26);
+            }
+            else
+                for (auto* b : { &addBtn, &removeBtn, &upBtn, &downBtn }) { b->setBounds (side.removeFromTop (26)); side.removeFromTop (4); }
+        }
+
+        bool isInterestedInFileDrag (const juce::StringArray& files) override
+        {
+            if (! cue || ! cue->isPlaylist() || liveLocked.load()) return false;
+            for (auto& f : files) if (isAudioFile (juce::File (f))) return true;
+            return false;
+        }
+        void fileDragEnter (const juce::StringArray&, int, int) override { dropHover = true; repaint(); }
+        void fileDragExit (const juce::StringArray&) override            { dropHover = false; repaint(); }
+        void filesDropped (const juce::StringArray& files, int, int) override
+        {
+            dropHover = false;
+            if (! cue) return;
+            for (auto& f : files) if (isAudioFile (juce::File (f))) cue->playlist.add (juce::File (f));
+            changed();
+        }
+
+        std::function<void()> onChanged;
+
+    private:
+        int getNumRows() override { return cue && cue->isPlaylist() ? cue->playlist.size() : 0; }
+        void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool sel) override
+        {
+            if (! cue || ! juce::isPositiveAndBelow (row, cue->playlist.size())) return;
+            const bool current = cue->playlistRunning && cue->currentTrack() == row;
+            if (sel) { g.setColour (col::keyHi); g.fillRect (0, 0, w, h); }
+            if (current) { g.setColour (col::green.withAlpha (0.25f)); g.fillRect (0, 0, w, h); g.setColour (col::green); g.fillRect (0, 0, 3, h); }
+            g.setColour (col::dim);
+            g.setFont (uiFont (12.0f));
+            g.drawText (juce::String (row + 1), 6, 0, 28, h, juce::Justification::centredLeft);
+            g.setColour (cue->playlist[row].existsAsFile() ? (current ? col::green : col::text) : col::red);
+            g.setFont (uiFont (13.0f, current));
+            g.drawText (cue->playlist[row].getFileNameWithoutExtension(), 36, 0, w - 40, h, juce::Justification::centredLeft, true);
+        }
+
+        void timerCallback() override
+        {
+            if (! cue) return;
+            juce::String t;
+            if (cue->isPlaylist())
+            {
+                const int cur = cue->currentTrack();
+                t = juce::String (cue->playlist.size()) + BAL_TR (" titre(s)");
+                if (cue->playlistRunning && juce::isPositiveAndBelow (cur, cue->playlist.size()))
+                    t << BAL_TR ("  ·  en lecture : ") << cue->playlist[cur].getFileNameWithoutExtension()
+                      << " (" << juce::String (cue->orderPos + 1) << "/" << juce::String ((int) cue->order.size()) << ")";
+                if (cur != lastShown) { lastShown = cur; list.repaint(); }
+            }
+            if (info.getText() != t) info.setText (t, juce::dontSendNotification);
+        }
+
+        void move (int d)
+        {
+            if (! cue) return;
+            const int r = list.getSelectedRow();
+            const int to = r + d;
+            if (! juce::isPositiveAndBelow (r, cue->playlist.size()) || ! juce::isPositiveAndBelow (to, cue->playlist.size())) return;
+            cue->playlist.swap (r, to);
+            list.selectRow (to);
+            changed();
+        }
+
+        void chooseFiles()
+        {
+            chooser = std::make_unique<juce::FileChooser> (BAL_TR ("Fichiers de la playlist"), juce::File(), audioWildcard);
+            chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                                  | juce::FileBrowserComponent::canSelectMultipleItems, [this] (const juce::FileChooser& fc)
+            {
+                if (! cue) return;
+                for (auto& f : fc.getResults()) cue->playlist.add (f);
+                changed();
+            });
+        }
+
+        void changed()
+        {
+            if (! cue) return;
+            session.player->playlistChanged (*cue);
+            list.updateContent();
+            list.repaint();
+            timerCallback();
+            repaint();
+            if (onChanged) onChanged();
+        }
+
+        Session& session;
+        std::shared_ptr<AudioCue> cue;
+        juce::ListBox list;
+        Segmented modeSel { { BAL_TR ("À la suite"), BAL_TR ("Aléatoire (1 fois)"), BAL_TR ("En boucle") } };
+        juce::TextButton addBtn { BAL_TR ("+ Fichiers…") }, removeBtn { BAL_TR ("Retirer") }, upBtn { BAL_TR ("Monter") }, downBtn { BAL_TR ("Descendre") },
+                         prevBtn { BAL_TR ("|< Précédent") }, nextBtn { BAL_TR ("Suivant >|") };
+        juce::Label info;
+        std::unique_ptr<juce::FileChooser> chooser;
+        bool dropHover = false;
+        int lastShown = -2;
+    };
+
     class PlayerPanel::Inspector : public juce::Component
     {
     public:
@@ -1096,6 +1293,8 @@ namespace bal::ui
             addAndMakeVisible (times);
             addAndMakeVisible (wave);
             wave.onChanged = [this] { updateTimes(); owner.list->update(); owner.repaintPads(); };
+            addChildComponent (plBox);
+            plBox.onChanged = [this] { owner.list->update(); owner.repaintPads(); };
 
             name.onTextChange = [this] { if (cue) { cue->name = name.getText(); changed(); } };
             fileBtn.onClick = [this] { chooseFile(); };
@@ -1166,10 +1365,18 @@ namespace bal::ui
             setCue (nullptr);
         }
 
+        bool showsPlaylist() const { return plBox.isVisible(); }
+
         void setCue (std::shared_ptr<AudioCue> c)
         {
             cue = nullptr;
-            wave.setCue (c);
+            const bool special = c != nullptr && c->kind != AudioCue::Kind::file;
+            wave.setCue (special ? nullptr : c);
+            wave.setVisible (! special);
+            const bool relayout = plBox.isVisible() != special;
+            plBox.setVisible (special);
+            plBox.setCue (special ? c : nullptr);
+            if (relayout) { resized(); if (auto* p = getParentComponent()) p->resized(); }
             const bool en = c != nullptr;
             for (auto* comp : getChildren()) if (comp != &title && comp != &fileLabel) comp->setEnabled (en);
             if (! en)
@@ -1218,6 +1425,11 @@ namespace bal::ui
                 if (owner.session.snapshots[k].id == c->snapshotId) snapshot.setSelectedId ((int) k + 2, juce::dontSendNotification);
             }
             colourBtn.setColour (juce::TextButton::buttonColourId, c->colour.darker (0.4f));
+            // playlist : pas de fichier unique (ni points d'entrée / sortie, ni boucle) 
+            const bool isFile = c->kind == AudioCue::Kind::file;
+            for (auto* comp : std::initializer_list<juce::Component*> { &fileBtn, &loop, &resetBtn }) comp->setVisible (isFile);
+            if (c->isPlaylist()) fileLabel.setText (BAL_TR ("Playlist : ") + juce::String (c->playlist.size()) + BAL_TR (" fichier(s)"), juce::dontSendNotification);
+            lWave.setText (c->isPlaylist() ? BAL_TR ("PLAYLIST · FICHIERS ET MODE DE LECTURE") : BAL_TR ("FORME D'ONDE · POINTS D'ENTRÉE / SORTIE"), juce::dontSendNotification);
             cue = c;
             fillOutputs();
             updateTimes();
@@ -1231,7 +1443,7 @@ namespace bal::ui
 
         void updateTimes()
         {
-            if (! cue || ! cue->media) { times.setText ({}, juce::dontSendNotification); return; }
+            if (! cue || ! cue->media || cue->kind != AudioCue::Kind::file) { times.setText ({}, juce::dontSendNotification); return; }
             times.setText (BAL_TR ("Entrée ") + formatTime (cue->inPoint) + BAL_TR ("   ·   Sortie ")
                            + formatTime (cue->outPoint > 0 ? cue->outPoint : cue->media->durationSeconds())
                            + BAL_TR ("   ·   Durée jouée ") + formatTime (cue->playDuration()), juce::dontSendNotification);
@@ -1271,6 +1483,9 @@ namespace bal::ui
             times.setBounds (wl.removeFromRight (380));
             lWave.setBounds (wl);
             wave.setBounds (r.removeFromTop (juce::jlimit (56, 140, r.getHeight() - 4 * 54 - 8)));
+            // playlist : la liste prend toute la hauteur libre (au moins 4 boutons empilés)
+            plBox.setBounds (wave.getBounds().withHeight (juce::jmax (wave.getHeight(), 112, r.getHeight() + wave.getHeight() - 4 * 54 - 8)));
+            if (plBox.isVisible() && plBox.getBottom() > wave.getBottom()) r.removeFromTop (plBox.getBottom() - wave.getBottom());
             r.removeFromTop (8);
 
             auto field = [&] (juce::Rectangle<int>& row, int w, juce::Label& l, juce::Component& c)
@@ -1377,6 +1592,7 @@ namespace bal::ui
         std::shared_ptr<AudioCue> cue;
         juce::Label title, times, lName, lEngine, lOut, lGain, lFadeIn, lFadeOut, lFollow, lSnap, lWave, lNote, fileLabel;
         Waveform wave;
+        PlaylistBox plBox { owner.session };
         juce::TextEditor name, note;
         juce::TextButton fileBtn { BAL_TR ("Fichier…") }, colourBtn { BAL_TR ("Couleur") }, playBtn { BAL_TR ("Écouter") }, stopBtn { "Stop" },
                          resetBtn { BAL_TR ("Tout le fichier") }, loop { BAL_TR ("Boucle") };
@@ -1457,7 +1673,8 @@ namespace bal::ui
                 g.setColour (playing ? ink : col::dim);
                 g.drawText (modes[(int) c->padMode], r.reduced (10, 8), juce::Justification::bottomLeft);
                 if (c->loop) drawIcon (g, Icon::loop, { r.getCentreX() - 6.0f, r.getBottom() - 21.0f, 12.0f, 12.0f }, playing ? ink : col::dim);
-                if (c->media) g.drawText (formatTime (c->playDuration()), r.reduced (10, 8), juce::Justification::bottomRight);
+                if (c->isPlaylist()) g.drawText (juce::String (c->playlist.size()) + BAL_TR (" titres"), r.reduced (10, 8), juce::Justification::bottomRight);
+                else if (c->media) g.drawText (formatTime (c->playDuration()), r.reduced (10, 8), juce::Justification::bottomRight);
             }
         }
 
@@ -1827,6 +2044,38 @@ namespace bal::ui
 
     void PlayerPanel::addFiles()
     {
+        if (AppSettings::advanced())
+        {
+            juce::PopupMenu m;
+            m.addItem (1, BAL_TR ("Fichiers audio (un cue par fichier)…"));
+            m.addItem (2, BAL_TR ("Playlist : plusieurs fichiers dans un seul cue…"));
+            juce::Component::SafePointer<PlayerPanel> safe (this);
+            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addBtn), [safe] (int r)
+            {
+                if (safe == nullptr || r == 0) return;
+                if (r == 1) safe->addFilesDirect();
+                else safe->addPlaylist();
+            });
+            return;
+        }
+        addFilesDirect();
+    }
+
+    void PlayerPanel::addPlaylist()
+    {
+        chooser = std::make_unique<juce::FileChooser> (BAL_TR ("Fichiers de la playlist"), juce::File(), audioWildcard);
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::canSelectMultipleItems, [this] (const juce::FileChooser& fc)
+        {
+            juce::Array<juce::File> files;
+            for (auto& f : fc.getResults()) files.add (f);
+            const int at = list->getSelected() >= 0 ? list->getSelected() + 1 : -1;
+            select (session.player->addPlaylistCue (files, at));   // liste vide permise : on y déposera les fichiers
+        });
+    }
+
+    void PlayerPanel::addFilesDirect()
+    {
         chooser = std::make_unique<juce::FileChooser> (BAL_TR ("Ajouter des fichiers audio"), juce::File(), audioWildcard);
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
                               | juce::FileBrowserComponent::canSelectMultipleItems, [this] (const juce::FileChooser& fc)
@@ -1961,7 +2210,7 @@ namespace bal::ui
             noteArea = r.removeFromTop (standbyNote.containsAnyOf ("\r\n") || standbyNote.length() > 70 ? 64 : 44);
         }
         r.removeFromTop (8);
-        inspector->setBounds (r.removeFromBottom (juce::jlimit (380, 500, r.getHeight() * 12 / 20)));
+        inspector->setBounds (r.removeFromBottom (juce::jlimit (inspector->showsPlaylist() ? 450 : 380, 500, r.getHeight() * 12 / 20)));
         r.removeFromBottom (8);
         listCaption.setBounds (r.removeFromTop (18));
         list->setBounds (r);

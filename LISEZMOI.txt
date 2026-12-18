@@ -1,4 +1,4 @@
-BAL — La Boîte A Live 1.9.0
+BAL — La Boîte A Live 1.9.1
 made by French AV
 
 Hôte de plugins pour le spectacle vivant, gratuit et open source (AGPLv3).
@@ -7,7 +7,7 @@ Logiciel fourni tel quel : testez-le avant votre premier show.
 
 INSTALLATION
 ------------
-Windows : lancez « Installer BAL 1.9.0.exe ». Aucun droit administrateur n'est nécessaire.
+Windows : lancez « Installer BAL 1.9.1.exe ». Aucun droit administrateur n'est nécessaire.
   Le logiciel n'est pas signé : si Windows affiche « Windows a protégé votre ordinateur »,
   cliquez sur « Informations complémentaires » puis « Exécuter quand même ».
 Mac : ouvrez l'archive, glissez « La Boite A Live » dans Applications.
@@ -16,6 +16,15 @@ Mac : ouvrez l'archive, glissez « La Boite A Live » dans Applications.
 
 Une session de démonstration (racks, snapshots, cue list, pads et sons) est fournie :
 Windows : Documents\BAL\Exemples\Demo_Concert.bal      Mac : dans l'image disque / l'archive.
+
+
+NOUVEAUTÉS 1.9.1
+----------------
+- Cue Playlist (mode avancé) : dans la liste du lecteur audio, « + Fichiers… » > « Playlist ». Déposez
+  plusieurs fichiers dans l'inspecteur ; lecture à la suite, aléatoire (chaque titre une fois) ou en
+  boucle sur toute la liste, avec titre précédent / suivant. Le cue Playlist se met aussi sur un PAD.
+- Windows : le raccourci s'appelle « BAL - La Boîte A Live » ; tapez « BAL » dans la recherche.
+- La commande Spotify a été retirée.
 
 
 NOUVEAUTÉS 1.9.0

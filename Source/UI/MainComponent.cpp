@@ -338,30 +338,60 @@ namespace bal::ui
         const bool narrow = getWidth() < 1500;
         // mode avancé (timecode + transport en plus) : barre du haut resserrée sous 2200 px
         const bool compact = narrow || (advanced && ! this->hideTc && getWidth() < 2200);
-        menuBtn.setBounds (top.removeFromLeft (narrow ? 78 : 90));
+        bool hideTc = this->hideTc || ! advanced;
+        // place nécessaire à droite (timecode, transport, CPU / latence, PANIC, bandeau minimal)
+        const int transportW = compact ? 204 : 246;
+        const int perfW = compact ? 150 : 250, panicW = compact ? 76 : 92, tcMin = narrow ? 160 : 170;
+        auto rightNeed = [&] { return (advanced ? (hideTc ? 96 : 18) + 4 : 4)
+                                    + (hideTc ? 0 : transportW + 8 + tcMin) + 12 + perfW + 8 + panicW + 12 + 16; };
+        // à gauche, par ordre de sacrifice : Nouveau / Ouvrir / Enregistrer (dans le Menu), puis Réglages,
+        // puis (fenêtre très étroite) le timecode / transport se replie : PANIC et CPU restent toujours visibles
+        const int menuW = narrow ? 78 : 90, lockW = narrow ? 84 : compact ? 96 : 120;
+        const int fileW = (narrow ? 76 : 84) * 2 + (narrow ? 92 : 100) + 12 + 6;
+        const int settingsW = (narrow ? 80 : 88) + 10;
+        const int viewIdeal = compact ? 330 : 360, viewMin = 240;
+        const int leftBase = menuW + 8 + lockW + 10 + 10;
+        if (! hideTc && top.getWidth() - rightNeed() - leftBase < viewMin) hideTc = true;
+        int spare = top.getWidth() - rightNeed() - leftBase;
+        const bool showSettings = spare - viewMin >= settingsW;
+        if (showSettings) spare -= settingsW;
+        const bool showFiles = showSettings && spare - viewMin >= fileW;
+        if (showFiles) spare -= fileW;
+        const int viewW = juce::jlimit (viewMin, viewIdeal, spare);
+        for (auto* b : { &newBtn, &openBtn, &saveBtn }) b->setVisible (showFiles);
+        settingsBtn.setVisible (showSettings);
+
+        menuBtn.setBounds (top.removeFromLeft (menuW));
         top.removeFromLeft (8);
-        for (auto* b : { &newBtn, &openBtn, &saveBtn }) { b->setBounds (top.removeFromLeft (b == &saveBtn ? (narrow ? 92 : 100) : (narrow ? 76 : 84))); top.removeFromLeft (4); }
-        top.removeFromLeft (6);
-        settingsBtn.setBounds (top.removeFromLeft (narrow ? 80 : 88));
+        if (showFiles)
+        {
+            for (auto* b : { &newBtn, &openBtn, &saveBtn }) { b->setBounds (top.removeFromLeft (b == &saveBtn ? (narrow ? 92 : 100) : (narrow ? 76 : 84))); top.removeFromLeft (4); }
+            top.removeFromLeft (6);
+        }
+        if (showSettings)
+        {
+            settingsBtn.setBounds (top.removeFromLeft (narrow ? 80 : 88));
+            top.removeFromLeft (10);
+        }
+        lockBtn.setBounds (top.removeFromLeft (lockW).reduced (0, 1));
         top.removeFromLeft (10);
-        lockBtn.setBounds (top.removeFromLeft (compact ? 96 : 120).reduced (0, 1));
-        top.removeFromLeft (10);
-        viewSel.setBounds (top.removeFromLeft (compact ? 330 : 360).withSizeKeepingCentre (compact ? 330 : 360, 38));
+        viewSel.setBounds (top.removeFromLeft (viewW).withSizeKeepingCentre (viewW, 38));
         top.removeFromLeft (10);
 
-        const bool hideTc = this->hideTc || ! advanced;
         tcToggle.collapsed = hideTc;
+        tcToggle.setTooltip (hideTc && ! this->hideTc ? BAL_TR ("Fenêtre trop étroite : agrandissez-la pour afficher le timecode et le transport")
+                                                      : BAL_TR ("Masquer / afficher le timecode et le transport"));
         if (advanced) tcToggle.setBounds (top.removeFromRight (hideTc ? 96 : 18).withSizeKeepingCentre (hideTc ? 96 : 18, hideTc ? 30 : 46));
         top.removeFromRight (4);
         for (auto* c : std::initializer_list<juce::Component*> { &rewindBtn, &playBtn, &stopBtn, &tcCaption, &tcSource, &tcLabel })
             c->setVisible (! hideTc);
-        auto transport = hideTc ? juce::Rectangle<int>() : top.removeFromRight (narrow ? 180 : compact ? 204 : 246);
+        auto transport = hideTc ? juce::Rectangle<int>() : top.removeFromRight (transportW);
         const int tw = transport.getWidth() / 3;
         rewindBtn.setBounds (transport.removeFromLeft (tw).reduced (2, 2));
         playBtn.setBounds (transport.removeFromLeft (tw).reduced (2, 2));
         stopBtn.setBounds (transport.reduced (2, 2));
         if (! hideTc) top.removeFromRight (8);
-        auto tc = hideTc ? juce::Rectangle<int>() : top.removeFromRight (juce::jlimit (170, compact ? 180 : 236, top.getWidth() / 2));
+        auto tc = hideTc ? juce::Rectangle<int>() : top.removeFromRight (juce::jlimit (tcMin, compact ? 180 : 236, top.getWidth() / 2));
         tcCaption.setBounds (tc.removeFromTop (12));
         tcSource.setBounds (tc.removeFromBottom (13));
         tcLabel.setBounds (tc);
@@ -370,9 +400,9 @@ namespace bal::ui
         top.removeFromRight (12);
         // CPU + latence (toujours visibles) et PANIC, à gauche du timecode
         topPerf.stacked = compact;
-        topPerf.setBounds (top.removeFromRight (compact ? 150 : 250).withSizeKeepingCentre (compact ? 150 : 250, 44));
+        topPerf.setBounds (top.removeFromRight (perfW).withSizeKeepingCentre (perfW, 44));
         top.removeFromRight (8);
-        panicBtn.setBounds (top.removeFromRight (compact ? 76 : 92).withSizeKeepingCentre (compact ? 76 : 92, 40));
+        panicBtn.setBounds (top.removeFromRight (panicW).withSizeKeepingCentre (panicW, 40));
         top.removeFromRight (12);
         auto bannerArea = top;
         cancelLearnBtn.setBounds (bannerArea.removeFromRight (130).reduced (0, 6));
