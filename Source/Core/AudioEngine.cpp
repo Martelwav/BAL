@@ -50,6 +50,7 @@ namespace bal
             if (deviceManager.getCurrentAudioDevice() == nullptr)
             {
                 const auto errDefault = deviceManager.initialise (64, 64, nullptr, true);
+                if (deviceManager.getCurrentAudioDevice() != nullptr) openSafeDefaultDriver();
                 if (deviceManager.getCurrentAudioDevice() != nullptr && err.isNotEmpty())
                     err = BAL_TR ("Carte enregistrée impossible à ouvrir (") + err + BAL_TR (") : carte par défaut utilisée.");
                 else if (errDefault.isNotEmpty())
@@ -57,11 +58,73 @@ namespace bal
             }
         }
 
+        // premier lancement (aucun réglage enregistré) : JUCE prend « Windows Audio », qui rame sur
+        // beaucoup de PC -> DirectSound avec un buffer confortable
+        if (savedState == nullptr && err.isEmpty()) openSafeDefaultDriver();
+
         deviceManager.addAudioCallback (this);
         lastError = err;
         lastUserChangeMs = juce::Time::getMillisecondCounterHiRes();
         autoMatchAtMs = lastUserChangeMs + 1500.0;
         return err;
+    }
+
+    bool AudioEngine::isSharedWindowsDriver (const juce::String& t)
+    {
+        return t == "DirectSound" || t == "Windows Audio";
+    }
+
+    int AudioEngine::nextSaferBufferSize (const juce::Array<int>& available, int current)
+    {
+        constexpr int ceiling = 2048;
+        if (current >= ceiling) return 0;
+        const int wanted = juce::jmax (current + 1, (current * 3) / 2);
+        for (auto b : available)
+            if (b >= wanted && b <= ceiling) return b;
+        // pas de taille assez grande dans la liste : la plus grande au-dessus de l'actuelle
+        int best = 0;
+        for (auto b : available)
+            if (b > current && b <= ceiling) best = juce::jmax (best, b);
+        return best;
+    }
+
+    juce::String AudioEngine::openSafeDefaultDriver()
+    {
+       #if JUCE_WINDOWS
+        if (deviceManager.getCurrentAudioDeviceType() == "DirectSound") return {};
+        for (auto* t : deviceManager.getAvailableDeviceTypes())
+            if (t->getTypeName() == "DirectSound")
+            {
+                t->scanForDevices();
+                if (t->getDeviceNames (false).isEmpty()) return {};
+                juce::AudioDeviceManager::AudioDeviceSetup s;
+                // « Pilote audio principal » (sans nom de carte) en tête de liste : on prend la vraie carte
+                // qui suit (Windows énumère d'abord le périphérique par défaut), pour savoir qui est qui.
+                auto pick = [t] (bool in)
+                {
+                    const auto names = t->getDeviceNames (in);
+                    for (auto& n : names) if (n.contains ("(")) return n;
+                    return names[juce::jmax (0, t->getDefaultDeviceIndex (in))];
+                };
+                s.outputDeviceName = pick (false);
+                s.inputDeviceName  = pick (true);
+                // entrée par défaut sur une autre carte que la sortie : sortie seule (horloges différentes)
+                if (! sameHardware (s.inputDeviceName, s.outputDeviceName)) s.inputDeviceName = {};
+                s.useDefaultInputChannels = s.useDefaultOutputChannels = true;
+                s.bufferSize = 1024;
+                const auto previousType = deviceManager.getCurrentAudioDeviceType();
+                const auto previous = deviceManager.getAudioDeviceSetup();
+                const auto err = openDeviceRobust ("DirectSound", s);
+                if (err.isNotEmpty() || deviceManager.getCurrentAudioDevice() == nullptr)
+                {
+                    openDeviceRobust (previousType, previous);   // DirectSound refusé : on garde le défaut de JUCE
+                    return err;
+                }
+                lastOpenNote = {};
+                return {};
+            }
+       #endif
+        return {};
     }
 
     double AudioEngine::probeDriverSampleRate()
@@ -192,6 +255,15 @@ namespace bal
         return m;
     }
 
+    static juce::AudioDeviceManager::AudioDeviceSetup withSafeBuffer (const juce::String& type, juce::AudioDeviceManager::AudioDeviceSetup s)
+    {
+        // DirectSound : en dessous de 512 échantillons les cartes grand public (Realtek…) cliquent,
+        // et 0 (« par défaut ») vaudrait 2560 chez JUCE (53 ms) : 1024 est un bon compromis.
+        if (type == "DirectSound")
+            s.bufferSize = s.bufferSize <= 0 ? 1024 : juce::jmax (s.bufferSize, AudioEngine::directSoundMinBuffer);
+        return s;
+    }
+
     juce::String AudioEngine::openDeviceRobust (const juce::String& type, juce::AudioDeviceManager::AudioDeviceSetup setup)
     {
         // Variantes essayées dans l'ordre. Chaque tentative ferme d'abord complètement le périphérique :
@@ -202,7 +274,7 @@ namespace bal
             if (type.isNotEmpty() && deviceManager.getCurrentAudioDeviceType() != type)
                 deviceManager.setCurrentAudioDeviceType (type, false);
             if (auto* t = deviceManager.getCurrentDeviceTypeObject()) t->scanForDevices();
-            auto e = deviceManager.setAudioDeviceSetup (s, true);
+            auto e = deviceManager.setAudioDeviceSetup (withSafeBuffer (deviceManager.getCurrentAudioDeviceType(), s), true);
             if (e.isEmpty() && deviceManager.getCurrentAudioDevice() == nullptr) e = "no device";
             return e;
         };
@@ -546,6 +618,56 @@ namespace bal
             if (native > 0.0 && std::abs (native - dev->getCurrentSampleRate()) > 1.0)
             {
                 notice = BAL_TR ("décrochages : ") + syncToDriver();
+                lastHealth = r;
+                return r;
+            }
+        }
+
+        // DirectSound réglé sous le minimum (depuis Réglages > Audio) : remonté une fois l'utilisateur parti
+        if (dev->getTypeName() == "DirectSound" && dev->getCurrentBufferSizeSamples() < directSoundMinBuffer
+            && ! userJustChanged && ! reconnecting && now - lastBufferRaiseMs > 5000.0)
+        {
+            lastBufferRaiseMs = now;
+            auto s = deviceManager.getAudioDeviceSetup();
+            const int before = dev->getCurrentBufferSizeSamples();
+            reconnecting = true;
+            const auto err = openDeviceRobust ("DirectSound", s);
+            reconnecting = false;
+            lastAutoOpenMs = juce::Time::getMillisecondCounterHiRes();
+            lastCallbackProgressMs = lastAutoOpenMs;
+            xrunTimes.clear(); lastXruns = -1;
+            if (err.isEmpty())
+                notice = BAL_TR ("DirectSound : buffer remonté de ") + juce::String (before) + BAL_TR (" à ")
+                       + juce::String (directSoundMinBuffer) + BAL_TR (" éch. (minimum pour éviter les clics ; ASIO pour moins de latence)");
+            lastHealth = r;
+            return r;
+        }
+
+        // Garde-fou clics : décrochages répétés en DirectSound / Windows Audio -> buffer augmenté d'un cran
+        if (autoRaiseBuffer.load() && isSharedWindowsDriver (dev->getTypeName()) && xrunTimes.size() >= 3
+            && ! userJustChanged && ! reconnecting && now - lastBufferRaiseMs > 15000.0 && now - lastAutoSyncMs > 5000.0)
+        {
+            const int before = dev->getCurrentBufferSizeSamples();
+            const int next = nextSaferBufferSize (dev->getAvailableBufferSizes(), before);
+            if (next > 0)
+            {
+                lastBufferRaiseMs = now;
+                auto s = deviceManager.getAudioDeviceSetup();
+                s.bufferSize = next;
+                const auto type = dev->getTypeName();
+                reconnecting = true;
+                const auto err = openDeviceRobust (type, s);
+                reconnecting = false;
+                lastAutoOpenMs = juce::Time::getMillisecondCounterHiRes();
+                lastCallbackProgressMs = lastAutoOpenMs;
+                xrunTimes.clear(); lastXruns = -1;
+                if (err.isEmpty())
+                {
+                    const double sr = deviceManager.getCurrentAudioDevice() != nullptr ? deviceManager.getCurrentAudioDevice()->getCurrentSampleRate() : 48000.0;
+                    notice = BAL_TR ("décrochages : buffer augmenté de ") + juce::String (before) + BAL_TR (" à ") + juce::String (next)
+                           + BAL_TR (" éch. (") + juce::String (1000.0 * next / sr, 1) + " ms)";
+                }
+                else notice = BAL_TR ("décrochages : augmentation du buffer impossible : ") + err;
                 lastHealth = r;
                 return r;
             }

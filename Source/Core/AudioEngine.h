@@ -120,6 +120,14 @@ namespace bal
         /** Entrée et sortie ouvertes sur deux cartes différentes en DirectSound / Windows Audio : leurs
             horloges dérivent et JUCE n'a pas de rééchantillonnage, d'où des décrochages en continu. */
         bool inputOnOtherClock() const;
+        /** Pilotes « mélangeur Windows » (DirectSound, Windows Audio partagé) : buffer trop court = clics. */
+        static bool isSharedWindowsDriver (const juce::String& typeName);
+        /** Buffer minimum imposé en DirectSound (Realtek & co cliquent en dessous). */
+        static constexpr int directSoundMinBuffer = 512;
+        /** Buffer suivant (environ x1,5) parmi ceux du périphérique, plafonné à 2048 ; 0 si déjà au maximum. */
+        static int nextSaferBufferSize (const juce::Array<int>& available, int current);
+        /** Augmenter tout seul le buffer quand les décrochages s'accumulent (DirectSound / Windows Audio). */
+        static inline std::atomic<bool> autoRaiseBuffer { true };
         /** Message à publier dans le journal (calage automatique…), vidé à la lecture. */
         juce::String takeNotice()                           { auto n = notice; notice = {}; return n; }
     private:
@@ -142,7 +150,8 @@ namespace bal
         double lastCallbackProgressMs = 0.0, lastReconnectMs = 0.0, lastUserChangeMs = 0.0, lastAutoOpenMs = 0.0;
         std::atomic<double> deviceStartMs { 0.0 };
         bool reconnecting = false;
-        double autoMatchAtMs = 0.0, lastAutoSyncMs = 0.0;
+        double autoMatchAtMs = 0.0, lastAutoSyncMs = 0.0, lastBufferRaiseMs = 0.0;
+        juce::String openSafeDefaultDriver();
         juce::String notice;
         int lastXruns = -1, reconnectAttempts = 0;
         std::vector<double> xrunTimes;

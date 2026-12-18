@@ -1211,6 +1211,15 @@ static void playerPauseTests (bal::PluginManager& pm)
            && bal::AudioEngine::sameHardware ("Casque (2- Dell USB Audio)", "Microphone (Dell USB Audio)")
            && ! bal::AudioEngine::sameHardware ("Pilote de capture audio principal", "Pilote de son principal"),
            BAL_TR ("DirectSound : haut-parleurs et réseau de micros de la même carte = même horloge"));
+    {
+        juce::Array<int> ds;
+        for (int n = 64, i = 0; i < 50; ++i) { ds.add (n); n += n < 512 ? 32 : (n < 1024 ? 64 : (n < 2048 ? 128 : 256)); }
+        check (bal::AudioEngine::nextSaferBufferSize (ds, 512) == 768 && bal::AudioEngine::nextSaferBufferSize (ds, 1024) == 1536
+               && bal::AudioEngine::nextSaferBufferSize (ds, 1920) == 2048 && bal::AudioEngine::nextSaferBufferSize (ds, 2048) == 0
+               && bal::AudioEngine::nextSaferBufferSize ({ 480, 960 }, 480) == 960
+               && bal::AudioEngine::isSharedWindowsDriver ("DirectSound") && ! bal::AudioEngine::isSharedWindowsDriver ("ASIO"),
+               juce::String (juce::CharPointer_UTF8 ("Garde-fou clics : buffer augmenté d'un cran (x1,5, max 2048) en DirectSound / Windows Audio")));
+    }
 
     bal::Session s (pm);
     s.newSession();

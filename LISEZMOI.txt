@@ -1,4 +1,4 @@
-BAL — La Boîte A Live 1.8.8
+BAL — La Boîte A Live 1.8.9
 made by French AV
 
 Hôte de plugins pour le spectacle vivant, gratuit et open source (AGPLv3).
@@ -7,7 +7,7 @@ Logiciel fourni tel quel : testez-le avant votre premier show.
 
 INSTALLATION
 ------------
-Windows : lancez « Installer BAL 1.8.8.exe ». Aucun droit administrateur n'est nécessaire.
+Windows : lancez « Installer BAL 1.8.9.exe ». Aucun droit administrateur n'est nécessaire.
   Le logiciel n'est pas signé : si Windows affiche « Windows a protégé votre ordinateur »,
   cliquez sur « Informations complémentaires » puis « Exécuter quand même ».
 Mac : ouvrez l'archive, glissez « La Boite A Live » dans Applications.
@@ -17,6 +17,14 @@ Mac : ouvrez l'archive, glissez « La Boite A Live » dans Applications.
 Une session de démonstration (racks, snapshots, cue list, pads et sons) est fournie :
 Windows : Documents\BAL\Exemples\Demo_Concert.bal      Mac : dans l'image disque / l'archive.
 
+
+NOUVEAUTÉS 1.8.9
+----------------
+- Windows, premier lancement : DirectSound (buffer 1024) au lieu de « Windows Audio », qui ramait sur
+  beaucoup de PC. ASIO reste le meilleur choix si votre carte a un pilote ASIO.
+- DirectSound : buffer minimum 512 échantillons (en dessous, les cartes Realtek & co cliquent).
+- Garde-fou clics : si les décrochages s'accumulent en DirectSound / Windows Audio, BAL augmente tout
+  seul le buffer d'un cran (jusqu'à 2048) et l'écrit dans le journal.
 
 NOUVEAUTÉS 1.8.8
 ----------------
