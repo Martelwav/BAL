@@ -445,11 +445,48 @@ namespace bal::ui
                 if (onWidthChanged) onWidthChanged();
                 return;
             }
+            const bool retry = ed == nullptr && proc->hasEditor();
             if (ed == nullptr) ed = new juce::GenericAudioProcessorEditor (*proc);
             embedded.reset (ed);
             addAndMakeVisible (*embedded);
+            if (retry) retryRealEditor (12);
         }
         resized();
+    }
+
+    void SlotStrip::retryRealEditor (int attemptsLeft)
+    {
+        // le plugin a refusé de créer son interface (ancienne vue pas encore détruite) : on redemande
+        juce::Component::SafePointer<SlotStrip> safe (this);
+        juce::Timer::callAfterDelay (250, [safe, attemptsLeft]
+        {
+            if (safe == nullptr || safe->embedded == nullptr) return;
+            if (dynamic_cast<juce::GenericAudioProcessorEditor*> (safe->embedded.get()) == nullptr) return;
+            auto* proc = safe->slot->getRunner() != nullptr ? safe->slot->getRunner()->getLocalProcessor() : nullptr;
+            if (proc == nullptr) return;
+            if (auto* ed = proc->createEditorIfNeeded())
+            {
+                safe->removeChildComponent (safe->embedded.get());
+                safe->embedded.reset();
+                if (! InternalPlugins::isInternal (safe->slot->getDescription()) && ! ed->isResizable())
+                {
+                    // même règle qu'à l'ouverture : éditeur tiers à taille fixe -> fenêtre séparée
+                    delete ed;
+                    safe->thirdPartyRefused = true;
+                    safe->embedWidth = 0;
+                    safe->embedNote.setVisible (false);
+                    safe->slot->showEditor (true);
+                    safe->resized();
+                    if (safe->onWidthChanged) safe->onWidthChanged();
+                    return;
+                }
+                safe->embedded.reset (ed);
+                safe->addAndMakeVisible (*safe->embedded);
+                safe->resized();
+                return;
+            }
+            if (attemptsLeft > 1) safe->retryRealEditor (attemptsLeft - 1);
+        });
     }
 
     void SlotStrip::refresh()

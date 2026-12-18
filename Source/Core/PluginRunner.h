@@ -104,6 +104,8 @@ namespace bal
         void reportPlacement();
         class LockOverlay;
         std::unique_ptr<LockOverlay> lockOverlay;
+        juce::AudioProcessor* processor = nullptr;
+        void retryRealEditor (int attemptsLeft);
         std::function<void()> closeCallback;
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginWindow)
     };

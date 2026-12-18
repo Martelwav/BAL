@@ -91,6 +91,16 @@ namespace bal
             fit();
         }
         ~Content() override { editor.reset(); }
+        /** Remplace l'éditeur (vue générique provisoire -> vraie interface du plugin). */
+        void setEditor (juce::AudioProcessorEditor* ed)
+        {
+            if (editor != nullptr) removeChildComponent (editor.get());
+            editor.reset();                 // l'ancienne vue d'abord : certains plugins n'acceptent qu'une vue à la fois
+            editor.reset (ed);
+            addAndMakeVisible (*editor);
+            fit();
+        }
+        bool isGeneric() const { return dynamic_cast<juce::GenericAudioProcessorEditor*> (editor.get()) != nullptr; }
         void fit()
         {
             const juce::ScopedValueSetter<bool> svs (fitting, true);
@@ -124,8 +134,13 @@ namespace bal
     {
         setUsingNativeTitleBar (true);
         juce::AudioProcessorEditor* ed = p.hasEditor() ? p.createEditorIfNeeded() : nullptr;
+        // Le plugin a une interface mais refuse d'en créer une maintenant (souvent : son ancienne vue n'est
+        // pas encore détruite, un seul IPlugView à la fois). Vue des paramètres en attendant, puis on
+        // redemande sa vraie interface quelques fois au lieu de rester bloqué sur la vue générique.
+        const bool retry = ed == nullptr && p.hasEditor();
         if (ed == nullptr)
             ed = new juce::GenericAudioProcessorEditor (p);
+        processor = &p;
         const bool resizable = ed->isResizable();
         setContentOwned (new Content (*this, ed), true);
         setResizable (resizable, false);
@@ -151,11 +166,30 @@ namespace bal
         }
         else centreWithSize (getWidth(), getHeight());
         setVisible (true);
+        if (retry) retryRealEditor (12);
         lockOverlay = std::make_unique<LockOverlay> (*this);
         Component::addChildComponent (*lockOverlay);
         if (hasSaved && parts[0] == "1") setPinned (true);
         bringToFront();
         toFront (true);
+    }
+
+    void PluginWindow::retryRealEditor (int attemptsLeft)
+    {
+        juce::Component::SafePointer<PluginWindow> safe (this);
+        juce::Timer::callAfterDelay (250, [safe, attemptsLeft]
+        {
+            if (safe == nullptr || safe->processor == nullptr) return;
+            auto* c = dynamic_cast<Content*> (safe->getContentComponent());
+            if (c == nullptr || ! c->isGeneric()) return;
+            if (auto* ed = safe->processor->createEditorIfNeeded())
+            {
+                c->setEditor (ed);
+                safe->setResizable (ed->isResizable(), false);
+                return;
+            }
+            if (attemptsLeft > 1) safe->retryRealEditor (attemptsLeft - 1);
+        });
     }
 
     void PluginWindow::setPinned (bool shouldPin)

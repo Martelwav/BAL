@@ -73,6 +73,7 @@ namespace bal::ui
         int embedWidth = 0, dragStartWidth = 0;
         bool resizingEdge = false;
         std::unique_ptr<juce::AudioProcessorEditor> embedded;
+        void retryRealEditor (int attemptsLeft);
         juce::Label embedNote;
     };
 
