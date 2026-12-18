@@ -63,6 +63,16 @@ namespace bal::ui
                     session.notify (engines[(size_t) i]->name + " : " + msg);
                     syncResult.setText (msg, juce::dontSendNotification);
                 };
+                multicore.setButtonText (BAL_TR ("Traitement multicœur des racks (") + juce::String (RackWorkerPool::defaultWorkers() + 1) + BAL_TR (" cœurs) : chaque rack sur son propre cœur, sandbox en parallèle"));
+                multicore.setToggleState (AppSettings::multicore(), juce::dontSendNotification);
+                multicore.setTooltip (BAL_TR ("Comme REAPER : avec plusieurs racks, la charge se répartit sur les cœurs du processeur. À couper seulement pour diagnostiquer un plugin récalcitrant."));
+                multicore.onClick = [this]
+                {
+                    AppSettings::get().setValue ("audio.multicore", multicore.getToggleState());
+                    AppSettings::get().saveIfNeeded();
+                    RackWorkerPool::enabled.store (multicore.getToggleState());
+                    for (auto* e : session.getEngines()) e->refreshRackPool();
+                };
                 autoRate.setButtonText (BAL_TR ("Caler automatiquement la fréquence du moteur sur celle du driver (DirectSound, Windows Audio)"));
                 autoRate.setToggleState (AppSettings::matchDriverRate(), juce::dontSendNotification);
                 autoRate.setTooltip (BAL_TR ("À l'ouverture et quand des décrochages persistent, BAL reprend la fréquence réglée dans le panneau Son de Windows"));
@@ -76,7 +86,7 @@ namespace bal::ui
                 clockWarn.setText (BAL_TR ("Attention : entrée et sortie sur deux cartes différentes. En DirectSound / Windows Audio leurs horloges dérivent et le son décroche en continu. Prenez la même carte en entrée et en sortie, décochez les entrées, ou passez en ASIO."), juce::dontSendNotification);
                 clockWarn.setColour (juce::Label::textColourId, juce::Colour (0xffff6b5a));
                 clockWarn.setMinimumHorizontalScale (1.0f);
-                for (auto* c : std::initializer_list<juce::Component*> { &selector, &nameEdit, &addBtn, &removeBtn, &info, &syncBtn, &autoRate, &syncResult })
+                for (auto* c : std::initializer_list<juce::Component*> { &selector, &nameEdit, &addBtn, &removeBtn, &info, &syncBtn, &autoRate, &multicore, &syncResult })
                     addAndMakeVisible (c);
                 // plusieurs moteurs (cartes son mélangées) : mode avancé
                 addBtn.setVisible (AppSettings::advanced());
@@ -132,6 +142,7 @@ namespace bal::ui
                 sync.removeFromLeft (10);
                 syncResult.setBounds (sync);
                 autoRate.setBounds (r.removeFromTop (28));
+                multicore.setBounds (r.removeFromTop (28));
                 if (clockWarn.isVisible()) clockWarn.setBounds (r.removeFromTop (40));
                 r.removeFromTop (4);
                 if (deviceSelector) deviceSelector->setBounds (r);
@@ -144,7 +155,7 @@ namespace bal::ui
             juce::TextButton addBtn { BAL_TR ("+ Ajouter un moteur") }, removeBtn { BAL_TR ("Supprimer ce moteur") };
             juce::Label info, syncResult, clockWarn;
             juce::TextButton syncBtn { BAL_TR ("Synchroniser sur le driver") };
-            juce::ToggleButton autoRate;
+            juce::ToggleButton autoRate, multicore;
             std::unique_ptr<juce::AudioDeviceSelectorComponent> deviceSelector;
         };
 

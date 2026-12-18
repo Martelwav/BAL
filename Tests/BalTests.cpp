@@ -682,6 +682,110 @@ static void playlistTests (bal::PluginManager& pm)
     dir.deleteRecursively();
 }
 
+/** Traitement multicœur des racks : même résultat qu'en série, sans blocage. */
+static void multicoreTests (bal::PluginManager& pm)
+{
+    std::cout << juce::String (juce::CharPointer_UTF8 ("\n== Audio : racks en parallèle (multicœur) ==\n"));
+    constexpr int NR = 6, BSZ = 256;
+    auto build = [&] (bal::Session& s, std::vector<std::shared_ptr<bal::Rack>>& racks)
+    {
+        s.newSession();
+        auto* engine = s.getEngines().front();
+        juce::String err;
+        for (int k = 0; k < NR; ++k)
+        {
+            auto r = s.addRack (engine->getId(), "R" + juce::String (k), 2);
+            s.insertPlugin (r->getId(), -1, bal::InternalPlugins::makeDescription ("BAL EQ8"), false, err);
+            s.insertPlugin (r->getId(), -1, bal::InternalPlugins::makeDescription ("BAL Comp"), false, err);
+            r->outGainDb.store (-3.0f * (float) k);
+            r->mute.store (false);
+            r->inputMap[0].store (0); r->inputMap[1].store (1);
+            r->outputMap[0].store (0); r->outputMap[1].store (1);
+            r->prepare (48000.0, BSZ);
+            racks.push_back (r);
+        }
+    };
+    bal::Session sa (pm), sb (pm);
+    std::vector<std::shared_ptr<bal::Rack>> ra, rb;
+    build (sa, ra); build (sb, rb);
+    std::vector<bal::Rack*> pa, pb;
+    for (auto& r : ra) pa.push_back (r.get());
+    for (auto& r : rb) pb.push_back (r.get());
+
+    bal::RackWorkerPool pool;
+    pool.prepare (NR, 2, BSZ);
+    juce::AudioBuffer<float> in (2, BSZ), oa (2, BSZ), ob (2, BSZ);
+    float maxDiff = 0.0f, peak = 0.0f;
+    bool allParallel = true;
+    juce::Random rnd (7);
+    for (int b = 0; b < 400; ++b)
+    {
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < BSZ; ++i)
+                in.setSample (c, i, 0.3f * (float) std::sin (0.031 * (b * BSZ + i) * (c + 1)) + 0.05f * (rnd.nextFloat() - 0.5f));
+        oa.clear(); ob.clear();
+        for (auto* r : pa) r->process (in.getArrayOfReadPointers(), 2, oa.getArrayOfWritePointers(), 2, BSZ, nullptr);
+        if (! pool.process (pb.data(), NR, in.getArrayOfReadPointers(), 2, ob.getArrayOfWritePointers(), 2, BSZ, nullptr))
+        {
+            allParallel = false;
+            for (auto* r : pb) r->process (in.getArrayOfReadPointers(), 2, ob.getArrayOfWritePointers(), 2, BSZ, nullptr);
+        }
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < BSZ; ++i)
+            {
+                maxDiff = juce::jmax (maxDiff, std::abs (oa.getSample (c, i) - ob.getSample (c, i)));
+                peak = juce::jmax (peak, std::abs (oa.getSample (c, i)));
+            }
+    }
+    check (pool.getNumWorkers() == bal::RackWorkerPool::defaultWorkers(),
+           juce::String (juce::CharPointer_UTF8 ("Threads de travail démarrés : ")) + juce::String (pool.getNumWorkers()) + " + thread audio");
+    check ((allParallel || pool.getNumWorkers() == 0) && peak > 0.1f && maxDiff < 1.0e-6f,
+           juce::String (juce::CharPointer_UTF8 ("6 racks en parallèle = résultat identique au traitement en série (écart max ")) + juce::String (maxDiff, 9) + ", crête " + juce::String (peak, 2) + (allParallel ? "" : ", repli") + ")");
+
+    // gain mesuré (indicatif : dépend de la machine)
+    {
+        auto timeIt = [&] (bool par)
+        {
+            const auto t = juce::Time::getMillisecondCounterHiRes();
+            for (int b = 0; b < 300; ++b)
+            {
+                ob.clear();
+                if (! par || ! pool.process (pb.data(), NR, in.getArrayOfReadPointers(), 2, ob.getArrayOfWritePointers(), 2, BSZ, nullptr))
+                    for (auto* r : pb) r->process (in.getArrayOfReadPointers(), 2, ob.getArrayOfWritePointers(), 2, BSZ, nullptr);
+            }
+            return juce::Time::getMillisecondCounterHiRes() - t;
+        };
+        timeIt (true);
+        const double ser = timeIt (false), par = timeIt (true);
+        check (true, juce::String (juce::CharPointer_UTF8 ("Temps de calcul 6 racks : série ")) + juce::String (juce::roundToInt (ser / 300.0 * 1000.0))
+                     + juce::String (juce::CharPointer_UTF8 (" µs, parallèle ")) + juce::String (juce::roundToInt (par / 300.0 * 1000.0))
+                     + juce::String (juce::CharPointer_UTF8 (" µs par bloc (x")) + juce::String (ser / juce::jmax (1.0e-6, par), 2) + ")");
+    }
+
+    // charge : beaucoup de blocs courts, nombre de racks variable, aucun blocage
+    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+    int okBlocks = 0;
+    juce::AudioBuffer<float> small (2, 32);
+    for (int b = 0; b < 20000; ++b)
+    {
+        const int cnt = 2 + (b % (NR - 1));
+        small.clear();
+        if (pool.process (pb.data(), cnt, in.getArrayOfReadPointers(), 2, small.getArrayOfWritePointers(), 2, 32, nullptr)) ++okBlocks;
+    }
+    const double ms = juce::Time::getMillisecondCounterHiRes() - t0;
+    check ((okBlocks == 20000 || pool.getNumWorkers() == 0) && ms < 20000.0,
+           juce::String (juce::CharPointer_UTF8 ("20 000 blocs de 32 échantillons répartis sans blocage (")) + juce::String (ms / 20000.0 * 1000.0, 1) + juce::String (juce::CharPointer_UTF8 (" µs / bloc)")));
+
+    // trop de racks pour les tampons préparés / bloc trop long : repli en série
+    juce::AudioBuffer<float> big (2, 8192);
+    check (! pool.process (pb.data(), NR, in.getArrayOfReadPointers(), 2, big.getArrayOfWritePointers(), 2, 8192, nullptr),
+           juce::String (juce::CharPointer_UTF8 ("Bloc plus long que prévu : repli en série (pas d'allocation sur le thread audio)")));
+    bal::RackWorkerPool::enabled.store (false);
+    check (! pool.process (pb.data(), NR, in.getArrayOfReadPointers(), 2, ob.getArrayOfWritePointers(), 2, BSZ, nullptr),
+           juce::String (juce::CharPointer_UTF8 ("Multicœur désactivé dans les réglages : traitement en série")));
+    bal::RackWorkerPool::enabled.store (true);
+}
+
 /** Pont d'horloge : deux périphériques simulés qui dérivent l'un par rapport à l'autre. */
 static void bridgeTests()
 {
@@ -2037,6 +2141,8 @@ int main (int argc, char* argv[])
     }
     if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "player")
     { bal::PluginManager pm; playerPauseTests (pm); playlistTests (pm); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
+    if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "multicore")
+    { bal::PluginManager pm; multicoreTests (pm); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
     if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "bridge")
     { bridgeTests(); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
     bridgeTests();
@@ -2049,6 +2155,7 @@ int main (int argc, char* argv[])
         playerTests (pm);
         playerPauseTests (pm);
         playlistTests (pm);
+        multicoreTests (pm);
         cueFxTests();
         multitrackTests (pm);
         multitrackHardeningTests (pm);

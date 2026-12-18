@@ -9,6 +9,8 @@
 #include "UI/SettingsWindows.h"
 #include "UI/AppSettings.h"
 #include "Sandbox/SandboxWorker.h"
+#include "Core/AudioThreadPriority.h"
+#include "Core/RackWorkerPool.h"
 
 namespace bal
 {
@@ -91,6 +93,8 @@ namespace bal
             juce::Desktop::getInstance().setGlobalScaleFactor (AppSettings::uiScale());
             PluginWindow::keepOnTop.store (AppSettings::pluginsOnTop());
             AudioEngine::matchDriverRate.store (AppSettings::matchDriverRate());
+            RackWorkerPool::enabled.store (AppSettings::multicore());
+            audioThreadPriority::configureProcessForLive();   // minuterie 1 ms, pas d'EcoQoS, pas de veille
             juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
             juce::Typeface::clearTypefaceCache(); // polices Barlow intégrées
             pluginManager = std::make_unique<PluginManager>();
@@ -153,6 +157,7 @@ namespace bal
         void shutdown() override
         {
             if (isSandboxWorkerProcess()) { shutdownSandboxWorker(); return; }
+            audioThreadPriority::restoreProcess();
             if (session != nullptr)
             {
                 if (session->currentFile.existsAsFile())

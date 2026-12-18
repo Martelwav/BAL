@@ -28,6 +28,7 @@ namespace bal
         static bool sandboxDefault()  { return get().getBoolValue ("sandboxDefault", false); }
         static bool pluginsOnTop()    { return get().getBoolValue ("pluginsOnTop", false); }
         static bool matchDriverRate() { return get().getBoolValue ("matchDriverRate", true); }
+        static bool multicore()       { return get().getBoolValue ("audio.multicore", true); }
 
         /** Mode avancé (timeline / cues, snapshots, timecode, mélange de cartes son). Premier lancement :
             mode simple ; une installation qui existait déjà garde tout (mode avancé). */

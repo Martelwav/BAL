@@ -333,6 +333,12 @@ namespace bal
         if (auto* dev = deviceManager.getCurrentAudioDevice())
             rack->prepare (dev->getCurrentSampleRate(), dev->getCurrentBufferSizeSamples());
         racks.modify ([&] (auto& l) { l.push_back (std::move (rack)); });
+        prepareRackPool();
+    }
+
+    void AudioEngine::prepareRackPool()
+    {
+        rackPool.prepare ((int) racks.get().size(), juce::jmax (2, numOutputs.load()), juce::jmax (blockSize.load(), 512));
     }
 
     void AudioEngine::removeRack (int rackId)
@@ -431,6 +437,7 @@ namespace bal
                                                         int n, const juce::AudioIODeviceCallbackContext&)
     {
         juce::ScopedNoDenormals noDenormals;
+        audioThreadPriority::enterProAudio();   // MMCSS « Pro Audio » (une fois par thread, Windows)
         callbackCount.fetch_add (1, std::memory_order_relaxed);
         for (int c = 0; c < numOut; ++c)
             if (out[c] != nullptr) juce::FloatVectorOperations::clear (out[c], n);
@@ -475,8 +482,14 @@ namespace bal
 
         {
             const RcuList<Rack>::ReadScope rl (racks);
-            for (auto& r : *rl)
-                r->process (in, numIn, out, numOut, n, remote.count > 0 ? &remote : nullptr);
+            const RemoteInputs* rp = remote.count > 0 ? &remote : nullptr;
+            Rack* list[64];
+            int count = 0;
+            for (auto& r : *rl) if (count < 64) list[count++] = r.get();
+            // plusieurs racks : répartis sur les cœurs (repli en série si le pool n'est pas prêt)
+            if (! rackPool.process (list, count, in, numIn, out, numOut, n, rp))
+                for (auto& r : *rl)
+                    r->process (in, numIn, out, numOut, n, rp);
         }
 
         if (auto* src = outputSource.load (std::memory_order_acquire))
@@ -493,6 +506,7 @@ namespace bal
         blockSize.store (dev->getCurrentBufferSizeSamples());
         numInputs.store (dev->getActiveInputChannels().countNumberOfSetBits());
         numOutputs.store (dev->getActiveOutputChannels().countNumberOfSetBits());
+        prepareRackPool();
 
         // Les racks dont la fréquence ou la taille de bloc a changé passent en sec, puis sont
         // re-préparés sur le thread message (les plugins ne doivent pas être préparés ici).

@@ -893,5 +893,8 @@ namespace bal::i18n
         { "|< Précédent", "|< Previous" },
         { "À la suite", "In order" },
         { "Fenêtre trop étroite : agrandissez-la pour afficher le timecode et le transport", "Window too narrow: enlarge it to show the timecode and transport" },
+        { " cœurs) : chaque rack sur son propre cœur, sandbox en parallèle", " cores): each rack on its own core, sandboxes in parallel" },
+        { "Comme REAPER : avec plusieurs racks, la charge se répartit sur les cœurs du processeur. À couper seulement pour diagnostiquer un plugin récalcitrant.", "Like REAPER: with several racks, the load is spread over the CPU cores. Turn off only to troubleshoot a misbehaving plugin." },
+        { "Traitement multicœur des racks (", "Multi-core rack processing (" },
     };
 }

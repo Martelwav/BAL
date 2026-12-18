@@ -3,6 +3,7 @@
 #include "Rack.h"
 #include "ClockBridge.h"
 #include "Multitrack.h"
+#include "RackWorkerPool.h"
 
 namespace bal
 {
@@ -128,6 +129,10 @@ namespace bal
         static int nextSaferBufferSize (const juce::Array<int>& available, int current);
         /** Augmenter tout seul le buffer quand les décrochages s'accumulent (DirectSound / Windows Audio). */
         static inline std::atomic<bool> autoRaiseBuffer { true };
+        /** Traitement multicœur : threads de travail et blocs traités en parallèle (statistiques). */
+        void refreshRackPool()                              { prepareRackPool(); }
+        int getRackWorkers() const                         { return rackPool.getNumWorkers(); }
+        juce::uint64 getParallelBlocks() const             { return rackPool.getParallelBlocks(); }
         /** Message à publier dans le journal (calage automatique…), vidé à la lecture. */
         juce::String takeNotice()                           { auto n = notice; notice = {}; return n; }
     private:
@@ -136,6 +141,8 @@ namespace bal
         const int id;
         juce::AudioDeviceManager deviceManager;
         RcuList<Rack> racks;
+        RackWorkerPool rackPool;               // racks en parallèle sur plusieurs cœurs
+        void prepareRackPool();
         juce::AudioBuffer<float> virtualInputs { 64, 8192 };
         std::array<float*, 64> virtualPtrs {};
         std::atomic<double> sampleRate { 48000.0 };

@@ -2,6 +2,7 @@
 #include "SandboxProtocol.h"
 #include "IpcSemaphore.h"
 #include "../Core/PluginRunner.h"
+#include "../Core/AudioThreadPriority.h"
 #include "../Plugins/InternalPlugins.h"
 #include <cstdlib>
 
@@ -248,6 +249,7 @@ namespace bal
             //==================================================================
             void run() override
             {
+                audioThreadPriority::enterProAudio();   // MMCSS « Pro Audio » aussi dans la sandbox
                 while (! threadShouldExit())
                 {
                     sem.wait (-1);
