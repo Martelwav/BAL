@@ -1,10 +1,30 @@
 #include "PluginManager.h"
 #include "../Plugins/InternalPlugins.h"
 #include "../Sandbox/SandboxRunner.h"
+#include <thread>
+#include <atomic>
 
 namespace bal
 {
     //==========================================================================
+    namespace
+    {
+        // fichier dont l'analyse a été interrompue par Annuler : JUCE l'aurait mis en liste noire à tort
+        std::mutex& cancelMutex() { static std::mutex m; return m; }
+        juce::String& cancelledFile() { static juce::String f; return f; }
+    }
+
+    void PluginManager::forgetCancelledFile()
+    {
+        juce::String f;
+        {
+            const std::lock_guard<std::mutex> lg (cancelMutex());
+            f = cancelledFile();
+            cancelledFile() = {};
+        }
+        if (f.isNotEmpty()) knownPlugins.removeFromBlacklist (f);
+    }
+
     class PluginManager::OutOfProcessScanner : public juce::KnownPluginList::CustomScanner
     {
     public:
@@ -13,8 +33,13 @@ namespace bal
                                  const juce::String& fileOrIdentifier) override
         {
             const std::lock_guard<std::mutex> lg (mutex);
+            // le job du scanner (thread du scan) : Annuler le demande ici, il faut alors couper la requête en cours
+            // (le scan tourne dans un juce::Thread : Annuler (ThreadWithProgressWindow) le fait sortir)
+            auto* th = juce::Thread::getCurrentThread();
+            auto exiting = [th] { return th != nullptr && th->threadShouldExit(); };
             for (int attempt = 0; attempt < 2; ++attempt)
             {
+                if (exiting()) { rememberCancelled (fileOrIdentifier); return false; }
                 if (proc == nullptr || proc->connectionLost.load())
                 {
                     proc = std::make_unique<SandboxProcess>();
@@ -25,7 +50,23 @@ namespace bal
                 req.setProperty (sandbox::ids::file, fileOrIdentifier, nullptr);
                 // un WaveShell contient des centaines de plugins Waves, chacun instancié pendant l'analyse :
                 // plusieurs minutes, d'où un délai bien plus long (avant 1.8.8 : 60 s -> scan abandonné)
-                auto r = proc->request (req, isSlowShellPlugin (fileOrIdentifier) ? 30 * 60 * 1000 : 3 * 60 * 1000);
+                const int timeout = isSlowShellPlugin (fileOrIdentifier) ? 30 * 60 * 1000 : 3 * 60 * 1000;
+                // surveillance : si l'utilisateur annule, on coupe la requête tout de suite (sinon elle bloque jusqu'au délai)
+                std::atomic<bool> finished { false };
+                activeProc.store (proc.get());
+                std::thread watcher ([&]
+                {
+                    while (! finished.load())
+                    {
+                        if (exiting()) { if (auto* p = activeProc.load()) p->abortAll(); break; }
+                        std::this_thread::sleep_for (std::chrono::milliseconds (50));
+                    }
+                });
+                auto r = proc->request (req, timeout);
+                finished.store (true);
+                watcher.join();
+                activeProc.store (nullptr);
+                if (exiting()) { proc.reset(); rememberCancelled (fileOrIdentifier); return false; }
                 if (r.isValid())
                 {
                     for (auto c : r.getChildWithName (sandbox::ids::plugins))
@@ -43,11 +84,18 @@ namespace bal
             return false;
         }
 
+        static void rememberCancelled (const juce::String& file)
+        {
+            const std::lock_guard<std::mutex> lg (cancelMutex());
+            cancelledFile() = file;
+        }
+
         void scanFinished() override { const std::lock_guard<std::mutex> lg (mutex); proc.reset(); }
 
     private:
         std::mutex mutex;
         std::unique_ptr<SandboxProcess> proc;
+        std::atomic<SandboxProcess*> activeProc { nullptr };
     };
 
     //==========================================================================

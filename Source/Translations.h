@@ -948,5 +948,8 @@ namespace bal::i18n
         { "  →  appuyez sur une touche, bougez un contrôleur MIDI ou envoyez un OSC", "  →  press a key, move a MIDI controller or send OSC" },
         { "En attente : ", "Waiting: " },
         { "LEARN : cliquez un bouton ou un réglage, puis appuyez sur une touche / un contrôleur MIDI / un OSC   ·   clic droit : effacer   ·   Échap : terminer", "LEARN: click a button or control, then press a key / MIDI controller / OSC   ·   right-click: clear   ·   Esc: finish" },
+        { "Analyse : ", "Scanning: " },
+        { "Scan des plugins", "Plugin scan" },
+        { "Délai stéréo sans latence (temps, feedback, ping-pong, amortissement des aigus)", "Zero-latency stereo delay (time, feedback, ping-pong, HF damping)" },
     };
 }

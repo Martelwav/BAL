@@ -8,6 +8,7 @@
 #include "Exciter.h"
 #include "Reverb.h"
 #include "ConvReverb.h"
+#include "Delay.h"
 #include "CrashTestPlugin.h"
 
 namespace bal
@@ -37,6 +38,7 @@ namespace bal
                 { "BAL Exciter",    "Enhancer", "Exciter harmonique",                            [] { return std::make_unique<Exciter>(); } },
                 { "BAL Reverb",     "Reverb",   BAL_TR ("Réverbe algorithmique (Hall, Plate, Room, Gated, Vocal, Drum)"), [] { return std::make_unique<Reverb>(); } },
                 { "BAL Convolution", "Reverb",  BAL_TR ("Réverbe à convolution sans latence (IR fournies ou .wav)"), [] { return std::make_unique<ConvReverb>(); } },
+                { "BAL Delay",      "Delay",    BAL_TR ("Délai stéréo sans latence (temps, feedback, ping-pong, amortissement des aigus)"), [] { return std::make_unique<Delay>(); } },
                 { "BAL BusComp",    "Dynamics", "Compresseur de bus (glue)",                     [] { return std::make_unique<BusComp>(); } },
                #if BAL_TESTS
                 { "BAL CrashTest",  "Test",     "Plugin de test (crash / blocage)",              [] { return std::make_unique<CrashTestPlugin>(); } },

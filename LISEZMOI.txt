@@ -44,6 +44,10 @@ NOUVEAUTÉS 1.10.2
   Les PADS ne sont jamais coupés. STOP TOUT / PANIC raccourcissent un fondu déjà en cours.
 - DeFeed : au-dessus de 6 kHz, les coupes sont un peu moins profondes (14 dB maximum à partir de 12 kHz),
   pour garder la clarté et la sibilance des aigus. Le bruit de larsen reste bien tenu.
+- Nouveau plugin BAL Delay : délai stéréo sans latence (temps 1 ms à 2 s, feedback, ping-pong,
+  amortissement des aigus dans la boucle, coupe-bas / haut, dry / wet, sortie).
+- Scan des plugins : le bouton Annuler coupe tout de suite l'analyse en cours (même un plugin Waves qui
+  met longtemps), au lieu de rester bloqué. Le plugin interrompu n'est plus mis en liste noire à tort.
 - Nouveau plugin BAL Reverb : réverbe algorithmique sans latence (~1 % d'un cœur), presets Hall, Plate,
   Room, Gated Reverb, Vocal Reverb et Drum Reverb ; pré-délai, taille, decay, réflexions, diffusion,
   amortissement, coupe-bas/haut, modulation, porte (gate), largeur, dry/wet.

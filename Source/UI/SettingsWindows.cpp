@@ -178,6 +178,37 @@ namespace bal::ui
         };
 
         //======================================================================
+        /** Scan des plugins dans un thread avec fenêtre de progression. Annuler coupe tout de suite
+            l'analyse du plugin en cours (process de scan tué), au lieu d'attendre la fin du plugin. */
+        class PluginScanTask : public juce::ThreadWithProgressWindow
+        {
+        public:
+            PluginScanTask (PluginManager& pm, juce::AudioPluginFormat& fmt, std::function<void()> done)
+                : juce::ThreadWithProgressWindow (BAL_TR ("Scan des plugins"), true, true, 2000, BAL_TR ("Annuler"), nullptr),
+                  manager (pm), format (fmt), onDone (std::move (done)) {}
+
+            void run() override
+            {
+                juce::PluginDirectoryScanner scanner (manager.getKnownPlugins(), format, format.getDefaultLocationsToSearch(), true,
+                                                      PluginManager::getSettingsDirectory().getChildFile ("scan-crash.txt"), false);
+                juce::String current;
+                while (! threadShouldExit() && scanner.scanNextFile (true, current))
+                    setStatusMessage (BAL_TR ("Analyse : ") + current);
+            }
+
+            void threadComplete (bool) override
+            {
+                manager.forgetCancelledFile();
+                manager.saveKnownList();
+                if (onDone) onDone();
+            }
+
+        private:
+            PluginManager& manager;
+            juce::AudioPluginFormat& format;
+            std::function<void()> onDone;
+        };
+
         class PluginsPage : public juce::Component
         {
         public:
@@ -235,7 +266,13 @@ namespace bal::ui
                         safe->session.pluginManager.unblacklistSlowShells();
                         auto& fm = safe->session.pluginManager.getFormatManager();
                         for (auto* f : fm.getFormats())
-                            if (f->canScanForPlugins()) { safe->list.scanFor (*f); break; }   // VST3 (puis AU via « Options… » sur Mac)
+                            if (f->canScanForPlugins())   // VST3 (puis AU via « Options… » sur Mac)
+                            {
+                                safe->scanTask = std::make_unique<PluginScanTask> (safe->session.pluginManager, *f,
+                                    [safe] { if (safe != nullptr) safe->list.repaint(); });
+                                safe->scanTask->launchThread();
+                                break;
+                            }
                     }));
             }
 
@@ -244,6 +281,7 @@ namespace bal::ui
             juce::ToggleButton sandboxDefault { BAL_TR ("Charger les plugins tiers en sandbox par défaut (recommandé en live)") };
             juce::Label info;
             juce::PluginListComponent list;
+            std::unique_ptr<PluginScanTask> scanTask;
         };
 
         //======================================================================

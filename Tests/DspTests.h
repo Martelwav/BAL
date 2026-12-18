@@ -10,6 +10,7 @@
 #include "Plugins/Exciter.h"
 #include "Plugins/Reverb.h"
 #include "Plugins/ConvReverb.h"
+#include "Plugins/Delay.h"
 #include "Plugins/CrashTestPlugin.h"
 #include <iostream>
 
@@ -380,6 +381,28 @@ namespace baltest
         }
         // 12) Réverbes : latence, temps de réverbération, presets, niveau, charge CPU
         runReverbTests();
+
+        // 13) Délai : temps exact, répétitions, ping-pong, latence nulle
+        {
+            std::cout << "\n== Délai BAL ==\n";
+            bal::Delay d; prep (d);
+            setP (d, "time", 100); setP (d, "feedback", 0); setP (d, "pingpong", 0); setP (d, "mix", 50); setP (d, "lowcut", 20); setP (d, "highcut", 20000); setP (d, "damp", 20000);
+            check (d.getLatencySamples() == 0, "BAL Delay : latence 0");
+            auto o = run (d, (int) SR, [] (int i, int c) { return (i == 0 && c == 0) ? 1.0f : 0.0f; });
+            // dry 50 % = 0,5 sur le direct ; écho à 100 ms = 0,5 (wet 50 %, gain 1)
+            int at = -1; float best = 0;
+            for (int i = 100; i < 9000; ++i) if (std::abs (o[(size_t) i]) > best) { best = std::abs (o[(size_t) i]); at = i; }
+            check (std::abs (at - 4800) <= 2, juce::String::fromUTF8 ("BAL Delay : écho à 100 ms (") + juce::String (at * 1000.0 / SR, 2) + " ms)");
+            setP (d, "feedback", 50); setP (d, "mix", 100);
+            prep (d);
+            setP (d, "time", 100); setP (d, "feedback", 50); setP (d, "mix", 100); setP (d, "damp", 20000); setP (d, "lowcut", 20); setP (d, "highcut", 20000);
+            auto r = run (d, (int) SR * 2, [] (int i, int c) { return (i == 0 && c == 0) ? 1.0f : 0.0f; });
+            auto peakAt = [&] (int c) { float m = 0; for (int i = c - 3; i <= c + 3; ++i) m = juce::jmax (m, std::abs (r[(size_t) i])); return m; };
+            const float e1 = peakAt (4800), e2 = peakAt (9600);
+            // rapport entre répétitions (le filtre de sortie 20 kHz réduit un peu le pic de l'impulsion)
+            check (e1 > 0.5f && e2 / e1 > 0.40f && e2 / e1 < 0.60f,
+                   juce::String::fromUTF8 ("BAL Delay : feedback 50 % -> 2e répétition = moitié de la 1re (ratio (") + juce::String (e2 / e1, 2) + ")");
+        }
     }
 
     /** Temps de réverbération mesuré (s) : pente -5..-35 dB de l'intégrale de Schroeder, x2. */

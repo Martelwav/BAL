@@ -28,6 +28,9 @@ namespace bal
         bool shouldSandboxByDefault (const juce::PluginDescription& d) const;
         bool sandboxThirdPartyByDefault = false;   // in-process par défaut : latence et CPU minimum
 
+        /** Après un scan annulé : retire de la liste noire le plugin dont l'analyse a été interrompue. */
+        void forgetCancelledFile();
+
         void saveKnownList();
         void loadKnownList();
         /** Retire de la liste noire les shells Waves (WaveShell) : un ancien scan trop court les y avait mis. */
