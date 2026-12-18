@@ -67,6 +67,14 @@ namespace bal
             return qWidth / std::pow (10.0f, juce::jmin (-0.01f, gainDb) / 40.0f);
         }
 
+        /** Protection des aigus : au-dessus de 4 kHz, la coupe est plafonnée (et ne s'élargit plus), pour
+            garder la clarté et la sibilance de la voix. Plafond plein jusqu'à 6 kHz, puis 14 dB dès 12 kHz. */
+        static float airCapDb (float f, float maxRed) noexcept
+        {
+            const float t = juce::jlimit (0.0f, 1.0f, (f - 6000.0f) / 6000.0f);
+            return maxRed + t * (juce::jmin (maxRed, 14.0f) - maxRed);
+        }
+
         /** Fenêtre d'analyse (résolution) : 64 points à 48 kHz. */
         static int fftSizeFor (double sr)
         {
@@ -516,7 +524,7 @@ namespace bal
                         if (debug) std::printf ("  [%.2fs] ELARGIT %.1f Hz (Q %.1f) + %.1f Hz -> %.1f Hz Q %.1f\n", frameCounter / frameRate, nb->freq, nb->q, f, fc, juce::jmax (1.5f, fc / (hi - lo)));
                         nb->freq = fc;
                         nb->q = juce::jmax (kill ? 1.2f : 4.0f, fc / (hi - lo));
-                        nb->depthDb = juce::jmax (juce::jmin (nb->depthDb, -baseDepth), kill ? -maxRed : -12.0f);
+                        nb->depthDb = juce::jmax (juce::jmin (nb->depthDb, -baseDepth), kill ? -airCapDb (nb->freq, maxRed) : -12.0f);
                         n = nb;
                     }
                 }
@@ -535,7 +543,7 @@ namespace bal
                     *n = Notch();
                     n->active = true; n->freq = f; n->q = q; n->born = frameCounter;
                     const float excess = riseRate * 0.015f;    // excès de gain de boucle estimé (boucle ~15 ms)
-                    n->depthDb = -juce::jmin (maxRed, juce::jmax (baseDepth, excess + (kill ? 10.0f : 4.0f)));
+                    n->depthDb = -juce::jmin (airCapDb (f, maxRed), juce::jmax (baseDepth, excess + (kill ? 10.0f : 4.0f)));
                     n->lastDeepen = frameCounter;
                     for (auto& b : n->bq) b.reset();
                 }
@@ -588,15 +596,19 @@ namespace bal
                     const float off = std::abs (fo - nt.freq) / bwHz;
                     const float qMin = kill ? 1.2f : 3.0f, wideCap = kill ? maxRed : 18.0f;    // au plus large : ~1/2 octave, -18 dB (Kill : ~1 octave, sans plafond)
                     const float step = kill ? 6.0f : 4.0f;
-                    if (off < 0.2f || nt.q <= qMin)
-                        nt.depthDb = juce::jmax (nt.q < 8.0f ? -juce::jmin (maxRed, wideCap) : -maxRed, nt.depthDb - step);
+                    const float cap = airCapDb (nt.freq, maxRed);   // aigus : coupe plafonnée
+                    // au-dessus de 4 kHz, on ne s'élargit pas : on creuse plutôt un filtre étroit
+                    const bool airWiden = false;
+                    if (off < 0.2f || nt.q <= qMin || airWiden)
+                        nt.depthDb = juce::jmax (nt.q < 8.0f ? -juce::jmin (cap, wideCap) : -cap, nt.depthDb - step);
                     else
                     {
                         const float lo = juce::jmin (nt.freq - 0.5f * bwHz, fo - 0.35f * bwHz);
                         const float hi = juce::jmax (nt.freq + 0.5f * bwHz, fo + 0.35f * bwHz);
                         nt.freq = 0.5f * (lo + hi);
                         nt.q = juce::jmax (qMin, nt.freq / (hi - lo));
-                        nt.depthDb = juce::jmax (nt.depthDb - 2.0f, nt.q < 8.0f ? -juce::jmin (maxRed, wideCap) : -maxRed);
+                        const float cap2 = airCapDb (nt.freq, maxRed);
+                        nt.depthDb = juce::jmax (nt.depthDb - 2.0f, nt.q < 8.0f ? -juce::jmin (cap2, wideCap) : -cap2);
                     }
                     nt.lastDeepen = frameCounter;
                     nt.confirmed = true;

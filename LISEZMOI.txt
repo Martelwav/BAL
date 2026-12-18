@@ -42,6 +42,8 @@ NOUVEAUTÉS 1.10.2
 - Lecteur audio : par défaut, un GO (ou l'envoi d'un cue de la liste) arrête en fondu le cue de la liste
   en cours ; case « Un GO coupe le cue en cours » à décocher pour superposer les cues comme avant.
   Les PADS ne sont jamais coupés. STOP TOUT / PANIC raccourcissent un fondu déjà en cours.
+- DeFeed : au-dessus de 6 kHz, les coupes sont un peu moins profondes (14 dB maximum à partir de 12 kHz),
+  pour garder la clarté et la sibilance des aigus. Le bruit de larsen reste bien tenu.
 - Nouveau plugin BAL Reverb : réverbe algorithmique sans latence (~1 % d'un cœur), presets Hall, Plate,
   Room, Gated Reverb, Vocal Reverb et Drum Reverb ; pré-délai, taille, decay, réflexions, diffusion,
   amortissement, coupe-bas/haut, modulation, porte (gate), largeur, dry/wet.
