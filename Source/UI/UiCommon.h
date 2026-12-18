@@ -115,6 +115,68 @@ namespace bal::ui
         void paintButton (juce::Graphics& g, bool over, bool down) override;
     };
 
+    /** Bouton « néon » BAL : liseré cyan → violet lumineux, très visible (Assigner, LEARN, flèches de cue).
+        `lit` = état actif : fond néon plein qui pulse (ex. LEARN enclenché). */
+    class NeonButton : public juce::Button, private juce::Timer
+    {
+    public:
+        NeonButton (Icon i, const juce::String& label, const juce::String& tooltip = {})
+            : juce::Button (label), icon (i) { setTooltip (tooltip.isNotEmpty() ? tooltip : label); }
+        Icon icon;
+        float fontSize = 15.0f;
+        void setLit (bool b)
+        {
+            if (b == lit) return;
+            lit = b;
+            if (lit) startTimerHz (30); else { stopTimer(); phase = 0; }
+            repaint();
+        }
+        bool isLit() const { return lit; }
+        void paintButton (juce::Graphics& g, bool over, bool down) override
+        {
+            auto r = getLocalBounds().toFloat().reduced (3.0f);
+            const float pulse = lit ? 0.65f + 0.35f * std::sin ((float) phase * 0.21f) : 1.0f;
+            for (int k = 3; k >= 1; --k)   // halo
+            {
+                g.setGradientFill (neonGradient (r, (lit ? 0.22f : (over ? 0.16f : 0.09f)) * pulse / (float) k));
+                g.fillRoundedRectangle (r.expanded (1.6f * (float) k), 8.0f + (float) k);
+            }
+            if (lit)
+            {
+                g.setGradientFill (neonGradient (r, 0.55f + 0.4f * pulse));
+                g.fillRoundedRectangle (r.translated (0, down ? 1.0f : 0.0f), 7.0f);
+            }
+            else
+            {
+                g.setColour (col::panel2.brighter (over ? 0.12f : 0.0f));
+                g.fillRoundedRectangle (r.translated (0, down ? 1.0f : 0.0f), 7.0f);
+            }
+            g.setGradientFill (neonGradient (r, isEnabled() ? 1.0f : 0.35f));
+            juce::Path p; p.addRoundedRectangle (r, 7.0f);
+            g.strokePath (p, juce::PathStrokeType (lit ? 2.5f : 2.0f));
+            const auto ink = lit ? juce::Colour (0xff0b0a1a) : (isEnabled() ? col::text : col::dim);
+            auto content = r.reduced (8.0f, 4.0f);
+            const auto text = getButtonText();
+            if (text.isEmpty())
+            {
+                if (icon != Icon::none) drawIcon (g, icon, content.withSizeKeepingCentre (juce::jmin (content.getWidth(), content.getHeight()), juce::jmin (content.getWidth(), content.getHeight())), lit ? ink : col::neonCyan);
+                return;
+            }
+            g.setFont (titleFont (fontSize));
+            const float tw = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), text);
+            const float iw = icon != Icon::none ? juce::jmin (content.getHeight() * 0.8f, 22.0f) : 0.0f;
+            const float total = juce::jmin (content.getWidth(), tw + (iw > 0 ? iw + 7.0f : 0.0f));
+            auto a = content.withSizeKeepingCentre (total, content.getHeight());
+            if (iw > 0) { drawIcon (g, icon, a.removeFromLeft (iw).withSizeKeepingCentre (iw, iw), lit ? ink : col::neonCyan); a.removeFromLeft (7.0f); }
+            g.setColour (ink);
+            g.drawFittedText (text, a.toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
+        }
+    private:
+        void timerCallback() override { ++phase; repaint(); }
+        bool lit = false;
+        int phase = 0;
+    };
+
     /** Sélecteur segmenté (comme Liste / Pads dans Point Vidéo). */
     class Segmented : public juce::Component, public juce::SettableTooltipClient
     {
@@ -122,6 +184,8 @@ namespace bal::ui
         explicit Segmented (juce::StringArray items) : labels (std::move (items)) {}
         std::function<void (int)> onChange;
         int getSelected() const { return selected; }
+        int getNumItems() const { return labels.size(); }
+        juce::String getItemLabel (int i) const { return labels[i]; }
         void setSelected (int i, bool notify = false) { selected = i; repaint(); if (notify && onChange) onChange (i); }
         void paint (juce::Graphics&) override;
         /** Icône optionnelle devant le libellé du segment i (drapeau, baguette…). */

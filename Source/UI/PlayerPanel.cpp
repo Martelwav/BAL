@@ -1451,13 +1451,12 @@ namespace bal::ui
             };
             stopBtn.onClick = [this] { if (cue) owner.session.player->stopCue (cue->id); };
             resetBtn.onClick = [this] { wave.resetPoints(); };
-            assignBtn.onClick = [this] { showAssignMenu(); };
             fxBtn.onClick = [this]
             {
                 if (! cue) return;
                 juce::CallOutBox::launchAsynchronously (std::make_unique<CueFxComponent> (owner.session, cue), fxBtn.getScreenBounds(), nullptr);
             };
-            for (auto* b : { &assignBtn, &fxBtn }) addAndMakeVisible (b);
+            addAndMakeVisible (fxBtn);
             resetBtn.setTooltip (BAL_TR ("Remet l'entrée au début et la sortie à la fin du fichier"));
             setButtonStyle (playBtn, "go");
             for (auto* c : std::initializer_list<juce::Component*> { &name, &fileBtn, &engine, &outputs, &loop, &follow, &snapshot, &colourBtn, &fileLabel, &playBtn, &stopBtn, &resetBtn })
@@ -1468,6 +1467,8 @@ namespace bal::ui
         }
 
         bool showsPlaylist() const { return plBox.isVisible(); }
+        /** Hauteur sous laquelle l'inspecteur défile (tout reste accessible quand on le réduit). */
+        int getNaturalHeight() const { return showsPlaylist() ? 420 : 360; }
 
         void setCue (std::shared_ptr<AudioCue> c)
         {
@@ -1478,7 +1479,7 @@ namespace bal::ui
             const bool relayout = plBox.isVisible() != special;
             plBox.setVisible (special);
             plBox.setCue (special ? c : nullptr);
-            if (relayout) { resized(); if (auto* p = getParentComponent()) p->resized(); }
+            if (relayout) { resized(); owner.resized(); }
             const bool en = c != nullptr;
             for (auto* comp : getChildren()) if (comp != &title && comp != &fileLabel) comp->setEnabled (en);
             if (! en)
@@ -1570,16 +1571,15 @@ namespace bal::ui
         {
             auto r = getLocalBounds().reduced (12, 8);
             auto top = r.removeFromTop (34);
-            title.setBounds (top.removeFromLeft (190));
-            stopBtn.setBounds (top.removeFromRight (90));
+            const bool tight = top.getWidth() < 700;
+            title.setBounds (top.removeFromLeft (tight ? 140 : 190));
+            stopBtn.setBounds (top.removeFromRight (tight ? 70 : 90));
             top.removeFromRight (6);
-            playBtn.setBounds (top.removeFromRight (120));
+            playBtn.setBounds (top.removeFromRight (tight ? 96 : 120));
             top.removeFromRight (6);
-            resetBtn.setBounds (top.removeFromRight (150));
+            resetBtn.setBounds (top.removeFromRight (tight ? 120 : 150));
             top.removeFromRight (6);
-            fxBtn.setBounds (top.removeFromRight (130));
-            top.removeFromRight (6);
-            assignBtn.setBounds (top.removeFromRight (130));
+            fxBtn.setBounds (top.removeFromRight (juce::jlimit (90, 130, top.getWidth())));
             r.removeFromTop (6);
             auto wl = r.removeFromTop (16);
             times.setBounds (wl.removeFromRight (380));
@@ -1623,8 +1623,8 @@ namespace bal::ui
             note.setBounds (row4.withHeight (34));
         }
 
-    private:
-        void showAssignMenu()
+        /** Menu « Assigner » du cue / pad sélectionné (touche, MIDI, OSC), ouvert depuis le bouton néon du lecteur. */
+        void showAssignMenu (juce::Component* anchor)
         {
             if (! cue) return;
             juce::PopupMenu m;
@@ -1637,7 +1637,8 @@ namespace bal::ui
             m.addItem (4, BAL_TR ("Effacer les assignations MIDI / OSC"));
             juce::Component::SafePointer<Inspector> safe (this);
             auto c = cue;
-            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&assignBtn), [safe, c] (int r)
+            juce::Component::SafePointer<juce::Component> anchorSafe (anchor);
+            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchor), [safe, c, anchorSafe] (int r)
             {
                 if (safe == nullptr || r == 0) return;
                 auto& session = safe->owner.session;
@@ -1658,11 +1659,13 @@ namespace bal::ui
                                 BAL_TR ("Cette touche est aussi un raccourci de BAL (Réglages > Raccourcis) : le raccourci reste prioritaire."));
                         if (safe != nullptr) { safe->owner.session.markDirty(); safe->setCue (c); }
                     });
-                else if (r == 2) { session.control->startLearn (t); LearnHighlight::show (safe.getComponent(), session); }
+                else if (r == 2) { session.control->startLearn (t); LearnHighlight::show (anchorSafe != nullptr ? anchorSafe.getComponent() : safe.getComponent(), session); }
                 else if (r == 3) { c->hotkey = {}; session.markDirty(); safe->setCue (c); }
                 else if (r == 4) session.control->removeMappingsFor (t);
             });
         }
+
+    private:
 
         void changed()
         {
@@ -1698,8 +1701,7 @@ namespace bal::ui
         juce::TextEditor name, note;
         juce::TextButton fileBtn { BAL_TR ("Fichier…") }, colourBtn { BAL_TR ("Couleur") }, playBtn { BAL_TR ("Écouter") }, stopBtn { "Stop" },
                          resetBtn { BAL_TR ("Tout le fichier") }, loop { BAL_TR ("Boucle") };
-        IconButton assignBtn { Icon::assign, BAL_TR ("Assigner"), BAL_TR ("Déclencher ce cue / pad avec une touche du clavier, un contrôleur MIDI ou une commande OSC") },
-                   fxBtn { Icon::grid, BAL_TR ("EQ · Comp"), BAL_TR ("EQ paramétrique 5 bandes, compresseur et EQ dynamique BAL de ce cue") };
+        IconButton fxBtn { Icon::grid, BAL_TR ("EQ · Comp"), BAL_TR ("EQ paramétrique 5 bandes, compresseur et EQ dynamique BAL de ce cue") };
         juce::ComboBox engine, outputs, follow, snapshot;
         juce::Slider gain, fadeIn, fadeOut;
         std::unique_ptr<juce::FileChooser> chooser;
@@ -1997,6 +1999,46 @@ namespace bal::ui
     }
 
     //==========================================================================
+    /** Poignée entre la cue list et l'inspecteur : glisser pour agrandir / réduire l'inspecteur,
+        double-clic = taille automatique. La taille choisie est mémorisée. */
+    class PlayerPanel::SplitBar : public juce::Component, public juce::SettableTooltipClient
+    {
+    public:
+        explicit SplitBar (PlayerPanel& p) : owner (p)
+        {
+            setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+            setTooltip (BAL_TR ("Glisser pour agrandir ou réduire l'inspecteur  ·  double-clic : taille automatique"));
+        }
+        void paint (juce::Graphics& g) override
+        {
+            auto r = getLocalBounds().toFloat();
+            const bool hot = isMouseOverOrDragging();
+            g.setColour ((hot ? col::neonCyan : col::line).withAlpha (hot ? 0.9f : 0.7f));
+            g.fillRoundedRectangle (r.withSizeKeepingCentre (r.getWidth() - 16.0f, 2.0f), 1.0f);
+            auto grip = r.withSizeKeepingCentre (54.0f, 6.0f);
+            g.setColour (hot ? col::neonCyan : col::dim);
+            g.fillRoundedRectangle (grip, 3.0f);
+        }
+        void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+        void mouseExit (const juce::MouseEvent&) override { repaint(); }
+        void mouseDown (const juce::MouseEvent&) override { startH = owner.inspView.getHeight(); }
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            owner.inspectorH = startH - e.getDistanceFromDragStartY();
+            owner.resized();
+        }
+        void mouseUp (const juce::MouseEvent&) override { save(); repaint(); }
+        void mouseDoubleClick (const juce::MouseEvent&) override { owner.inspectorH = -1; owner.resized(); save(); }
+    private:
+        void save()
+        {
+            AppSettings::get().setValue ("player.inspectorH", owner.inspectorH);
+            AppSettings::get().saveIfNeeded();
+        }
+        PlayerPanel& owner;
+        int startH = 0;
+    };
+
     PlayerPanel::PlayerPanel (Session& s) : session (s), goBtn (s, "GO"), pauseBtn (s, "PAUSE"), stopAllBtn (s, BAL_TR ("STOP TOUT")),
           stopListBtn (s, BAL_TR ("STOP LISTE")), stopPadsBtn (s, BAL_TR ("STOP PADS"))
     {
@@ -2007,7 +2049,10 @@ namespace bal::ui
         list = std::make_unique<CueList> (*this);
         inspector = std::make_unique<Inspector> (*this);
         addAndMakeVisible (*list);
-        addAndMakeVisible (*inspector);
+        inspView.setViewedComponent (inspector.get(), false);
+        inspView.setScrollBarsShown (true, false);
+        inspView.setScrollBarThickness (10);
+        addAndMakeVisible (inspView);
         padGrid = std::make_unique<PadGrid> (*this);
         addAndMakeVisible (*padGrid);
         for (int i = 0; i < AudioPlayer::numPads; ++i) padGrid->addChildComponent (pads.add (new Pad (*this, i)));
@@ -2046,6 +2091,26 @@ namespace bal::ui
         detachBtn.onClick = [this] { if (onToggleDetach) onToggleDetach(); };
         csvBtn.onClick = [this] { showCsvMenu(); };
         for (auto* b : std::initializer_list<juce::Component*> { &goBtn, &pauseBtn, &stopAllBtn, &addBtn, &removeBtn, &upBtn, &downBtn, &detachBtn, &csvBtn }) addAndMakeVisible (b);
+        upBtn.setTooltip (BAL_TR ("Déplacer le cue sélectionné vers le haut de la liste"));
+        downBtn.setTooltip (BAL_TR ("Déplacer le cue sélectionné vers le bas de la liste"));
+        // barre d'outils de la cue list : sélection (standby) et Assigner, bien visibles
+        selPrevBtn.onClick = [this] { selectRelative (-1); };
+        selNextBtn.onClick = [this] { selectRelative (+1); };
+        assignTopBtn.onClick = [this]
+        {
+            if (inspector->getCue() != nullptr) inspector->showAssignMenu (&assignTopBtn);
+            else juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "BAL",
+                     BAL_TR ("Sélectionnez d'abord un cue de la liste ou un pad, puis cliquez sur ASSIGNER."));
+        };
+        assignTopBtn.fontSize = 17.0f;
+        goStopsTgl.setTooltip (BAL_TR ("Coché (par défaut) : lancer le cue suivant ou précédent arrête en fondu le cue de la liste en cours. Décoché : les cues se superposent. Les PADS ne sont jamais coupés."));
+        goStopsTgl.setToggleState (session.player->goStopsPrevious, juce::dontSendNotification);
+        goStopsTgl.onClick = [this] { session.player->goStopsPrevious = goStopsTgl.getToggleState(); session.markDirty(); };
+        addAndMakeVisible (goStopsTgl);
+        for (auto* b : { &selPrevBtn, &selNextBtn, &assignTopBtn }) addAndMakeVisible (b);
+        split = std::make_unique<SplitBar> (*this);
+        addAndMakeVisible (*split);
+        inspectorH = (int) AppSettings::get().getIntValue ("player.inspectorH", -1);
 
         styleCaption (standbyCaption, BAL_TR ("PROCHAIN CUE (STANDBY)"));
         standbyLabel.setFont (titleFont (24.0f));
@@ -2082,6 +2147,15 @@ namespace bal::ui
     }
 
     void PlayerPanel::repaintPads() { for (auto* p : pads) p->repaint(); }
+
+    void PlayerPanel::selectRelative (int delta)
+    {
+        const int n = (int) session.player->cues.size();
+        if (n == 0) return;
+        int i = list->getSelected();
+        if (i < 0) i = juce::jlimit (0, n - 1, session.player->standby) - delta;
+        list->selectRow (juce::jlimit (0, n - 1, i + delta));
+    }
 
     void PlayerPanel::select (std::shared_ptr<AudioCue> c)
     {
@@ -2232,6 +2306,7 @@ namespace bal::ui
     void PlayerPanel::timerCallback()
     {
         auto& pl = *session.player;
+        if (goStopsTgl.getToggleState() != pl.goStopsPrevious) goStopsTgl.setToggleState (pl.goStopsPrevious, juce::dontSendNotification);
         const bool playing = pl.getNumPlaying() > 0;
         if (playing || lastPlaying) { list->update(); repaintPads(); inspector->refreshPlayhead(); }
         lastPlaying = playing;
@@ -2303,24 +2378,8 @@ namespace bal::ui
             stopPadsBtn.setBounds (st);
         }
         bar.removeFromLeft (16);
-        // boutons à droite, compacts (icônes seules) si la place manque ; le standby prend le reste
-        const int full = 150 + 6 + 72 + 6 + 90 + 6 + 36 + 36 + 10 + 150;
-        const bool roomy = bar.getWidth() - full >= 220;
-        const bool medium = ! roomy && bar.getWidth() - (150 + 6 + 72 + 6 + 90 + 6 + 72 + 10 + 40) >= 200;
-        detachBtn.setBounds (bar.removeFromRight (roomy ? 150 : 40).reduced (0, 10));
-        detachBtn.setButtonText (roomy ? (detached ? BAL_TR ("Rattacher") : BAL_TR ("Fenêtre séparée")) : juce::String());
-        bar.removeFromRight (10);
-        downBtn.setBounds (bar.removeFromRight (36).reduced (0, 10));
-        upBtn.setBounds (bar.removeFromRight (36).reduced (0, 10));
-        bar.removeFromRight (6);
-        removeBtn.setBounds (bar.removeFromRight (roomy || medium ? 90 : 40).reduced (0, 10));
-        removeBtn.setButtonText (roomy || medium ? BAL_TR ("Supprimer") : juce::String());
-        bar.removeFromRight (6);
-        csvBtn.setBounds (bar.removeFromRight (roomy || medium ? 72 : 44).reduced (0, 10));
-        csvBtn.setButtonText (roomy || medium ? "CSV" : juce::String());
-        bar.removeFromRight (6);
-        addBtn.setBounds (bar.removeFromRight (roomy || medium ? 150 : 44).reduced (0, 10));
-        addBtn.setButtonText (roomy || medium ? BAL_TR ("Ajouter des sons") : juce::String());
+        detachBtn.setBounds (bar.removeFromRight (bar.getWidth() >= 420 ? 150 : 40).reduced (0, 10));
+        detachBtn.setButtonText (detachBtn.getWidth() > 60 ? (detached ? BAL_TR ("Rattacher") : BAL_TR ("Fenêtre séparée")) : juce::String());
         bar.removeFromRight (10);
         auto info = bar;
         standbyCaption.setBounds (info.removeFromTop (16));
@@ -2333,9 +2392,50 @@ namespace bal::ui
             noteArea = r.removeFromTop (standbyNote.containsAnyOf ("\r\n") || standbyNote.length() > 70 ? 64 : 44);
         }
         r.removeFromTop (8);
-        inspector->setBounds (r.removeFromBottom (juce::jlimit (inspector->showsPlaylist() ? 450 : 380, 500, r.getHeight() * 12 / 20)));
-        r.removeFromBottom (8);
-        listCaption.setBounds (r.removeFromTop (18));
+
+        // barre d'outils de la cue list : CUE PRÉC. / CUE SUIV. / ASSIGNER (néon), puis l'édition
+        toolArea = r.removeFromTop (48);
+        {
+            auto t = toolArea;
+            const bool wide = t.getWidth() >= 760, mid = t.getWidth() >= 560;
+            const int selW = wide ? 132 : mid ? 112 : 52;
+            selPrevBtn.setButtonText (mid ? BAL_TR ("CUE PRÉC.") : juce::String());
+            selNextBtn.setButtonText (mid ? BAL_TR ("CUE SUIV.") : juce::String());
+            selPrevBtn.setBounds (t.removeFromLeft (selW));
+            t.removeFromLeft (4);
+            selNextBtn.setBounds (t.removeFromLeft (selW));
+            t.removeFromLeft (10);
+            assignTopBtn.setBounds (t.removeFromLeft (mid ? 150 : 56));
+            assignTopBtn.setButtonText (mid ? BAL_TR ("ASSIGNER") : juce::String());
+            t.removeFromLeft (12);
+            auto ed = t.reduced (0, 6);
+            downBtn.setBounds (ed.removeFromRight (36));
+            upBtn.setBounds (ed.removeFromRight (36));
+            ed.removeFromRight (6);
+            const bool labels = ed.getWidth() >= 330;
+            removeBtn.setBounds (ed.removeFromRight (labels ? 90 : 40));
+            removeBtn.setButtonText (labels ? BAL_TR ("Supprimer") : juce::String());
+            ed.removeFromRight (6);
+            csvBtn.setBounds (ed.removeFromRight (labels ? 66 : 40));
+            csvBtn.setButtonText (labels ? "CSV" : juce::String());
+            ed.removeFromRight (6);
+            addBtn.setBounds (ed.removeFromRight (juce::jmin (labels ? 150 : 44, ed.getWidth())));
+            addBtn.setButtonText (labels ? BAL_TR ("Ajouter des sons") : juce::String());
+        }
+        r.removeFromTop (6);
+
+        // inspecteur redimensionnable (poignée), défilant s'il est plus petit que son contenu
+        const int natural = inspector->getNaturalHeight();
+        const int autoH = juce::jlimit (inspector->showsPlaylist() ? 450 : 380, 500, r.getHeight() * 12 / 20);
+        const int maxH = juce::jmax (140, r.getHeight() - 18 - 10 - 70);
+        const int ih = juce::jlimit (140, maxH, inspectorH > 0 ? inspectorH : autoH);
+        inspView.setBounds (r.removeFromBottom (ih));
+        split->setBounds (r.removeFromBottom (12));
+        const bool scroll = natural > ih;
+        inspector->setSize (inspView.getWidth() - (scroll ? inspView.getScrollBarThickness() : 0), juce::jmax (ih, natural));
+        auto capRow = r.removeFromTop (22);
+        goStopsTgl.setBounds (capRow.removeFromRight (juce::jmin (300, capRow.getWidth() / 2)));
+        listCaption.setBounds (capRow.withTrimmedTop (4));
         list->setBounds (r);
 
         if (padWindow == nullptr)
@@ -2351,8 +2451,8 @@ namespace bal::ui
 {
     bool PlayerPanel::isLiveAllowedAt (juce::Point<int> p) const
     {
-        for (auto* c : std::initializer_list<const juce::Component*> { &goBtn, &pauseBtn, &stopAllBtn, &detachBtn })
-            if (screenHit (*c, p)) return true;
+        for (auto* c : std::initializer_list<const juce::Component*> { &goBtn, &pauseBtn, &stopAllBtn, &stopListBtn, &stopPadsBtn, &detachBtn, &selPrevBtn, &selNextBtn })
+            if (c->isVisible() && screenHit (*c, p)) return true;
         if (list != nullptr && screenHit (*list, p)) return true;
         for (auto* pad : pads) if (pad->isVisible() && screenHit (*pad, p)) return true;
         return inspector != nullptr && inspector->isLiveAllowedAt (p);

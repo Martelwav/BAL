@@ -397,7 +397,7 @@ namespace bal
                 cue->orderPos = -1;
                 if (fromNaturalEnd && cue->follow == AudioCue::Follow::autoFollow && cue->padIndex < 0)
                     for (size_t i = 0; i + 1 < cues.size(); ++i)
-                        if (cues[i]->id == cue->id) { standby = (int) i + 1; go(); break; }
+                        if (cues[i]->id == cue->id) { standby = (int) i + 1; go (false); break; }
                 sendChangeMessage();
                 return;
             }
@@ -713,9 +713,31 @@ namespace bal
         return false;
     }
 
-    void AudioPlayer::go()
+    void AudioPlayer::stopListForGo()
+    {
+        for (auto& c : cues) if (c != nullptr && c->playlistRunning) { c->playlistRunning = false; c->orderPos = -1; }
+        for (auto& v : voices.get())
+            if (v && v->cue != nullptr && v->cue->padIndex < 0 && ! v->fadingOut && ! v->finished.load())
+            {
+                auto* e = session.findEngine (v->engineId);
+                const double sr = e ? e->getSampleRate() : 48000.0;
+                const double fade = v->cue->fadeOut > 0.0 ? v->cue->fadeOut : 0.5;   // jamais de coupure sèche
+                v->stopRequestSamples.store (juce::jmax (64, (int) (fade * sr)));
+            }
+    }
+
+    void AudioPlayer::playListCue (int cueId)
+    {
+        auto c = findCue (cueId);
+        if (c == nullptr) return;
+        if (goStopsPrevious && c->padIndex < 0) stopListForGo();
+        playCue (cueId);
+    }
+
+    void AudioPlayer::go (bool manual)
     {
         if (cues.empty()) return;
+        if (manual && goStopsPrevious) stopListForGo();
         // fin de la liste : GO repart du premier cue (jamais de GO « mort » en plein spectacle)
         if (! juce::isPositiveAndBelow (standby, (int) cues.size())) standby = 0;
         for (;;)
@@ -1000,7 +1022,12 @@ namespace bal
 
             // enveloppe (fondus) + mixage vers les sorties
             const int stopReq = v.stopRequestSamples.exchange (-1);
-            if (stopReq >= 0 && ! v.fadingOut) { v.fadingOut = true; v.envStep = -juce::jmax (v.env, 1.0e-3f) / (float) stopReq; }
+            if (stopReq >= 0)
+            {
+                // un stop plus court (STOP TOUT, PANIC) accélère un fondu de sortie déjà en cours
+                const float step = -juce::jmax (v.env, 1.0e-3f) / (float) stopReq;
+                if (! v.fadingOut || step < v.envStep) { v.fadingOut = true; v.envStep = step; }
+            }
 
             // automation de volume : rampe entre le début et la fin du bloc (temps du fichier)
             float vg0 = 1.0f, vg1 = 1.0f;
@@ -1101,7 +1128,7 @@ namespace bal
                     if (cues[i]->id == v->cue->id)
                     {
                         standby = (int) i + 1;
-                        go();
+                        go (false);
                         break;
                     }
         }
@@ -1149,6 +1176,7 @@ namespace bal
     {
         juce::ValueTree v ("PLAYER");
         v.setProperty ("standby", standby, nullptr);
+        v.setProperty ("goStops", goStopsPrevious, nullptr);
         v.setProperty ("padCols", padCols, nullptr);
         v.setProperty ("padRows", padRows, nullptr);
         const auto baseDir = session.currentFile.getParentDirectory();
@@ -1188,6 +1216,7 @@ namespace bal
             loadAsync (cue);
         }
         standby = juce::jlimit (0, (int) cues.size(), (int) v.getProperty ("standby", 0));
+        goStopsPrevious = (bool) v.getProperty ("goStops", true);
         padCols = juce::jlimit (1, 8, (int) v.getProperty ("padCols", 4));
         padRows = juce::jlimit (1, 8, (int) v.getProperty ("padRows", 4));
         sendChangeMessage();

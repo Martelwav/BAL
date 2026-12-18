@@ -26,6 +26,22 @@ namespace bal
         return t;
     }
 
+    juce::ValueTree KeyMapping::toValueTree() const
+    {
+        juce::ValueTree v ("KEYMAP");
+        v.setProperty ("key", key, nullptr);
+        v.appendChild (target.toValueTree(), nullptr);
+        return v;
+    }
+
+    KeyMapping KeyMapping::fromValueTree (const juce::ValueTree& v)
+    {
+        KeyMapping m;
+        m.key = v.getProperty ("key").toString();
+        m.target = ControlTarget::fromValueTree (v.getChildWithName ("TARGET"));
+        return m;
+    }
+
     juce::String MidiMapping::describeSource() const
     {
         const auto ch = channel == 0 ? juce::String ("omni") : "ch" + juce::String (channel);
@@ -144,7 +160,7 @@ namespace bal
     void ControlRouter::startLearn (const ControlTarget& t)
     {
         learnTarget = t;
-        lastLearnMessage = "Learn : " + session.describeTarget (t) + BAL_TR (" — bougez un contrôleur MIDI ou envoyez un message OSC");
+        lastLearnMessage = "Learn : " + session.describeTarget (t) + BAL_TR (" — appuyez sur une touche, bougez un contrôleur MIDI ou envoyez un message OSC");
         sendChangeMessage();
     }
 
@@ -159,7 +175,45 @@ namespace bal
     {
         midiMappings.erase (std::remove_if (midiMappings.begin(), midiMappings.end(), [&] (auto& m) { return m.target == t; }), midiMappings.end());
         oscMappings.erase (std::remove_if (oscMappings.begin(), oscMappings.end(), [&] (auto& m) { return m.target == t; }), oscMappings.end());
+        keyMappings.erase (std::remove_if (keyMappings.begin(), keyMappings.end(), [&] (auto& m) { return m.target == t; }), keyMappings.end());
         sendChangeMessage();
+    }
+
+    bool ControlRouter::learnKey (const juce::KeyPress& k)
+    {
+        if (! learnTarget.isValid() || ! k.isValid()) return false;
+        if (k.isKeyCode (juce::KeyPress::escapeKey)) return false;   // Échap reste « annuler le learn »
+        KeyMapping km;
+        km.key = k.getTextDescription();
+        km.target = learnTarget;
+        keyMappings.erase (std::remove_if (keyMappings.begin(), keyMappings.end(), [&] (auto& x) { return x.key == km.key; }), keyMappings.end());
+        keyMappings.push_back (km);
+        lastLearnMessage = BAL_TR ("Touche ") + k.getTextDescriptionWithIcons() + " -> " + session.describeTarget (learnTarget);
+        learnTarget = {};
+        sendChangeMessage();
+        return true;
+    }
+
+    bool ControlRouter::handleKey (const juce::KeyPress& k)
+    {
+        const auto d = k.getTextDescription();
+        bool found = false;
+        for (auto km : keyMappings)   // copie : un bouton déclenché peut modifier la liste
+            if (km.key == d)
+            {
+                applyMapped (km.target, 1.0f, 0.0f, 1.0f, true, true);
+                lastActivity = BAL_TR ("Touche ") + k.getTextDescriptionWithIcons();
+                found = true;
+            }
+        return found;
+    }
+
+    juce::String ControlRouter::describeKeysFor (const ControlTarget& t) const
+    {
+        juce::StringArray s;
+        for (auto& km : keyMappings)
+            if (km.target == t) s.add (juce::KeyPress::createFromDescription (km.key).getTextDescriptionWithIcons());
+        return s.joinIntoString (", ");
     }
 
     void ControlRouter::removeMappingsForSlot (int slotId)
@@ -177,6 +231,11 @@ namespace bal
 
     void ControlRouter::applyMapped (const ControlTarget& t, float v, float minV, float maxV, bool toggle, bool pressed)
     {
+        if (t.type == ControlTarget::Type::uiButton)
+        {
+            if (pressed && onUiButton) onUiButton (t.index);
+            return;
+        }
         if (t.isTrigger())
         {
             if (pressed) session.setTargetValue (t, 1.0f, Session::ChangeSource::controller);
@@ -459,6 +518,14 @@ namespace bal
         v.setProperty ("midiFb", feedbackOutputId, nullptr);
         for (auto& m : midiMappings) v.appendChild (m.toValueTree(), nullptr);
         for (auto& m : oscMappings) v.appendChild (m.toValueTree(), nullptr);
+        for (auto& m : keyMappings) v.appendChild (m.toValueTree(), nullptr);
+        for (auto& [h, nm] : uiButtonNames)
+        {
+            juce::ValueTree u ("UIBUTTON");
+            u.setProperty ("hash", h, nullptr);
+            u.setProperty ("id", nm, nullptr);
+            v.appendChild (u, nullptr);
+        }
         return v;
     }
 
@@ -467,8 +534,12 @@ namespace bal
         if (! v.isValid()) return;
         midiMappings.clear();
         oscMappings.clear();
+        keyMappings.clear();
+        uiButtonNames.clear();
         for (auto c : v)
         {
+            if (c.hasType ("KEYMAP")) keyMappings.push_back (KeyMapping::fromValueTree (c));
+            if (c.hasType ("UIBUTTON")) uiButtonNames[(int) c.getProperty ("hash")] = c.getProperty ("id").toString();
             if (c.hasType ("MIDIMAP")) midiMappings.push_back (MidiMapping::fromValueTree (c));
             else if (c.hasType ("OSCMAP")) oscMappings.push_back (OscMapping::fromValueTree (c));
         }

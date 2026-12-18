@@ -6,6 +6,7 @@
 #include "PlayerPanel.h"
 #include "MultitrackPanel.h"
 #include "LiveLock.h"
+#include "LearnMode.h"
 
 namespace bal::ui
 {
@@ -234,6 +235,10 @@ namespace bal::ui
         DrawnIconButton langBtn, remoteBtn;
         Segmented modeSel { { BAL_TR ("Simple"), BAL_TR ("Avancé") } };   // mode d'interface, toujours visible en bas
         TargetButton panicBtn { session, "PANIC" };
+        NeonButton learnBtn { Icon::assign, "LEARN", BAL_TR ("Mode LEARN : cliquez n'importe quel bouton de BAL (cues, pads, onglets, racks…), puis appuyez sur une touche, un contrôleur MIDI ou envoyez un OSC pour l'assigner  ·  Échap : terminer") };
+        std::unique_ptr<LearnOverlay> learnOverlay, playerOverlay;
+        bool learnMode = false;
+        void setLearnMode (bool on);
         bool advanced = true;   // mode avancé (timeline, snapshots, timecode, mélange de cartes)
 
         /** Barre du haut : CPU de l'ordinateur et latence entrée › sortie, toujours visibles. */

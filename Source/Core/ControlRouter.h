@@ -21,7 +21,8 @@ namespace bal
             cueGo, cueStopAll, padTrigger, cuePlay,
             cuePause,
             panic,
-            cueStopList, cueStopPads
+            cueStopList, cueStopPads,
+            uiButton            // n'importe quel bouton de l'interface (index = empreinte de son identifiant)
         };
 
         Type type = Type::none;
@@ -32,7 +33,7 @@ namespace bal
                                                || type == Type::transportPlay || type == Type::transportStop
                                                || type == Type::cueGo || type == Type::cueStopAll || type == Type::padTrigger || type == Type::cuePlay
                                                || type == Type::cuePause || type == Type::panic
-                                               || type == Type::cueStopList || type == Type::cueStopPads; }
+                                               || type == Type::cueStopList || type == Type::cueStopPads || type == Type::uiButton; }
         bool isToggle() const         { return type == Type::slotBypass || type == Type::slotMute || type == Type::slotSolo || type == Type::rackMute; }
 
         bool operator== (const ControlTarget& o) const
@@ -72,6 +73,15 @@ namespace bal
         static OscMapping fromValueTree (const juce::ValueTree& v);
     };
 
+    /** Touche du clavier assignée à une commande (learn : appuyer sur une touche). */
+    struct KeyMapping
+    {
+        juce::String key;          // juce::KeyPress::getTextDescription()
+        ControlTarget target;
+        juce::ValueTree toValueTree() const;
+        static KeyMapping fromValueTree (const juce::ValueTree& v);
+    };
+
     //==========================================================================
     /** Entrées MIDI / OSC, mapping, learn, et retour d'état (feedback) vers les surfaces. */
     class ControlRouter : public juce::ChangeBroadcaster,
@@ -108,6 +118,18 @@ namespace bal
 
         std::vector<MidiMapping> midiMappings;
         std::vector<OscMapping> oscMappings;
+        std::vector<KeyMapping> keyMappings;
+
+        /** Clavier : pendant un learn, la touche est assignée (retourne true). */
+        bool learnKey (const juce::KeyPress& k);
+        /** Clavier : déclenche la commande assignée à la touche (retourne true si trouvée). */
+        bool handleKey (const juce::KeyPress& k);
+        juce::String describeKeysFor (const ControlTarget& t) const;
+
+        /** Boutons de l'interface assignés : empreinte -> identifiant lisible (sauvegardé avec la session). */
+        std::map<int, juce::String> uiButtonNames;
+        /** Appelé (thread message) quand un bouton d'interface assigné est déclenché. */
+        std::function<void (int)> onUiButton;
         void removeMappingsFor (const ControlTarget& t);
         void removeMappingsForSlot (int slotId);
 

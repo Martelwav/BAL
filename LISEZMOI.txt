@@ -31,6 +31,17 @@ NOUVEAUTÉS 1.10.2
   sinon « Écouter » part de là). Les repères E / S se déplacent en les attrapant.
 - Lecteur audio (mode avancé) : boutons STOP LISTE (arrête la cue list, laisse jouer les PADS) et
   STOP PADS (l'inverse) à côté de STOP TOUT ; pilotables en MIDI/OSC (/bal/cue/stoplist, /bal/cue/stoppads).
+- Bouton LEARN (barre du haut) : en mode LEARN, cliquez n'importe quel bouton de BAL (cues, pads, onglets,
+  racks, snapshots…) puis appuyez sur une touche du clavier, un contrôleur MIDI ou envoyez un OSC : le
+  bouton est assigné. Contour néon autour de la fenêtre tant que le LEARN est actif ; clic droit = effacer ;
+  Échap ou LEARN = terminer. Les touches assignées sont listées dans Réglages > Raccourcis.
+- Réglages > Raccourcis : champ de recherche (action, catégorie ou touche : « snapshot », « Ctrl+S »…).
+- Lecteur audio : barre au-dessus de la cue list avec CUE PRÉC. / CUE SUIV. (sélection du standby) et
+  ASSIGNER en néon, bien visibles ; poignée pour agrandir ou réduire l'inspecteur à la souris
+  (double-clic : taille automatique).
+- Lecteur audio : par défaut, un GO (ou l'envoi d'un cue de la liste) arrête en fondu le cue de la liste
+  en cours ; case « Un GO coupe le cue en cours » à décocher pour superposer les cues comme avant.
+  Les PADS ne sont jamais coupés. STOP TOUT / PANIC raccourcissent un fondu déjà en cours.
 - Nouveau plugin BAL Reverb : réverbe algorithmique sans latence (~1 % d'un cœur), presets Hall, Plate,
   Room, Gated Reverb, Vocal Reverb et Drum Reverb ; pré-délai, taille, decay, réflexions, diffusion,
   amortissement, coupe-bas/haut, modulation, porte (gate), largeur, dry/wet.

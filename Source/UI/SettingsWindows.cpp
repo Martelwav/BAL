@@ -812,23 +812,73 @@ namespace bal::ui
                     list.repaint();
                 };
                 addAndMakeVisible (resetBtn);
+                search.setTextToShowWhenEmpty (BAL_TR ("Rechercher une action ou une touche (ex. : snapshot, GO, Ctrl+S, F8…)"), col::faint);
+                search.setFont (uiFont (15.0f));
+                search.onTextChange = [this] { rebuildRows(); };
+                search.onEscapeKey = [this] { search.clear(); rebuildRows(); };
+                addAndMakeVisible (search);
                 rebuildRows();
+            }
+
+            /** Minuscules sans accents : « réglages » trouve « Réglages » comme « reglages ». */
+            static juce::String fold (const juce::String& s)
+            {
+                auto t = s.toLowerCase();
+                const char* from[] = { "é", "è", "ê", "ë", "à", "â", "ä", "î", "ï", "ô", "ö", "ù", "û", "ü", "ç", "œ" };
+                const char* to[]   = { "e", "e", "e", "e", "a", "a", "a", "i", "i", "o", "o", "u", "u", "u", "c", "oe" };
+                for (size_t i = 0; i < std::size (from); ++i) t = t.replace (juce::String::fromUTF8 (from[i]), to[i]);
+                return t;
             }
 
             void rebuildRows()
             {
                 rows.clear();
+                const auto q = fold (search.getText().trim());
+                auto matches = [&] (const juce::String& name, const juce::String& cat, const juce::KeyPress& k)
+                {
+                    if (q.isEmpty()) return true;
+                    const auto hay = fold (name + " " + cat + " " + Shortcuts::describe (k) + " " + k.getTextDescription());
+                    for (auto& w : juce::StringArray::fromTokens (q, " ", ""))
+                        if (w.isNotEmpty() && ! hay.contains (w)) return false;
+                    return true;
+                };
+                auto addHeader = [&] (const juce::String& h, size_t& headerPos) { headerPos = rows.size(); rows.push_back ({ true, h, {}, nullptr }); };
+                auto dropEmptyHeader = [&] (size_t headerPos) { if (headerPos + 1 == rows.size()) rows.pop_back(); };
+
                 juce::String cat;
+                size_t hp = 0;
                 for (auto& a : Shortcuts::get().getActions())
                 {
-                    if (a.category != cat) { rows.push_back ({ true, a.category, {}, nullptr }); cat = a.category; }
-                    rows.push_back ({ false, a.name, a.id, nullptr });
+                    if (a.category != cat) { if (cat.isNotEmpty()) dropEmptyHeader (hp); addHeader (a.category, hp); cat = a.category; }
+                    if (matches (a.name, a.category, Shortcuts::get().getKey (a.id))) rows.push_back ({ false, a.name, a.id, nullptr });
                 }
-                rows.push_back ({ true, BAL_TR ("Pads et cues (touches assignées dans l'inspecteur du lecteur)"), {}, nullptr });
+                dropEmptyHeader (hp);
+                addHeader (BAL_TR ("Pads et cues (touches assignées dans l'inspecteur du lecteur)"), hp);
                 auto& pl = *session.player;
+                auto keyOfCue = [] (const std::shared_ptr<AudioCue>& c) { return c->hotkey.isEmpty() ? juce::KeyPress() : juce::KeyPress::createFromDescription (c->hotkey); };
                 for (int i = 0; i < AudioPlayer::numPads; ++i)
-                    if (auto p = pl.pads[(size_t) i]) rows.push_back ({ false, "Pad " + juce::String (i + 1) + BAL_TR (" — ") + p->name, {}, p });
-                for (auto& c : pl.cues) rows.push_back ({ false, "Cue " + c->name, {}, c });
+                    if (auto p = pl.pads[(size_t) i])
+                    {
+                        const auto nm = "Pad " + juce::String (i + 1) + BAL_TR (" — ") + p->name;
+                        if (matches (nm, "pad", keyOfCue (p))) rows.push_back ({ false, nm, {}, p });
+                    }
+                for (auto& c : pl.cues)
+                    if (matches ("Cue " + c->name, "cue", keyOfCue (c))) rows.push_back ({ false, "Cue " + c->name, {}, c });
+                dropEmptyHeader (hp);
+                // touches assignées avec le bouton LEARN (n'importe quel bouton de l'interface)
+                addHeader (BAL_TR ("Touches assignées avec LEARN"), hp);
+                auto& km = session.control->keyMappings;
+                for (size_t i = 0; i < km.size(); ++i)
+                {
+                    const auto nm = session.describeTarget (km[i].target);
+                    if (matches (nm, "learn", juce::KeyPress::createFromDescription (km[i].key)))
+                    {
+                        Row r { false, nm, {}, nullptr };
+                        r.keyMap = (int) i;
+                        rows.push_back (r);
+                    }
+                }
+                dropEmptyHeader (hp);
                 list.updateContent();
                 list.repaint();
             }
@@ -836,6 +886,8 @@ namespace bal::ui
             void resized() override
             {
                 auto r = getLocalBounds().reduced (12);
+                search.setBounds (r.removeFromTop (34));
+                r.removeFromTop (8);
                 auto bottom = r.removeFromBottom (36);
                 resetBtn.setBounds (bottom.removeFromRight (240).reduced (0, 3));
                 r.removeFromBottom (6);
@@ -851,10 +903,13 @@ namespace bal::ui
             }
 
         private:
-            struct Row { bool header; juce::String name, id; std::shared_ptr<AudioCue> cue; };
+            struct Row { bool header; juce::String name, id; std::shared_ptr<AudioCue> cue; int keyMap = -1; };
 
             juce::KeyPress keyOf (const Row& r) const
             {
+                if (r.keyMap >= 0)
+                    return juce::isPositiveAndBelow (r.keyMap, (int) session.control->keyMappings.size())
+                               ? juce::KeyPress::createFromDescription (session.control->keyMappings[(size_t) r.keyMap].key) : juce::KeyPress();
                 if (r.cue != nullptr) return r.cue->hotkey.isEmpty() ? juce::KeyPress() : juce::KeyPress::createFromDescription (r.cue->hotkey);
                 return Shortcuts::get().getKey (r.id);
             }
@@ -899,6 +954,17 @@ namespace bal::ui
                 juce::Component::SafePointer<ShortcutsPage> safe (this);
                 KeyCaptureComponent::launch ([safe, row] (juce::KeyPress k)
                 {
+                    if (row.keyMap >= 0)
+                    {
+                        if (safe == nullptr) return;
+                        auto& km = safe->session.control->keyMappings;
+                        if (! juce::isPositiveAndBelow (row.keyMap, (int) km.size())) return;
+                        if (k.isValid()) km[(size_t) row.keyMap].key = k.getTextDescription();
+                        else km.erase (km.begin() + row.keyMap);
+                        safe->session.markDirty();
+                        safe->rebuildRows();
+                        return;
+                    }
                     if (row.cue != nullptr) row.cue->hotkey = k.isValid() ? k.getTextDescription() : juce::String();
                     else Shortcuts::get().setKey (row.id, k);
                     if (safe != nullptr) { safe->session.markDirty(); safe->list.repaint(); }
@@ -911,6 +977,14 @@ namespace bal::ui
                 auto& r = rows[(size_t) i];
                 if (e.mods.isPopupMenu())
                 {
+                    if (r.keyMap >= 0)
+                    {
+                        auto& km = session.control->keyMappings;
+                        if (juce::isPositiveAndBelow (r.keyMap, (int) km.size())) km.erase (km.begin() + r.keyMap);
+                        session.markDirty();
+                        rebuildRows();
+                        return;
+                    }
                     if (r.cue != nullptr) r.cue->hotkey = {};
                     else Shortcuts::get().setKey (r.id, juce::KeyPress());
                     session.markDirty();
@@ -923,6 +997,7 @@ namespace bal::ui
             Session& session;
             juce::ListBox list;
             juce::TextButton resetBtn { BAL_TR ("Réinitialiser les raccourcis") };
+            juce::TextEditor search;
             std::vector<Row> rows;
         };
 

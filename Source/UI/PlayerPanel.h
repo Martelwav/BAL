@@ -43,6 +43,8 @@ namespace bal::ui
         class Pad;
         class Waveform;
         class PadGrid;
+        class SplitBar;
+        int inspectorH = -1;   // hauteur choisie à la souris (-1 = automatique)
 
     private:
         void changeListenerCallback (juce::ChangeBroadcaster*) override;
@@ -56,6 +58,14 @@ namespace bal::ui
                    upBtn { Icon::up, {}, BAL_TR ("Monter le cue") }, downBtn { Icon::down, {}, BAL_TR ("Descendre le cue") },
                    detachBtn { Icon::window, BAL_TR ("Fenêtre séparée") },
                    csvBtn { Icon::menu, "CSV", BAL_TR ("Cue list en tableur : exporter / importer (Excel, LibreOffice, Google Sheets)") };
+        NeonButton selPrevBtn { Icon::up, BAL_TR ("CUE PRÉC."), BAL_TR ("Sélectionner le cue précédent (il passe en standby pour le prochain GO)") },
+                   selNextBtn { Icon::down, BAL_TR ("CUE SUIV."), BAL_TR ("Sélectionner le cue suivant (il passe en standby pour le prochain GO)") },
+                   assignTopBtn { Icon::assign, BAL_TR ("ASSIGNER"), BAL_TR ("Déclencher le cue ou le pad sélectionné avec une touche du clavier, un contrôleur MIDI ou une commande OSC") };
+        juce::ToggleButton goStopsTgl { BAL_TR ("Un GO coupe le cue en cours (fondu)") };
+        juce::Viewport inspView;
+        std::unique_ptr<SplitBar> split;
+        juce::Rectangle<int> toolArea;
+        void selectRelative (int delta);
         void showCsvMenu();
         std::unique_ptr<CueList> list;
         std::unique_ptr<Inspector> inspector;

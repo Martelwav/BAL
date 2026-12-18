@@ -202,7 +202,14 @@ namespace bal
         void reload (AudioCue& c);
 
         // Transport
-        void go();                                    // lance le cue en standby et avance
+        /** Lance le cue en standby et avance. manual = GO de l'opérateur (bouton, touche, MIDI, OSC) ;
+            false = enchaînement automatique à la fin d'un cue. */
+        void go (bool manual = true);
+        /** Cue list : un GO (ou l'envoi d'un cue de la liste) coupe en fondu le cue de la liste en cours.
+            Les PADS ne sont jamais concernés. false = les cues se superposent (ancien comportement). */
+        bool goStopsPrevious = true;
+        /** Lance un cue de la liste comme un GO de l'opérateur (respecte goStopsPrevious). */
+        void playListCue (int cueId);
         void playCue (int cueId);
         void stopCue (int cueId, bool withFade = true);
         void stopAll (double fadeSeconds = 1.0);       // panique
@@ -279,6 +286,7 @@ namespace bal
             bool fxInit = false;
         };
         void stopWhere (double fadeSeconds, bool padsOnly);
+        void stopListForGo();
         void processCueFx (Voice& v, int nch, int n, double sr);
 
         void timerCallback() override;

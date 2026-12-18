@@ -439,6 +439,41 @@ namespace
             session.control->handleOsc (juce::OSCMessage ("/console/fader/3", 0.7f));
             check (std::abs (eq->mix.load() - 0.7f) < 0.01f, "OSC learn : /console/fader/3 -> Mix");
             eq->mix.store (1.0f);
+
+            // LEARN global : touche du clavier sur une commande, et bouton quelconque de l'interface en MIDI / OSC
+            {
+                bal::ControlTarget pt; pt.type = bal::ControlTarget::Type::slotBypass; pt.slotId = eq->getId();
+                eq->bypass.store (false);
+                session.control->startLearn (pt);
+                const bool learnt = session.control->learnKey (juce::KeyPress ('b', juce::ModifierKeys::ctrlModifier, 0));
+                session.control->handleKey (juce::KeyPress ('b', juce::ModifierKeys::ctrlModifier, 0));
+                check (learnt && ! session.control->isLearning() && eq->bypass.load(), juce::String (juce::CharPointer_UTF8 ("LEARN clavier : Ctrl+B apprise, bascule le bypass")));
+                eq->bypass.store (false);
+
+                int fired = 0, firedHash = 0;
+                session.control->onUiButton = [&] (int h) { ++fired; firedHash = h; };
+                bal::ControlTarget ut; ut.type = bal::ControlTarget::Type::uiButton; ut.index = 123456;
+                session.control->uiButtonNames[ut.index] = "MainComponent/Segmented|Multipiste#2";
+                session.control->startLearn (ut);
+                session.control->handleMidi (juce::MidiMessage::noteOn (5, 70, (juce::uint8) 100));
+                session.control->handleMidi (juce::MidiMessage::noteOn (5, 70, (juce::uint8) 100));
+                session.control->startLearn (ut);
+                session.control->handleOsc (juce::OSCMessage ("/regie/vue/multi", 1.0f));
+                session.control->handleOsc (juce::OSCMessage ("/regie/vue/multi", 1.0f));
+                session.control->startLearn (ut);
+                session.control->learnKey (juce::KeyPress (juce::KeyPress::F5Key));
+                session.control->handleKey (juce::KeyPress (juce::KeyPress::F5Key));
+                check (fired == 3 && firedHash == 123456 && session.describeTarget (ut).endsWith ("Multipiste"),
+                       juce::String (juce::CharPointer_UTF8 ("LEARN : un bouton d'interface se déclenche par note MIDI, OSC et touche (")) + juce::String (fired) + ")");
+                // sauvegarde / rappel avec la session
+                auto saved = session.control->toValueTree();
+                session.control->fromValueTree (saved);
+                check (session.control->keyMappings.size() == 2 && session.control->uiButtonNames.count (123456) == 1,
+                       juce::String (juce::CharPointer_UTF8 ("LEARN : touches et boutons assignés sauvegardés avec la session")));
+                session.control->removeMappingsFor (ut);
+                session.control->keyMappings.clear();
+                session.control->onUiButton = nullptr;
+            }
         }
 
         //======================================================================
@@ -678,6 +713,27 @@ static void playlistTests (bal::PluginManager& pm)
             pl.stopPads (0.0); render (4);
             const bool padsOnly = pl.isPlaying (fc->id) && ! pl.isPlaying (padC->id);
             check (both && listOnly && padsOnly, juce::String (juce::CharPointer_UTF8 ("STOP LISTE arrête la cue list sans les PADS, STOP PADS l'inverse")));
+            // cue list : un GO coupe le cue de la liste en cours (fondu), jamais les PADS ; option : superposer
+            pl.stopAll (0.0); render (4);
+            auto fc2 = pl.addCue (lf);
+            waitFor ([&] { return fc2->media != nullptr; }, 5000);
+            int i1 = -1;
+            for (size_t i = 0; i < pl.cues.size(); ++i) if (pl.cues[i] == fc) i1 = (int) i;
+            const bool wasDefault = pl.goStopsPrevious;
+            fc->follow = bal::AudioCue::Follow::none;
+            pl.setStandby (i1); pl.go(); pl.triggerPad (15, true); render (4);
+            const int nb = (int) (0.6 * 48000 / N);
+            pl.setStandby ((int) (std::find (pl.cues.begin(), pl.cues.end(), fc2) - pl.cues.begin()));
+            pl.go(); render (nb);
+            const bool cut = ! pl.isPlaying (fc->id) && pl.isPlaying (fc2->id) && pl.isPlaying (padC->id);
+            pl.goStopsPrevious = false;
+            pl.setStandby (i1); pl.go(); render (2);
+            const bool layered = pl.isPlaying (fc->id) && pl.isPlaying (fc2->id);
+            check (wasDefault && cut && layered,
+                   juce::String (juce::CharPointer_UTF8 ("Cue list : GO coupe le cue en cours (pas les PADS) ; option décochée : les cues se superposent")));
+            pl.goStopsPrevious = true;
+            pl.stopAll (0.0); render (4);
+            pl.removeCue (fc2->id);
             pl.pads[15].reset();
         }
         pl.stopAll (0.0);

@@ -423,7 +423,7 @@ namespace bal
                     else if (t.type == T::cueStopList) player->stopList (1.0);
                     else if (t.type == T::cueStopPads) player->stopPads (1.0);
                     else if (t.type == T::padTrigger) player->triggerPad (t.index, on);
-                    else if (juce::isPositiveAndBelow (t.index, (int) player->cues.size())) player->playCue (player->cues[(size_t) t.index]->id);
+                    else if (juce::isPositiveAndBelow (t.index, (int) player->cues.size())) player->playListCue (player->cues[(size_t) t.index]->id);
                 };
                 if (juce::MessageManager::getInstance()->isThisTheMessageThread()) doIt();
                 else juce::MessageManager::callAsync ([doIt, alive = std::weak_ptr<int> (aliveToken)] { if (! alive.expired()) doIt(); });
@@ -431,6 +431,11 @@ namespace bal
             }
             case T::transportPlay: timecode.play(); return;
             case T::transportStop: timecode.stop(); return;
+            case T::uiButton:
+                if (juce::MessageManager::getInstance()->isThisTheMessageThread()) { if (control->onUiButton) control->onUiButton (t.index); }
+                else juce::MessageManager::callAsync ([this, idx = t.index, alive = std::weak_ptr<int> (aliveToken)]
+                     { if (! alive.expired() && control->onUiButton) control->onUiButton (idx); });
+                return;
             case T::none: return;
         }
 
@@ -479,7 +484,7 @@ namespace bal
                 return 0.0f;
             case T::cuePause:       return player->isPaused() ? 1.0f : 0.0f;
             case T::cueGo: case T::cueStopAll: case T::cuePlay: case T::panic: case T::cueStopList: case T::cueStopPads:
-            case T::snapshotNext: case T::snapshotPrev: case T::none: break;
+            case T::snapshotNext: case T::snapshotPrev: case T::uiButton: case T::none: break;
         }
         return 0.0f;
     }
@@ -519,6 +524,14 @@ namespace bal
                                         + (juce::isPositiveAndBelow (t.index, AudioPlayer::numPads) && player->pads[(size_t) t.index] ? " (" + player->pads[(size_t) t.index]->name + ")" : juce::String());
             case T::cuePlay:     return BAL_TR ("Cue audio ") + juce::String (t.index + 1);
             case T::panic:       return BAL_TR ("PANIC : coupe tout et vide les réverbs / delays");
+            case T::uiButton:
+            {
+                auto it = control->uiButtonNames.find (t.index);
+                auto label = it != control->uiButtonNames.end() ? it->second.fromLastOccurrenceOf ("|", false, false) : juce::String (t.index);
+                if (label.containsChar ('#') && label.fromLastOccurrenceOf ("#", false, false).containsOnly ("0123456789"))
+                    label = label.upToLastOccurrenceOf ("#", false, false);   // onglet d'un sélecteur
+                return BAL_TR ("Bouton : ") + label;
+            }
             case T::none: break;
         }
         return BAL_TR ("—");

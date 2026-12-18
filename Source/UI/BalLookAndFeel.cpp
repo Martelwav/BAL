@@ -597,6 +597,7 @@ namespace bal::ui
     {
         for (auto& m : session.control->midiMappings) if (m.target == t) return true;
         for (auto& m : session.control->oscMappings) if (m.target == t) return true;
+        for (auto& m : session.control->keyMappings) if (m.target == t) return true;
         return false;
     }
 
@@ -605,11 +606,13 @@ namespace bal::ui
         if (blockedByLiveLock (anchor)) return;
         juce::PopupMenu m;
         m.addSectionHeader (session.describeTarget (t));
-        m.addItem (1, "MIDI / OSC Learn");
+        m.addItem (1, BAL_TR ("Learn : touche, MIDI ou OSC"));
         for (auto& mm : session.control->midiMappings)
             if (mm.target == t) m.addItem (-1, "   MIDI : " + mm.describeSource(), false);
         for (auto& om : session.control->oscMappings)
             if (om.target == t) m.addItem (-1, "   OSC : " + om.address, false);
+        if (const auto keys = session.control->describeKeysFor (t); keys.isNotEmpty())
+            m.addItem (-1, BAL_TR ("   Touche : ") + keys, false);
         m.addItem (2, BAL_TR ("Supprimer les mappings"), isTargetMapped (session, t));
         if (! t.isTrigger())
         {

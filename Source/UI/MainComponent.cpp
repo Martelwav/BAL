@@ -156,6 +156,19 @@ namespace bal::ui
         panicBtn.setTooltip (BAL_TR ("PANIC : coupe tous les sons (lecteur, multipiste) et vide les réverbs / delays des racks  ·  Ctrl/Cmd+Maj+Échap  ·  clic droit : MIDI / OSC learn  ·  OSC /bal/panic"));
         panicBtn.onClick = [this] { session.panic(); };
         addAndMakeVisible (panicBtn);
+
+        // LEARN global : tout bouton devient assignable (touche / MIDI / OSC)
+        learnBtn.fontSize = 18.0f;
+        learnBtn.onClick = [this] { setLearnMode (! learnMode); };
+        addAndMakeVisible (learnBtn);
+        learnOverlay = std::make_unique<LearnOverlay> (session, [this] (juce::Point<int> p)
+        {
+            for (auto* c : std::initializer_list<juce::Component*> { &learnBtn, &panicBtn, &cancelLearnBtn })
+                if (c->isVisible() && c->getBounds().contains (p)) return true;
+            return false;
+        });
+        addChildComponent (*learnOverlay);
+        session.control->onUiButton = [] (int hash) { learn::trigger (hash); };
         topPerf.latCaption = BAL_TR ("ENTRÉE › SORTIE");
         topPerf.setTooltip (BAL_TR ("Charge CPU de tout l'ordinateur et latence entrée › sortie la plus longue (carte son et plugins compris)"));
         addAndMakeVisible (topPerf);
@@ -241,6 +254,7 @@ namespace bal::ui
 
     void MainComponent::detachPlayer (bool detach)
     {
+        if (learnMode) setLearnMode (false);
         if (detach && playerWindow == nullptr)
         {
             playerHolder.removeChildComponent (playerPanel.get());
@@ -272,6 +286,8 @@ namespace bal::ui
     MainComponent::~MainComponent()
     {
         stopTimer();
+        session.control->onUiButton = nullptr;
+        playerOverlay.reset();
         if (playerWindow != nullptr) { playerWindow->clearContentComponent(); playerWindow.reset(); }
         session.removeChangeListener (this);
         session.control->removeChangeListener (this);
@@ -331,6 +347,7 @@ namespace bal::ui
 
     void MainComponent::resized()
     {
+        if (learnOverlay != nullptr) learnOverlay->setBounds (getLocalBounds());
         auto r = getLocalBounds();
         footerArea = r.removeFromBottom (32);
         footerLeft.setBounds (footerArea.withWidth (380).withTrimmedLeft (8));
@@ -350,9 +367,9 @@ namespace bal::ui
         bool hideTc = this->hideTc || ! advanced;
         // place nécessaire à droite (timecode, transport, CPU / latence, PANIC, bandeau minimal)
         const int transportW = compact ? 204 : 246;
-        const int perfW = compact ? 150 : 250, panicW = compact ? 76 : 92, tcMin = narrow ? 160 : 170;
+        const int perfW = compact ? 150 : 250, panicW = compact ? 76 : 92, tcMin = narrow ? 160 : 170, learnW = compact ? 84 : 118;
         auto rightNeed = [&] { return (advanced ? (hideTc ? 96 : 18) + 4 : 4)
-                                    + (hideTc ? 0 : transportW + 8 + tcMin) + 12 + perfW + 8 + panicW + 12 + 16; };
+                                    + (hideTc ? 0 : transportW + 8 + tcMin) + 12 + perfW + 8 + panicW + 8 + learnW + 12 + 16; };
         // à gauche, par ordre de sacrifice : Nouveau / Ouvrir / Enregistrer (dans le Menu), puis Réglages,
         // puis (fenêtre très étroite) le timecode / transport se replie : PANIC et CPU restent toujours visibles
         const int menuW = narrow ? 78 : 90, lockW = narrow ? 84 : compact ? 96 : 120;
@@ -412,6 +429,8 @@ namespace bal::ui
         topPerf.setBounds (top.removeFromRight (perfW).withSizeKeepingCentre (perfW, 44));
         top.removeFromRight (8);
         panicBtn.setBounds (top.removeFromRight (panicW).withSizeKeepingCentre (panicW, 40));
+        top.removeFromRight (8);
+        learnBtn.setBounds (top.removeFromRight (learnW).withSizeKeepingCentre (learnW, 44));
         top.removeFromRight (12);
         auto bannerArea = top;
         cancelLearnBtn.setBounds (bannerArea.removeFromRight (130).reduced (0, 6));
@@ -507,8 +526,33 @@ namespace bal::ui
         return handleKey (k);
     }
 
+    void MainComponent::setLearnMode (bool on)
+    {
+        learnMode = on;
+        learnBtn.setLit (on);
+        if (! on && session.control->isLearning()) session.control->cancelLearn();
+        learnOverlay->setBounds (getLocalBounds());
+        learnOverlay->setVisible (on);
+        if (on) { learnOverlay->toFront (false); learnOverlay->refreshMapped(); }
+        playerOverlay.reset();
+        if (on && playerWindow != nullptr)   // lecteur dans sa propre fenêtre : calque aussi
+        {
+            playerOverlay = std::make_unique<LearnOverlay> (session, nullptr);
+            playerPanel->addAndMakeVisible (*playerOverlay);
+            playerOverlay->setBounds (playerPanel->getLocalBounds());
+            playerOverlay->refreshMapped();
+        }
+        session.control->lastLearnMessage = {};
+        repaint();
+    }
+
     bool MainComponent::handleKey (const juce::KeyPress& k)
     {
+        // learn en attente : la touche pressée est assignée à l'élément choisi
+        if (session.control->learnKey (k)) { session.markDirty(); return true; }
+        if (k.isKeyCode (juce::KeyPress::escapeKey) && learnMode && ! session.control->isLearning()) { setLearnMode (false); return true; }
+        // touches assignées par LEARN (prioritaires : choisies explicitement)
+        if (! learnMode && session.control->handleKey (k)) return true;
         const bool playerTab = playerVisibleForKeys();
         const auto id = Shortcuts::get().find (k);
         auto snap = [this] (ControlTarget::Type t) { ControlTarget c; c.type = t; session.setTargetValue (c, 1.0f, Session::ChangeSource::ui); };
@@ -595,6 +639,7 @@ namespace bal::ui
     //==========================================================================
     void MainComponent::timerCallback()
     {
+        if (playerOverlay != nullptr && playerOverlay->getBounds() != playerPanel->getLocalBounds()) playerOverlay->setBounds (playerPanel->getLocalBounds());
         {
             auto& u = session.uiState;   // l'état de la vue part avec la sauvegarde automatique
             u.setProperty ("view", view, nullptr);
