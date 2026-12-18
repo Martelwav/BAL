@@ -46,7 +46,17 @@ namespace bal::ui
                 if (id <= 0 || id >= multiId) return;
                 track().output = id - 1;
                 track().extraOutputs.store (0);     // choix d'une seule sortie : les sorties de la grille sont retirées
+                // une sortie = une seule piste : les autres pistes qui l'utilisaient la perdent
+                bool stolen = false;
+                for (int u = 0; u < owner.mt.getNumTracks(); ++u)
+                    if (u != index && owner.mt.tracks[(size_t) u].hasOutput (id - 1)) stolen = true;
+                owner.mt.releaseOutputFromOthers (index, id - 1);
                 owner.session.markDirty();
+                if (stolen)
+                {
+                    juce::Component::SafePointer<MultitrackPanel> sp (&owner);
+                    juce::MessageManager::callAsync ([sp] { if (sp != nullptr) sp->rebuildRows(); });
+                }
             };
             input.setTooltip (BAL_TR ("Entrée de la carte son enregistrée sur cette piste"));
             output.setTooltip (BAL_TR ("Sortie de la carte son vers laquelle la piste est renvoyée en lecture (retour console)"));
@@ -202,7 +212,7 @@ namespace bal::ui
                 changed();
             };
             addAndMakeVisible (clearBtn); addAndMakeVisible (diagBtn);
-            setTooltip (BAL_TR ("Clic : brancher / débrancher  ·  glisser : peindre plusieurs cases  ·  SORTIES : une piste peut aller vers plusieurs sorties"));
+            setTooltip (BAL_TR ("Clic : brancher / débrancher  ·  glisser : peindre plusieurs cases  ·  SORTIES : une piste peut aller vers plusieurs sorties, mais une sortie ne reçoit qu'une piste"));
             updateSize();
         }
 
@@ -302,7 +312,11 @@ namespace bal::ui
         void apply (int t, int c)
         {
             auto& tr = mt.tracks[(size_t) t];
-            if (outputs) { if (tr.hasOutput (c) != (paintState == 1)) tr.toggleOutput (c); }
+            if (outputs)
+            {
+                if (tr.hasOutput (c) != (paintState == 1)) tr.toggleOutput (c);
+                if (paintState == 1) mt.releaseOutputFromOthers (t, c);   // une sortie = une seule piste
+            }
             else tr.input = paintState == 1 ? c : (tr.input == c ? -1 : tr.input);
             changed();
         }

@@ -1095,6 +1095,17 @@ static void multitrackHardeningTests (bal::PluginManager& pm)
     s.newSession();
     auto& mt = *s.multitrack;
     const int eid = mt.engineId;
+    {
+        // grille de patch : une piste vers plusieurs sorties, mais une sortie = une seule piste
+        auto& t0 = mt.tracks[0]; auto& t1 = mt.tracks[1];
+        t0.output = 0; t0.extraOutputs.store (0); t1.output = 1; t1.extraOutputs.store (0);
+        t0.toggleOutput (1); mt.releaseOutputFromOthers (0, 1);   // piste 1 -> Out 1 + Out 2
+        const bool ok = t0.hasOutput (0) && t0.hasOutput (1) && ! t1.hasOutput (1) && t1.output == -1;
+        t1.output = 1; mt.releaseOutputFromOthers (1, 1);          // Out 2 rendue à la piste 2
+        check (ok && t1.hasOutput (1) && ! t0.hasOutput (1) && t0.hasOutput (0),
+               juce::String (juce::CharPointer_UTF8 ("Grille de patch : une sortie ne reçoit qu'une seule piste")));
+        t0.output = 0; t1.output = 1; t0.extraOutputs.store (0); t1.extraOutputs.store (0);
+    }
     const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("bal_mt_hard");
     dir.deleteRecursively(); dir.createDirectory();
     auto wavAt = [&] (const juce::String& name, double sr, double secs, std::vector<double> freqs)

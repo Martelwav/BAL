@@ -80,6 +80,12 @@ namespace bal
         juce::String takeName;
         std::array<Track, maxTracks> tracks;
 
+        /** Une sortie ne reçoit qu'une piste : la donner à `track` la retire de toutes les autres pistes. */
+        void releaseOutputFromOthers (int track, int o)
+        {
+            for (int u = 0; u < getNumTracks(); ++u)
+                if (u != track && tracks[(size_t) u].hasOutput (o)) tracks[(size_t) u].toggleOutput (o);
+        }
         int getNumTracks() const                   { return numTracks; }
         void setNumTracks (int n);
         /** Remet le multipiste à l'état d'origine : arrêt, fichiers glissés retirés, 32 pistes nommées

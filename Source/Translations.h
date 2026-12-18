@@ -907,5 +907,6 @@ namespace bal::i18n
         { "mode faible latence refusé par le pilote : ", "low latency mode refused by the driver: " },
         { "réservé au pilote Windows Audio (en ASIO, réglez le buffer dans le panneau du pilote)", "Windows Audio driver only (with ASIO, set the buffer in the driver's panel)" },
         { "échec : ", "failed: " },
+        { "Clic : brancher / débrancher  ·  glisser : peindre plusieurs cases  ·  SORTIES : une piste peut aller vers plusieurs sorties, mais une sortie ne reçoit qu'une piste", "Click: connect / disconnect  ·  drag: paint several cells  ·  OUTPUTS: a track can go to several outputs, but an output takes only one track" },
     };
 }

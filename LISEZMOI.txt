@@ -23,6 +23,8 @@ NOUVEAUTÉS 1.10.2
 - Interface des plugins : quand un plugin refuse un instant d'ouvrir son interface (son ancienne
   fenêtre n'est pas encore fermée), BAL affiche la liste des paramètres puis redemande la vraie
   interface pendant 3 s, au lieu de rester bloqué sur la liste.
+- Multipiste, grille de patch : une piste peut toujours aller vers plusieurs sorties, mais une sortie
+  ne reçoit plus qu'une seule piste (brancher une sortie déjà prise la retire de l'autre piste).
 
 
 NOUVEAUTÉS 1.10.1
