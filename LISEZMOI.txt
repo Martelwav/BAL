@@ -48,6 +48,8 @@ NOUVEAUTÉS 1.10.2
   amortissement des aigus dans la boucle, coupe-bas / haut, dry / wet, sortie).
 - Scan des plugins : le bouton Annuler coupe tout de suite l'analyse en cours (même un plugin Waves qui
   met longtemps), au lieu de rester bloqué. Le plugin interrompu n'est plus mis en liste noire à tort.
+- Menu des plugins : les gros éditeurs (Waves…) se rangent par catégorie (EQ, Dynamics, Reverb…).
+  « Rechercher un plugin… » en bas du menu d'ajout : tapez un nom, un constructeur ou une catégorie.
 - Nouveau plugin BAL Reverb : réverbe algorithmique sans latence (~1 % d'un cœur), presets Hall, Plate,
   Room, Gated Reverb, Vocal Reverb et Drum Reverb ; pré-délai, taille, decay, réflexions, diffusion,
   amortissement, coupe-bas/haut, modulation, porte (gate), largeur, dry/wet.

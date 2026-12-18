@@ -951,5 +951,8 @@ namespace bal::i18n
         { "Analyse : ", "Scanning: " },
         { "Scan des plugins", "Plugin scan" },
         { "Délai stéréo sans latence (temps, feedback, ping-pong, amortissement des aigus)", "Zero-latency stereo delay (time, feedback, ping-pong, HF damping)" },
+        { "Tapez le nom d'un plugin, un constructeur ou une catégorie…", "Type a plugin name, a maker or a category…" },
+        { "Rechercher un plugin", "Search a plugin" },
+        { "Rechercher un plugin…", "Search a plugin…" },
     };
 }

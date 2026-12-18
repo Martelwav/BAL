@@ -1,6 +1,7 @@
 #include "../BalBranding.h"
 #include "PresetDialogs.h"
 #include "SlotStrip.h"
+#include "PluginSearch.h"
 #include "../Plugins/InternalPlugins.h"
 
 namespace bal::ui
@@ -902,6 +903,7 @@ namespace bal::ui
         auto menu = session.pluginManager.buildPluginMenu (1, list);
         juce::Array<juce::File> presets;
         menu.addSeparator();
+        menu.addItem (899998, BAL_TR ("Rechercher un plugin…"));
         menu.addSubMenu (BAL_TR ("Presets de chaîne / rack (avec réglages)"), PresetDialogs::menu (900000, presets));
         branding::addToMenu (menu);
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchor), [&session, rack, index, list, presets] (int r)
@@ -912,16 +914,24 @@ namespace bal::ui
                 session.insertChainPreset (rack->getId(), index, f, errs);
                 PresetDialogs::reportErrors (errs);
             };
+            auto insertDesc = [&session, rack, index] (const juce::PluginDescription& desc)
+            {
+                juce::String err;
+                juce::MouseCursor::showWaitCursor();
+                auto slot = session.insertPlugin (rack->getId(), index, desc, session.pluginManager.shouldSandboxByDefault (desc), err);
+                juce::MouseCursor::hideWaitCursor();
+                if (slot == nullptr)
+                    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, BAL_TR ("Chargement impossible"), desc.name + "\n" + err);
+            };
             if (r == 899999) { PresetDialogs::browse (insertPreset); return; }
+            if (r == 899998)   // recherche : même insertion, plugin choisi dans la liste filtrée
+            {
+                ui::openPluginSearch (list, [insertDesc, list] (int i) { if (juce::isPositiveAndBelow (i, list.size())) insertDesc (list[i]); });
+                return;
+            }
             if (r >= 900000 && r - 900000 < presets.size()) { insertPreset (presets[r - 900000]); return; }
             if (r <= 0 || r - 1 >= list.size()) return;
-            const auto desc = list[r - 1];
-            juce::String err;
-            juce::MouseCursor::showWaitCursor();
-            auto slot = session.insertPlugin (rack->getId(), index, desc, session.pluginManager.shouldSandboxByDefault (desc), err);
-            juce::MouseCursor::hideWaitCursor();
-            if (slot == nullptr)
-                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, BAL_TR ("Chargement impossible"), desc.name + "\n" + err);
+            insertDesc (list[r - 1]);
         });
     }
 }
