@@ -741,6 +741,21 @@ namespace bal
         return 0.0;
     }
 
+    bool AudioPlayer::seekCue (int cueId, double fileSeconds)
+    {
+        auto v = findVoice (cueId);
+        if (v == nullptr || v->media == nullptr) return false;
+        const auto target = (juce::int64) (fileSeconds * v->media->sampleRate);
+        v->seekTo.store (juce::jlimit (v->startSample, juce::jmax (v->startSample, v->endSample - 1), target));
+        return true;
+    }
+
+    void AudioPlayer::playCueFrom (int cueId, double fileSeconds)
+    {
+        playCue (cueId);
+        seekCue (cueId, fileSeconds);
+    }
+
     float AudioPlayer::getLevel (int cueId) const
     {
         if (auto v = findVoice (cueId)) return v->level.exchange (0.0f);
@@ -897,6 +912,18 @@ namespace bal
         auto* dyn = v.cue->dynEqOn.load (std::memory_order_relaxed) ? v.cue->dynEqPtr.load (std::memory_order_acquire) : nullptr;
         const bool volAuto = v.cue->hasVolumeAutomation();
 
+        // déplacement de la tête (clic dans la forme d'onde) : saut + micro-fondu d'entrée anti-clic
+        if (const auto seek = v.seekTo.exchange (-1); seek >= 0)
+        {
+            v.srcPos = seek;
+            for (auto& ip : v.interp) ip.reset();
+            v.volGain = -1.0f;
+            if (! v.fadingOut) { v.env = 0.0f; v.envStep = 1.0f / (float) juce::jmax (32.0, 0.008 * sr); }
+        }
+        // fondu de sortie dessiné sur la forme d'onde : appliqué aussi à la fin naturelle (fichier, sans boucle)
+        const double fadeOutSec = v.cue->kind == AudioCue::Kind::file && ! loop ? v.cue->fadeOut : 0.0;
+        const double fadeOutSrc = fadeOutSec * media.sampleRate;
+
         int done = 0;
         while (done < n)
         {
@@ -963,6 +990,12 @@ namespace bal
                 vg1 = v.cue->volumeGainAt ((double) v.srcPos / media.sampleRate);
                 vg0 = v.volGain >= 0.0f ? v.volGain : v.cue->volumeGainAt (t0);
                 v.volGain = vg1;
+            }
+            if (fadeOutSrc > 1.0)
+            {
+                const float e0 = (float) juce::jlimit (0.0, 1.0, (double) (v.endSample - (v.srcPos - consumed)) / fadeOutSrc);
+                const float e1 = (float) juce::jlimit (0.0, 1.0, (double) (v.endSample - v.srcPos) / fadeOutSrc);
+                vg0 *= e0; vg1 *= e1;
             }
             const float vgStep = (vg1 - vg0) / (float) chunk;
             float peak = 0.0f;

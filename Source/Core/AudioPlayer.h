@@ -225,6 +225,10 @@ namespace bal
 
         bool isPlaying (int cueId) const;
         double getPositionSeconds (int cueId) const;
+        /** Déplace la tête de lecture d'un cue en cours (temps dans le fichier, borné à la zone E..S). */
+        bool seekCue (int cueId, double fileSeconds);
+        /** Lance le cue depuis un endroit du fichier (aperçu depuis la forme d'onde). */
+        void playCueFrom (int cueId, double fileSeconds);
         float getLevel (int cueId) const;
         int getNumPlaying() const;
 
@@ -254,6 +258,7 @@ namespace bal
             std::atomic<int> stopRequestSamples { -1 };  // >= 0 : demande d'arrêt avec fondu de n échantillons
             std::atomic<bool> finished { false };
             std::atomic<double> positionSeconds { 0.0 };
+            std::atomic<juce::int64> seekTo { -1 };      // demande de déplacement de la tête (échantillon du fichier)
             std::atomic<float> level { 0.0f };
             bool restart = false;
             std::atomic<bool> paused { false };

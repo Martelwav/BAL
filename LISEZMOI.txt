@@ -25,6 +25,10 @@ NOUVEAUTÉS 1.10.2
   interface pendant 3 s, au lieu de rester bloqué sur la liste.
 - Multipiste, grille de patch : une piste peut toujours aller vers plusieurs sorties, mais une sortie
   ne reçoit plus qu'une seule piste (brancher une sortie déjà prise la retire de l'autre piste).
+- Lecteur audio, forme d'onde : fondus d'entrée et de sortie à tirer depuis les poignées carrées en
+  haut, dessinés sur la forme d'onde ; le fondu de sortie s'applique aussi à la fin naturelle du
+  fichier. Clic dans la forme d'onde : place la tête de lecture (saut immédiat pendant la lecture,
+  sinon « Écouter » part de là). Les repères E / S se déplacent en les attrapant.
 
 
 NOUVEAUTÉS 1.10.1

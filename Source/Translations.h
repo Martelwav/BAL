@@ -908,5 +908,7 @@ namespace bal::i18n
         { "réservé au pilote Windows Audio (en ASIO, réglez le buffer dans le panneau du pilote)", "Windows Audio driver only (with ASIO, set the buffer in the driver's panel)" },
         { "échec : ", "failed: " },
         { "Clic : brancher / débrancher  ·  glisser : peindre plusieurs cases  ·  SORTIES : une piste peut aller vers plusieurs sorties, mais une sortie ne reçoit qu'une piste", "Click: connect / disconnect  ·  drag: paint several cells  ·  OUTPUTS: a track can go to several outputs, but an output takes only one track" },
+        { "Clic : place la tête de lecture (pendant la lecture : saut immédiat ; sinon « Écouter » part de là). Glissez les repères E / S, et les poignées carrées en haut pour les fondus d'entrée / de sortie. Double-clic : tout le fichier. Ctrl + molette ou + / − : zoom ; molette : défiler.", "Click: sets the playhead (while playing: jumps there; otherwise “Listen” starts from there). Drag the E / S markers, and the square handles at the top for the fade in / fade out. Double-click: whole file. Ctrl + wheel or + / −: zoom; wheel: scroll." },
+        { "fondu ", "fade " },
     };
 }

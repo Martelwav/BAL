@@ -629,6 +629,47 @@ static void playlistTests (bal::PluginManager& pm)
         }
         return seq;
     };
+    {
+        // fondu de sortie dessiné = appliqué à la fin naturelle ; clic dans la forme d'onde = saut de la tête
+        auto lf = dir.getChildFile ("long.wav");
+        {
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (lf.createOutputStream());
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (os.get(), 48000.0, 1, 32, {}, 0));
+            os.release();
+            juce::AudioBuffer<float> b (1, 48000);   // 1 s à 0,5
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, 0.5f);
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+        }
+        auto fc = pl.addCue (lf);
+        waitFor ([&] { return fc->media != nullptr; }, 5000);
+        fc->fadeOut = 0.5;
+        pl.playCue (fc->id);
+        std::vector<float> lv;
+        for (int b = 0; b < 48000 / N + 4; ++b)
+        {
+            out.clear();
+            pl.renderOutput (engine->getId(), out.getArrayOfWritePointers(), 2, N, 48000.0);
+            lv.push_back (out.getSample (0, N / 2));
+        }
+        // 0,25 s avant la fin : à mi-fondu (~0,25) ; 0,6 s du début : encore plein (~0,5)
+        const float mid = lv[(size_t) (0.75 * 48000 / N)], full = lv[(size_t) (0.3 * 48000 / N)];
+        check (std::abs (full - 0.5f) < 0.02f && mid > 0.18f && mid < 0.32f,
+               juce::String (juce::CharPointer_UTF8 ("Fondu de sortie appliqué à la fin naturelle (plein ")) + juce::String (full, 2) + juce::String (juce::CharPointer_UTF8 (", à mi-fondu ")) + juce::String (mid, 2) + ")");
+        pump (50);
+        fc->fadeOut = 0.0;
+        pl.playCue (fc->id);
+        for (int b = 0; b < 4; ++b) { out.clear(); pl.renderOutput (engine->getId(), out.getArrayOfWritePointers(), 2, N, 48000.0); }
+        const bool sought = pl.seekCue (fc->id, 0.8);
+        for (int b = 0; b < 4; ++b) { out.clear(); pl.renderOutput (engine->getId(), out.getArrayOfWritePointers(), 2, N, 48000.0); }
+        const double pos = pl.getPositionSeconds (fc->id);
+        check (sought && pos > 0.8 && pos < 0.9,
+               juce::String (juce::CharPointer_UTF8 ("Clic dans la forme d'onde : la tête saute à 0,8 s (position ")) + juce::String (pos, 3) + " s)");
+        pl.stopAll (0.0);
+        for (int b = 0; b < 4; ++b) { out.clear(); pl.renderOutput (engine->getId(), out.getArrayOfWritePointers(), 2, N, 48000.0); }
+        pump (50);
+        pl.removeCue (fc->id);
+    }
     auto c = pl.addPlaylistCue (files);
     waitFor ([&] { return c->media != nullptr; }, 5000);
     pl.playCue (c->id);

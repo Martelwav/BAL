@@ -39,7 +39,7 @@ namespace bal::ui
         Waveform (PlayerPanel& o) : owner (o), thumb (512, o.session.player->getFormats(), cache)
         {
             thumb.addChangeListener (this);
-            setTooltip (BAL_TR ("Glissez les repères E (entrée) et S (sortie). Clic : place le repère le plus proche. Double-clic : tout le fichier. Ctrl + molette ou + / − : zoom ; molette : défiler."));
+            setTooltip (BAL_TR ("Clic : place la tête de lecture (pendant la lecture : saut immédiat ; sinon « Écouter » part de là). Glissez les repères E / S, et les poignées carrées en haut pour les fondus d'entrée / de sortie. Double-clic : tout le fichier. Ctrl + molette ou + / − : zoom ; molette : défiler."));
             zoomInBtn.onClick = [this] { zoomAround (viewStart + viewLength() * 0.5, 0.5); };
             zoomOutBtn.onClick = [this] { zoomAround (viewStart + viewLength() * 0.5, 2.0); };
             zoomFitBtn.onClick = [this] { zoom = 1.0; viewStart = 0.0; repaint(); };
@@ -106,6 +106,7 @@ namespace bal::ui
                 thumb.setSource (new juce::FileInputSource (file));
                 zoom = 1.0; viewStart = 0.0;
             }
+            cursor = -1.0;
             repaint();
         }
 
@@ -146,6 +147,53 @@ namespace bal::ui
                 g.drawText (label, flag, juce::Justification::centred);
             };
             const auto visible = [&] (double t) { return t >= viewStart - 1.0e-6 && t <= viewStart + viewLength() + 1.0e-6; };
+            // fondus d'entrée / de sortie dessinés sur la forme d'onde, poignées carrées en haut
+            {
+                const double endT = cue->outPoint > 0 ? juce::jmin (cue->outPoint, len) : len;
+                const float xfi = timeToX (cue->inPoint + cue->fadeIn), xfo = timeToX (endT - cue->fadeOut);
+                auto shade = [&] (float xa, float xb, bool rising)
+                {
+                    if (xb - xa < 0.5f) return;
+                    juce::Path p;
+                    p.startNewSubPath (xa, area.getY());
+                    p.lineTo (xb, area.getY());
+                    if (rising) { p.lineTo (xa, area.getBottom()); }
+                    else        { p.lineTo (xb, area.getBottom()); }
+                    p.closeSubPath();
+                    g.setColour (col::bg.withAlpha (0.55f));
+                    g.fillPath (p);
+                    g.setColour (col::text.withAlpha (0.8f));
+                    if (rising) g.drawLine (xa, area.getBottom(), xb, area.getY(), 1.6f);
+                    else        g.drawLine (xa, area.getY(), xb, area.getBottom(), 1.6f);
+                };
+                if (cue->fadeIn > 0.0)  shade (xin, xfi, true);
+                if (cue->fadeOut > 0.0) shade (xfo, xout, false);
+                auto handle = [&] (float x, bool active)
+                {
+                    auto h = juce::Rectangle<float> (10.0f, 10.0f).withCentre ({ x, handleY (x) });
+                    g.setColour (active ? col::accent : col::text);
+                    g.fillRect (h);
+                    g.setColour (col::bg);
+                    g.drawRect (h, 1.0f);
+                };
+                if (visible (cue->inPoint + cue->fadeIn)) handle (xfi, dragging == 3);
+                if (visible (endT - cue->fadeOut))       handle (xfo, dragging == 4);
+                if (dragging == 3 || dragging == 4)
+                {
+                    g.setColour (col::text);
+                    g.setFont (uiFont (11.0f, true));
+                    const float x = dragging == 3 ? xfi : xfo;
+                    g.drawText (BAL_TR ("fondu ") + juce::String (dragging == 3 ? cue->fadeIn : cue->fadeOut, 2) + " s",
+                                juce::Rectangle<int> ((int) x - 60, (int) area.getY() + 12, 120, 14), juce::Justification::centred);
+                }
+            }
+            // curseur d'écoute (hors lecture)
+            if (cursor >= 0.0 && visible (cursor) && ! owner.session.player->isPlaying (cue->id))
+            {
+                g.setColour (col::text.withAlpha (0.8f));
+                const float xc = timeToX (cursor);
+                for (float y = r.getY(); y < r.getBottom(); y += 6.0f) g.fillRect (xc - 0.75f, y, 1.5f, 3.0f);
+            }
             if (visible (cue->inPoint)) marker (xin, col::accent, "E");
             if (visible (cue->outPoint > 0 ? juce::jmin (cue->outPoint, len) : len)) marker (xout, col::red, "S");
 
@@ -219,9 +267,25 @@ namespace bal::ui
         {
             if (cue == nullptr || thumb.getTotalLength() <= 0.0) return;
             if (volBtn.getToggleState()) { volMouseDown (e); return; }
-            const float xin = timeToX (cue->inPoint), xout = timeToX (cue->outPoint > 0 ? cue->outPoint : thumb.getTotalLength());
-            dragging = std::abs (e.x - xin) <= std::abs (e.x - xout) ? 1 : 2;
-            if (e.mods.isShiftDown()) dragging = 2;
+            const double len = thumb.getTotalLength();
+            const double endT = cue->outPoint > 0 ? juce::jmin (cue->outPoint, len) : len;
+            const float xin = timeToX (cue->inPoint), xout = timeToX (endT);
+            const float xfi = timeToX (cue->inPoint + cue->fadeIn), xfo = timeToX (endT - cue->fadeOut);
+            // poignées de fondu (carrés en haut de la forme d'onde)
+            {
+                const float di = e.position.getDistanceFrom ({ xfi, handleY (xfi) }), dfo = e.position.getDistanceFrom ({ xfo, handleY (xfo) });
+                if (juce::jmin (di, dfo) <= 10.0f) { dragging = di <= dfo ? 3 : 4; mouseDrag (e); return; }
+            }
+            // repères E / S : il faut les attraper (drapeau ou trait)
+            const float dIn = std::abs (e.position.x - xin), dOut = std::abs (e.position.x - xout);
+            if (juce::jmin (dIn, dOut) <= 8.0f || e.mods.isShiftDown())
+            {
+                dragging = e.mods.isShiftDown() ? 2 : (dIn <= dOut ? 1 : 2);
+                mouseDrag (e);
+                return;
+            }
+            // ailleurs : la tête de lecture
+            dragging = 5;
             mouseDrag (e);
         }
 
@@ -246,6 +310,24 @@ namespace bal::ui
             const double len = thumb.getTotalLength();
             const double t = juce::jlimit (0.0, len, xToTime ((float) e.x));
             const double out = cue->outPoint > 0 ? cue->outPoint : len;
+            if (dragging == 3 || dragging == 4)
+            {
+                const double dur = juce::jmax (0.0, out - cue->inPoint);
+                if (dragging == 3) cue->fadeIn  = juce::jlimit (0.0, juce::jmin (20.0, dur - cue->fadeOut), t - cue->inPoint);
+                else               cue->fadeOut = juce::jlimit (0.0, juce::jmin (20.0, dur - cue->fadeIn), out - t);
+                if (cue->fadeIn < 0.02) cue->fadeIn = 0.0;
+                if (cue->fadeOut < 0.02) cue->fadeOut = 0.0;
+                repaint();
+                if (onChanged) onChanged();
+                return;
+            }
+            if (dragging == 5)
+            {
+                cursor = juce::jlimit (cue->inPoint, juce::jmax (cue->inPoint, out - 0.01), t);
+                owner.session.player->seekCue (cue->id, cursor);   // en lecture : saut immédiat
+                repaint();
+                return;
+            }
             if (dragging == 1) cue->inPoint = juce::jlimit (0.0, juce::jmax (0.0, out - 0.05), t);
             else cue->outPoint = juce::jlimit (cue->inPoint + 0.05, len, t) >= len - 0.001 ? 0.0 : juce::jlimit (cue->inPoint + 0.05, len, t);
             repaint();
@@ -256,8 +338,9 @@ namespace bal::ui
         {
             if (volDrag >= 0) { volDrag = -1; owner.session.markDirty(); repaint(); return; }
             if (cue != nullptr && dragging == 1) owner.session.player->reload (*cue); // la tête en RAM suit le point d'entrée
-            if (cue != nullptr && dragging != 0) owner.session.markDirty();
+            if (cue != nullptr && dragging != 0 && dragging != 5) owner.session.markDirty();
             dragging = 0;
+            repaint();
         }
 
         void mouseDoubleClick (const juce::MouseEvent& e) override
@@ -269,6 +352,9 @@ namespace bal::ui
             }
             resetPoints();
         }
+
+        /** Position choisie à la souris (temps du fichier), -1 si aucune : « Écouter » part de là. */
+        double getCursor() const { return cursor; }
 
         void resetPoints()
         {
@@ -282,6 +368,12 @@ namespace bal::ui
         }
 
     private:
+        /** Hauteur des poignées de fondu : en haut, sous les boutons zoom / volume quand elles passent dessous. */
+        float handleY (float x) const
+        {
+            const float top = getLocalBounds().toFloat().reduced (2.0f, 14.0f).getY() + 5.0f;
+            return x > (float) volBtn.getX() - 8.0f ? (float) volBtn.getBottom() + 8.0f : top;
+        }
         juce::Rectangle<float> envArea() const { return getLocalBounds().toFloat().reduced (2.0f, 14.0f).withTrimmedTop (18.0f); }
         static constexpr float envTopDb = 6.0f;
         float dbToY (float db) const
@@ -366,7 +458,8 @@ namespace bal::ui
         juce::AudioThumbnail thumb;
         juce::File file;
         std::shared_ptr<AudioCue> cue;
-        int dragging = 0;
+        int dragging = 0;   // 1 E, 2 S, 3 fondu d'entrée, 4 fondu de sortie, 5 tête de lecture
+        double cursor = -1.0;
     };
 
     //==========================================================================
@@ -1292,7 +1385,11 @@ namespace bal::ui
             times.setJustificationType (juce::Justification::centredRight);
             addAndMakeVisible (times);
             addAndMakeVisible (wave);
-            wave.onChanged = [this] { updateTimes(); owner.list->update(); owner.repaintPads(); };
+            wave.onChanged = [this]
+            {
+                updateTimes(); owner.list->update(); owner.repaintPads();
+                if (cue) { fadeIn.setValue (cue->fadeIn, juce::dontSendNotification); fadeOut.setValue (cue->fadeOut, juce::dontSendNotification); }
+            };
             addChildComponent (plBox);
             plBox.onChanged = [this] { owner.list->update(); owner.repaintPads(); };
 
@@ -1318,8 +1415,8 @@ namespace bal::ui
             gain.onValueChange = [this] { if (cue) { cue->gainDb.store ((float) gain.getValue()); changed(); } };
             fadeIn.setRange (0.0, 20.0, 0.05); fadeIn.setSkewFactorFromMidPoint (2.0); fadeIn.setTextValueSuffix (" s");
             fadeOut.setRange (0.0, 20.0, 0.05); fadeOut.setSkewFactorFromMidPoint (2.0); fadeOut.setTextValueSuffix (" s");
-            fadeIn.onValueChange = [this] { if (cue) { cue->fadeIn = fadeIn.getValue(); changed(); } };
-            fadeOut.onValueChange = [this] { if (cue) { cue->fadeOut = fadeOut.getValue(); changed(); } };
+            fadeIn.onValueChange = [this] { if (cue) { cue->fadeIn = fadeIn.getValue(); changed(); wave.repaint(); } };
+            fadeOut.onValueChange = [this] { if (cue) { cue->fadeOut = fadeOut.getValue(); changed(); wave.repaint(); } };
             loop.onClick = [this] { if (cue) { cue->loop = loop.getToggleState(); changed(); } };
             styleToggle (loop, col::accent);
             follow.onChange = [this]
@@ -1346,7 +1443,12 @@ namespace bal::ui
                 wave.repaint();
                 changed();
             };
-            playBtn.onClick = [this] { if (cue) owner.session.player->playCue (cue->id); };
+            playBtn.onClick = [this]
+            {
+                if (! cue) return;
+                if (wave.getCursor() >= 0.0 && cue->kind == AudioCue::Kind::file) owner.session.player->playCueFrom (cue->id, wave.getCursor());
+                else owner.session.player->playCue (cue->id);
+            };
             stopBtn.onClick = [this] { if (cue) owner.session.player->stopCue (cue->id); };
             resetBtn.onClick = [this] { wave.resetPoints(); };
             assignBtn.onClick = [this] { showAssignMenu(); };
