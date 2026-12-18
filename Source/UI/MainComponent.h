@@ -231,7 +231,82 @@ namespace bal::ui
         juce::TextButton reattachBtn { BAL_TR ("Rattacher le lecteur ici") };
         int view = 0;
         juce::Label footerLeft, footerCentre;
-        juce::TextButton langBtn, remoteBtn;
+        DrawnIconButton langBtn, remoteBtn;
+        TargetButton panicBtn { session, "PANIC" };
+        bool advanced = true;   // mode avancé (timeline, snapshots, timecode, mélange de cartes)
+
+        /** Barre du haut : CPU de l'ordinateur et latence entrée › sortie, toujours visibles. */
+        class TopPerf : public juce::Component, public juce::SettableTooltipClient
+        {
+        public:
+            void set (const juce::String& cpuCaption, float cpu, double latencyMs)
+            {
+                if (cpuCaption == caption && std::abs (cpu - cpuLoad) < 0.005f && std::abs (latencyMs - lat) < 0.05) return;
+                caption = cpuCaption; cpuLoad = cpu; lat = latencyMs; repaint();
+            }
+            bool stacked = false;   // barre du haut serrée : une seule tuile, CPU au-dessus de la latence
+            void paint (juce::Graphics& g) override
+            {
+                auto r = getLocalBounds().toFloat();
+                const auto cc = cpuLoad < 0.0f ? col::dim : cpuLoad > 0.85f ? col::red : cpuLoad > 0.6f ? col::orange : col::green;
+                const auto lc = lat > 20.0 ? col::orange : col::green;
+                if (stacked)
+                {
+                    g.setColour (col::field);
+                    g.fillRoundedRectangle (r, 5.0f);
+                    g.setColour (col::line);
+                    g.drawRoundedRectangle (r.reduced (0.5f), 5.0f, 1.0f);
+                    auto in = r.reduced (8.0f, 4.0f);
+                    auto row = [&] (juce::Rectangle<float> a, const juce::String& cap, const juce::String& val, juce::Colour c)
+                    {
+                        g.setColour (col::dim);
+                        g.setFont (uiFont (10.5f, true));
+                        g.drawText (cap, a, juce::Justification::centredLeft, true);
+                        g.setColour (c);
+                        g.setFont (monoFont (15.0f));
+                        g.drawText (val, a, juce::Justification::centredRight, true);
+                    };
+                    row (in.removeFromTop (in.getHeight() / 2.0f), caption, cpuLoad < 0.0f ? juce::String ("?") : juce::String (juce::roundToInt (cpuLoad * 100.0f)) + " %", cc);
+                    row (in, latCaption, juce::String (lat, 1) + " ms", lc);
+                    g.setColour (cc);
+                    g.fillRect (r.reduced (6.0f, 0).removeFromBottom (2.0f).withWidth ((r.getWidth() - 12.0f) * juce::jlimit (0.0f, 1.0f, cpuLoad)));
+                    return;
+                }
+                const float w = (r.getWidth() - 6.0f) / 2.0f;
+                auto tile = [&] (juce::Rectangle<float> t, const juce::String& cap, const juce::String& val, float load, juce::Colour c)
+                {
+                    g.setColour (col::field);
+                    g.fillRoundedRectangle (t, 5.0f);
+                    g.setColour (col::line);
+                    g.drawRoundedRectangle (t.reduced (0.5f), 5.0f, 1.0f);
+                    auto in = t.reduced (8.0f, 4.0f);
+                    g.setColour (col::dim);
+                    g.setFont (uiFont (10.5f, true));
+                    g.drawText (cap, in.removeFromTop (13.0f), juce::Justification::centredLeft, true);
+                    if (load >= 0.0f)
+                    {
+                        auto bar = in.removeFromBottom (4.0f);
+                        g.setColour (col::line);
+                        g.fillRoundedRectangle (bar, 2.0f);
+                        g.setColour (c);
+                        g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * juce::jlimit (0.0f, 1.0f, load)), 2.0f);
+                        in.removeFromBottom (2.0f);
+                    }
+                    g.setColour (c);
+                    g.setFont (monoFont (juce::jmin (20.0f, in.getHeight())));
+                    g.drawText (val, in, juce::Justification::centredLeft, true);
+                };
+                tile (r.withWidth (w), caption, cpuLoad < 0.0f ? juce::String ("?") : juce::String (juce::roundToInt (cpuLoad * 100.0f)) + " %",
+                      juce::jmax (0.0f, cpuLoad), cc);
+                tile (r.withTrimmedLeft (w + 6.0f), latCaption, juce::String (lat, 1) + " ms", -1.0f, lc);
+            }
+            juce::String latCaption;
+        private:
+            juce::String caption { "CPU" };
+            float cpuLoad = -1.0f;
+            double lat = 0.0;
+        };
+        TopPerf topPerf;
         PanelToggle bottomToggle { PanelToggle::Edge::bottom, BAL_TR ("TIMELINE · MAPPINGS · PERFORMANCES · JOURNAL") },
                     snapsToggle { PanelToggle::Edge::right, "SNAPSHOTS" },
                     tcToggle { PanelToggle::Edge::topRight, "TIMECODE" };

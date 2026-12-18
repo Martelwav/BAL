@@ -67,6 +67,8 @@ namespace bal::ui
         }
         void refresh();
         void rebuildIo();
+        void rebuildInEngines();
+        bool mixDevices = false;
         void paint (juce::Graphics&) override;
         void resized() override;
 
@@ -74,7 +76,7 @@ namespace bal::ui
         Session& session;
         std::shared_ptr<Rack> rack;
         juce::Label nameEdit;
-        juce::ComboBox channels, engineBox;
+        juce::ComboBox channels, engineBox, inEngineBox;
         juce::OwnedArray<juce::ComboBox> inputs;
         juce::OwnedArray<juce::TextButton> outputs;     // menu à cases : plusieurs sorties par canal
         void showOutputMenu (int channel);

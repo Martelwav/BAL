@@ -666,6 +666,44 @@ static void bridgeTests()
                + juce::String (br.correctionPpm.load(), 0) + " ppm, latence " + juce::String (1000.0 * br.getLatencySamples() / cs.dstNom, 1)
                + " ms" + (glitches ? BAL_TR (" — DÉCROCHAGES : ") + juce::String (glitches) : juce::String()));
     }
+
+    // Gigue forte (pilote Windows / USB) : blocs source qui arrivent par paquets avec jusqu'à 8 ms de retard.
+    // Le pont doit agrandir sa consigne tout seul puis ne plus décrocher.
+    {
+        bal::ClockBridge br (1, 2, 1, 48000.0, 48000.0, 64, 64);
+        const int lat0 = br.getLatencySamples();
+        const double srcReal = 48000.0 * (1.0 + 150e-6);
+        juce::AudioBuffer<float> sb (1, 64);
+        sb.clear();
+        double ts = 0.0, td = 0.0, held = 0.0;
+        juce::Random rnd (42);
+        int glitchesLate = 0, before = 0;
+        const double total = 120.0;
+        while (td < total)
+        {
+            // toutes les ~50 ms, la source est retenue de 2 à 8 ms puis livre ses blocs d'un coup
+            if (held <= 0.0 && rnd.nextFloat() < 0.0013f) held = 0.002 + 0.006 * rnd.nextDouble();
+            const double due = ts + held;
+            if (due <= td)
+            {
+                br.write (sb.getArrayOfReadPointers(), 1, 64, td);
+                ts += 64 / srcReal;
+                if (ts + 64 / srcReal > due) held = 0.0;   // paquet livré
+            }
+            else
+            {
+                br.read (64, td);
+                if (td > 40.0 && before == 0) before = br.underruns.load() + br.resyncs.load() + 1;
+                td += 64 / 48000.0;
+            }
+        }
+        glitchesLate = br.underruns.load() + br.resyncs.load() + 1 - before;
+        const int lat1 = br.getLatencySamples();
+        check (glitchesLate == 0 && lat1 > lat0 && lat1 < 48000 / 10,
+               juce::String (juce::CharPointer_UTF8 ("Pont d'horloge, gigue jusqu'à 8 ms : consigne agrandie toute seule (")) + juce::String (1000.0 * lat0 / 48000.0, 1)
+               + " > " + juce::String (1000.0 * lat1 / 48000.0, 1) + juce::String (juce::CharPointer_UTF8 (" ms), 0 décrochage après adaptation"))
+               + (glitchesLate ? " (" + juce::String (glitchesLate) + ")" : juce::String()));
+    }
 }
 
 
@@ -1297,6 +1335,23 @@ static void playerPauseTests (bal::PluginManager& pm)
     pl.pauseAll(); render (6);
     pl.stopAll (1.0); render (4); pump (100);
     check (pl.getNumPlaying() == 0, BAL_TR ("STOP pendant la pause : sons arrêtés"));
+
+    // PANIC : coupe le lecteur tout de suite, racks vidés puis de nouveau actifs
+    {
+        auto rk = s.addRack (engine->getId(), "Panic", 2);
+        juce::String err;
+        auto eq = s.insertPlugin (rk->getId(), -1, bal::InternalPlugins::makeDescription ("BAL EQ8"), false, err);
+        pl.playCue (c->id);
+        render (10);
+        const bool wasPlaying = lastPk > 0.1f;
+        s.panic();
+        render (3); pump (100);
+        bal::ControlTarget t; t.type = bal::ControlTarget::Type::panic;
+        check (wasPlaying && pl.getNumPlaying() == 0 && lastPk < 1.0e-6f && eq != nullptr && eq->isLoaded()
+               && rk->getSlots().size() == 1 && t.isTrigger() && ! s.describeTarget (t).isEmpty(),
+               juce::String (juce::CharPointer_UTF8 ("PANIC : lecteur coupé net, plugins des racks vidés et toujours chargés")));
+        s.removeRack (rk->getId());
+    }
     f.deleteFile();
 }
 

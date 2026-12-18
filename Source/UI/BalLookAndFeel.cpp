@@ -302,7 +302,17 @@ namespace bal::ui
             }
             g.setColour (i == selected ? col::text : col::dim);
             g.setFont (uiFont (15.0f, true));
-            g.drawText (labels[i], juce::Rectangle<float> (r.getX() + 2.0f + w * i, r.getY(), w, r.getHeight()), juce::Justification::centred);
+            auto cell = juce::Rectangle<float> (r.getX() + 2.0f + w * i, r.getY(), w, r.getHeight());
+            if (drawIcon)
+            {
+                const float tw = textWidth (g.getCurrentFont(), labels[i]);
+                const float ih = cell.getHeight() * 0.62f, iw = ih * 1.3f, gap = 7.0f;
+                const float x = cell.getCentreX() - (iw + gap + tw) / 2.0f;
+                drawIcon (g, i, { x, cell.getCentreY() - ih / 2.0f, iw, ih });
+                g.setColour (i == selected ? col::text : col::dim);
+                g.drawText (labels[i], juce::Rectangle<float> (x + iw + gap, cell.getY(), tw + 4.0f, cell.getHeight()), juce::Justification::centredLeft);
+            }
+            else g.drawText (labels[i], cell, juce::Justification::centred);
         }
     }
 

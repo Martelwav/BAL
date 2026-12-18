@@ -1255,55 +1255,55 @@ namespace bal::ui
         void resized() override
         {
             auto r = getLocalBounds().reduced (12, 8);
-            auto top = r.removeFromTop (24);
-            title.setBounds (top.removeFromLeft (170));
-            stopBtn.setBounds (top.removeFromRight (70));
+            auto top = r.removeFromTop (34);
+            title.setBounds (top.removeFromLeft (190));
+            stopBtn.setBounds (top.removeFromRight (90));
             top.removeFromRight (6);
-            playBtn.setBounds (top.removeFromRight (90));
+            playBtn.setBounds (top.removeFromRight (120));
             top.removeFromRight (6);
-            resetBtn.setBounds (top.removeFromRight (130));
+            resetBtn.setBounds (top.removeFromRight (150));
             top.removeFromRight (6);
-            fxBtn.setBounds (top.removeFromRight (110));
+            fxBtn.setBounds (top.removeFromRight (130));
             top.removeFromRight (6);
-            assignBtn.setBounds (top.removeFromRight (110));
+            assignBtn.setBounds (top.removeFromRight (130));
             r.removeFromTop (6);
             auto wl = r.removeFromTop (16);
             times.setBounds (wl.removeFromRight (380));
             lWave.setBounds (wl);
-            wave.setBounds (r.removeFromTop (juce::jlimit (56, 140, r.getHeight() - 4 * 44 - 8)));
+            wave.setBounds (r.removeFromTop (juce::jlimit (56, 140, r.getHeight() - 4 * 54 - 8)));
             r.removeFromTop (8);
 
             auto field = [&] (juce::Rectangle<int>& row, int w, juce::Label& l, juce::Component& c)
             {
                 auto a = row.removeFromLeft (w);
                 row.removeFromLeft (10);
-                l.setBounds (a.removeFromTop (15));
-                c.setBounds (a.withHeight (26));
+                l.setBounds (a.removeFromTop (16));
+                c.setBounds (a.withHeight (34));
             };
-            auto row1 = r.removeFromTop (44);
+            auto row1 = r.removeFromTop (54);
             field (row1, 230, lName, name);
-            fileBtn.setBounds (row1.removeFromLeft (100).withTrimmedTop (15).withHeight (26));
+            fileBtn.setBounds (row1.removeFromLeft (120).withTrimmedTop (16).withHeight (34));
             row1.removeFromLeft (10);
-            colourBtn.setBounds (row1.removeFromLeft (80).withTrimmedTop (15).withHeight (26));
+            colourBtn.setBounds (row1.removeFromLeft (90).withTrimmedTop (16).withHeight (34));
             row1.removeFromLeft (10);
-            loop.setBounds (row1.removeFromLeft (100).withTrimmedTop (15).withHeight (26));
+            loop.setBounds (row1.removeFromLeft (120).withTrimmedTop (16).withHeight (34));
             row1.removeFromLeft (10);
-            fileLabel.setBounds (row1.withTrimmedTop (15).withHeight (26));
+            fileLabel.setBounds (row1.withTrimmedTop (16).withHeight (34));
 
-            auto row2 = r.removeFromTop (44);
+            auto row2 = r.removeFromTop (54);
             field (row2, 150, lEngine, engine);
             field (row2, 200, lOut, outputs);
             field (row2, 220, lGain, gain);
 
-            auto row3 = r.removeFromTop (44);
+            auto row3 = r.removeFromTop (54);
             field (row3, 170, lFadeIn, fadeIn);
             field (row3, 170, lFadeOut, fadeOut);
             field (row3, 240, lFollow, follow);
 
-            auto row4 = r.removeFromTop (44);
+            auto row4 = r.removeFromTop (54);
             field (row4, 240, lSnap, snapshot);
-            lNote.setBounds (row4.removeFromTop (15));
-            note.setBounds (row4.withHeight (26));
+            lNote.setBounds (row4.removeFromTop (16));
+            note.setBounds (row4.withHeight (34));
         }
 
     private:
@@ -1961,7 +1961,7 @@ namespace bal::ui
             noteArea = r.removeFromTop (standbyNote.containsAnyOf ("\r\n") || standbyNote.length() > 70 ? 64 : 44);
         }
         r.removeFromTop (8);
-        inspector->setBounds (r.removeFromBottom (juce::jlimit (330, 430, r.getHeight() * 11 / 20)));
+        inspector->setBounds (r.removeFromBottom (juce::jlimit (380, 500, r.getHeight() * 12 / 20)));
         r.removeFromBottom (8);
         listCaption.setBounds (r.removeFromTop (18));
         list->setBounds (r);

@@ -1,4 +1,4 @@
-BAL — La Boîte A Live 1.8.9
+BAL — La Boîte A Live 1.9.0
 made by French AV
 
 Hôte de plugins pour le spectacle vivant, gratuit et open source (AGPLv3).
@@ -7,7 +7,7 @@ Logiciel fourni tel quel : testez-le avant votre premier show.
 
 INSTALLATION
 ------------
-Windows : lancez « Installer BAL 1.8.9.exe ». Aucun droit administrateur n'est nécessaire.
+Windows : lancez « Installer BAL 1.9.0.exe ». Aucun droit administrateur n'est nécessaire.
   Le logiciel n'est pas signé : si Windows affiche « Windows a protégé votre ordinateur »,
   cliquez sur « Informations complémentaires » puis « Exécuter quand même ».
 Mac : ouvrez l'archive, glissez « La Boite A Live » dans Applications.
@@ -17,6 +17,23 @@ Mac : ouvrez l'archive, glissez « La Boite A Live » dans Applications.
 Une session de démonstration (racks, snapshots, cue list, pads et sons) est fournie :
 Windows : Documents\BAL\Exemples\Demo_Concert.bal      Mac : dans l'image disque / l'archive.
 
+
+NOUVEAUTÉS 1.9.0
+----------------
+- Mode simple / avancé (Réglages > Affichage, ou Menu) : le mode simple garde les racks, le lecteur
+  audio et le multipiste ; le mode avancé ajoute la timeline et les cues, les snapshots, le timecode,
+  les mappings / performances / journal et le mélange de cartes son. Rien n'est supprimé.
+- Mode avancé : un rack peut prendre ses entrées sur un moteur (une carte son) et sortir sur un autre.
+  BAL synchronise les horloges (rééchantillonnage adaptatif, fréquences différentes acceptées), mesure
+  la gigue des deux pilotes, agrandit tout seul son buffer après un décrochage et compte la latence
+  ajoutée dans celle du rack.
+- Barre du haut : CPU de l'ordinateur et latence entrée › sortie toujours affichés, bouton PANIC
+  (coupe tous les sons, vide les réverbs / delays ; Ctrl/Cmd+Maj+Échap, MIDI / OSC learn, /bal/panic).
+- Langue : « Français » avec sa baguette, « English » avec son drapeau ; boutons télécommande et
+  langue plus grands ; logo French AV en bas à droite.
+- Lecteur audio : boutons et champs de l'inspecteur plus grands.
+- Correctif : certains réglages (langue, mode…) pouvaient être perdus à la fermeture (deux fichiers de
+  réglages concurrents).
 
 NOUVEAUTÉS 1.8.9
 ----------------

@@ -34,6 +34,7 @@ namespace bal::ui
     {
         setOpaque (true);
         setWantsKeyboardFocus (true);
+        advanced = AppSettings::advanced();
 
         newBtn.onClick = [this] { if (! blockedByLiveLock (&newBtn)) newSession(); };
         openBtn.onClick = [this] { if (! blockedByLiveLock (&openBtn)) openSession(); };
@@ -118,7 +119,12 @@ namespace bal::ui
         topArea.addAndMakeVisible (snapshots);
 
         footerLeft.setText ("BAL " + juce::String (BAL_VERSION_STRING) + BAL_TR ("  ·  La Boîte A Live  ·  logiciel libre (AGPLv3)"), juce::dontSendNotification);
-        langBtn.setButtonText (bal::isEnglish() ? juce::String (juce::CharPointer_UTF8 ("FR · Français")) : juce::String (juce::CharPointer_UTF8 ("EN · English")));
+        langBtn.setButtonText (bal::isEnglish() ? juce::String (juce::CharPointer_UTF8 ("Français")) : juce::String ("English"));
+        langBtn.fontSize = 15.0f;
+        langBtn.drawIcon = [] (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour)
+        {
+            if (bal::isEnglish()) branding::drawBaguette (g, r); else branding::drawUkFlag (g, r);
+        };
         langBtn.setTooltip (bal::isEnglish() ? juce::String ("Switch the interface to French")
                                               : juce::String (juce::CharPointer_UTF8 ("Passer l'interface en anglais (English)")));
         langBtn.onClick = []
@@ -132,19 +138,33 @@ namespace bal::ui
         addAndMakeVisible (langBtn);
         remoteBtn.setTooltip (BAL_TR ("Télécommande sur téléphone / tablette : GO, cues, pads, snapshots, mutes (QR code à scanner)"));
         remoteBtn.onClick = [this] { SettingsWindow::show (session, 7); };
+        remoteBtn.fontSize = 14.0f;
+        remoteBtn.drawIcon = [] (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour c) { branding::drawPhone (g, r, c); };
         addAndMakeVisible (remoteBtn);
+
+        // PANIC : toujours accessible (même verrouillé), pilotable en MIDI / OSC (clic droit = learn)
+        panicBtn.target.type = ControlTarget::Type::panic;
+        setButtonStyle (panicBtn, "danger");
+        panicBtn.setTooltip (BAL_TR ("PANIC : coupe tous les sons (lecteur, multipiste) et vide les réverbs / delays des racks  ·  Ctrl/Cmd+Maj+Échap  ·  clic droit : MIDI / OSC learn  ·  OSC /bal/panic"));
+        panicBtn.onClick = [this] { session.panic(); };
+        addAndMakeVisible (panicBtn);
+        topPerf.latCaption = BAL_TR ("ENTRÉE › SORTIE");
+        topPerf.setTooltip (BAL_TR ("Charge CPU de tout l'ordinateur et latence entrée › sortie la plus longue (carte son et plugins compris)"));
+        addAndMakeVisible (topPerf);
 
         // panneaux masquables (état gardé d'une séance à l'autre)
         hideBottom = AppSettings::get().getBoolValue ("ui.hideBottom", false);
         hideSnaps  = AppSettings::get().getBoolValue ("ui.hideSnapshots", false);
         hideTc     = AppSettings::get().getBoolValue ("ui.hideTimecode", false);
+
         bottomToggle.onClick = [this] { togglePanel (0); };
         snapsToggle.onClick  = [this] { togglePanel (1); };
         tcToggle.onClick     = [this] { togglePanel (2); };
         bottomToggle.setTooltip (BAL_TR ("Masquer / afficher la timeline, les mappings, les performances et le journal"));
         snapsToggle.setTooltip (BAL_TR ("Masquer / afficher les snapshots"));
         tcToggle.setTooltip (BAL_TR ("Masquer / afficher le timecode et le transport"));
-        for (auto* t : { &bottomToggle, &snapsToggle, &tcToggle }) addAndMakeVisible (t);
+        // mode simple : timeline / cues, snapshots et timecode masqués (rien n'est supprimé)
+        for (auto* t : { &bottomToggle, &snapsToggle, &tcToggle }) { addChildComponent (t); t->setVisible (advanced); }
         for (auto* l : { &footerLeft, &footerCentre })
         {
             l->setFont (uiFont (12.0f));
@@ -298,17 +318,17 @@ namespace bal::ui
         g.fillRect (footerArea);
         g.setColour (col::line);
         g.fillRect (footerArea.withHeight (1));
-        branding::draw (g, footerArea.toFloat().reduced (12, 0), juce::Justification::centredRight, col::dim, 12.0f);
+        branding::drawFavSignature (g, footerArea.toFloat().reduced (12, 0), col::text.withAlpha (0.3f), 12.0f);
     }
 
     void MainComponent::resized()
     {
         auto r = getLocalBounds();
-        footerArea = r.removeFromBottom (24);
+        footerArea = r.removeFromBottom (32);
         footerLeft.setBounds (footerArea.withWidth (380).withTrimmedLeft (8));
 
-        langBtn.setBounds (footerArea.getRight() - 180 - 104, footerArea.getY() + 3, 100, footerArea.getHeight() - 6);
-        remoteBtn.setBounds (langBtn.getX() - 186, footerArea.getY() + 3, 180, footerArea.getHeight() - 6);
+        langBtn.setBounds (footerArea.getRight() - 150 - 128, footerArea.getY() + 3, 124, footerArea.getHeight() - 6);
+        remoteBtn.setBounds (langBtn.getX() - 246, footerArea.getY() + 3, 240, footerArea.getHeight() - 6);
         footerCentre.setBounds (footerArea.withLeft (footerArea.getX() + 330).withRight (remoteBtn.getX() - 6));
         auto top = r.removeFromTop (topH).reduced (10, 10);
         if (alertBar.isVisible()) alertBar.setBounds (r.removeFromTop (40));
@@ -316,46 +336,57 @@ namespace bal::ui
         top.removeFromLeft (230);
         // largeurs adaptées à la place disponible : le timecode doit toujours rester entier
         const bool narrow = getWidth() < 1500;
+        // mode avancé (timecode + transport en plus) : barre du haut resserrée sous 2200 px
+        const bool compact = narrow || (advanced && ! this->hideTc && getWidth() < 2200);
         menuBtn.setBounds (top.removeFromLeft (narrow ? 78 : 90));
         top.removeFromLeft (8);
         for (auto* b : { &newBtn, &openBtn, &saveBtn }) { b->setBounds (top.removeFromLeft (b == &saveBtn ? (narrow ? 92 : 100) : (narrow ? 76 : 84))); top.removeFromLeft (4); }
         top.removeFromLeft (6);
         settingsBtn.setBounds (top.removeFromLeft (narrow ? 80 : 88));
         top.removeFromLeft (10);
-        lockBtn.setBounds (top.removeFromLeft (narrow ? 96 : 120).reduced (0, 1));
+        lockBtn.setBounds (top.removeFromLeft (compact ? 96 : 120).reduced (0, 1));
         top.removeFromLeft (10);
-        viewSel.setBounds (top.removeFromLeft (narrow ? 330 : 360).withSizeKeepingCentre (narrow ? 330 : 360, 38));
+        viewSel.setBounds (top.removeFromLeft (compact ? 330 : 360).withSizeKeepingCentre (compact ? 330 : 360, 38));
         top.removeFromLeft (10);
 
+        const bool hideTc = this->hideTc || ! advanced;
         tcToggle.collapsed = hideTc;
-        tcToggle.setBounds (top.removeFromRight (hideTc ? 96 : 18).withSizeKeepingCentre (hideTc ? 96 : 18, hideTc ? 30 : 46));
+        if (advanced) tcToggle.setBounds (top.removeFromRight (hideTc ? 96 : 18).withSizeKeepingCentre (hideTc ? 96 : 18, hideTc ? 30 : 46));
         top.removeFromRight (4);
         for (auto* c : std::initializer_list<juce::Component*> { &rewindBtn, &playBtn, &stopBtn, &tcCaption, &tcSource, &tcLabel })
             c->setVisible (! hideTc);
-        auto transport = hideTc ? juce::Rectangle<int>() : top.removeFromRight (narrow ? 180 : 246);
+        auto transport = hideTc ? juce::Rectangle<int>() : top.removeFromRight (narrow ? 180 : compact ? 204 : 246);
         const int tw = transport.getWidth() / 3;
         rewindBtn.setBounds (transport.removeFromLeft (tw).reduced (2, 2));
         playBtn.setBounds (transport.removeFromLeft (tw).reduced (2, 2));
         stopBtn.setBounds (transport.reduced (2, 2));
         if (! hideTc) top.removeFromRight (8);
-        auto tc = hideTc ? juce::Rectangle<int>() : top.removeFromRight (juce::jlimit (170, 236, top.getWidth() / 2));
+        auto tc = hideTc ? juce::Rectangle<int>() : top.removeFromRight (juce::jlimit (170, compact ? 180 : 236, top.getWidth() / 2));
         tcCaption.setBounds (tc.removeFromTop (12));
         tcSource.setBounds (tc.removeFromBottom (13));
         tcLabel.setBounds (tc);
         // police ajustée à la largeur : « 00:00:00:00 » toujours entier
         if (! hideTc) tcLabel.setFont (monoFont (juce::jmin ((float) tc.getHeight() - 2.0f, (float) tc.getWidth() / 7.6f) / textScale));
         top.removeFromRight (12);
+        // CPU + latence (toujours visibles) et PANIC, à gauche du timecode
+        topPerf.stacked = compact;
+        topPerf.setBounds (top.removeFromRight (compact ? 150 : 250).withSizeKeepingCentre (compact ? 150 : 250, 44));
+        top.removeFromRight (8);
+        panicBtn.setBounds (top.removeFromRight (compact ? 76 : 92).withSizeKeepingCentre (compact ? 76 : 92, 40));
+        top.removeFromRight (12);
         auto bannerArea = top;
         cancelLearnBtn.setBounds (bannerArea.removeFromRight (130).reduced (0, 6));
         banner.setBounds (bannerArea.removeFromTop (bannerArea.getHeight() / 2 + 2));
         engineStatus.setBounds (bannerArea);
 
+        const bool hideBottom = this->hideBottom || ! advanced;
+        const bool hideSnaps = this->hideSnaps || ! advanced;
         bottomToggle.collapsed = hideBottom;
         bottom.setVisible (! hideBottom);
         divider->setVisible (! hideBottom);
         if (hideBottom)
         {
-            bottomToggle.setBounds (r.removeFromBottom (24).reduced (8, 2));
+            if (advanced) bottomToggle.setBounds (r.removeFromBottom (24).reduced (8, 2));
             topArea.setBounds (r);
         }
         else
@@ -370,7 +401,7 @@ namespace bal::ui
         snapshots.setVisible (! hideSnaps);
         if (hideSnaps)
         {
-            snapsToggle.setBounds (t.removeFromRight (24).translated (topArea.getX(), topArea.getY()));
+            if (advanced) snapsToggle.setBounds (t.removeFromRight (24).translated (topArea.getX(), topArea.getY()));
         }
         else
         {
@@ -494,6 +525,7 @@ namespace bal::ui
             if (id == "player.stopAll")   { session.player->stopAll (1.0); return true; }
             if (id == "player.go" && playerTab) { session.player->playOrResume(); return true; }
             if (id == "player.pause")    { session.player->togglePause(); return true; }
+            if (id == "app.panic")       { session.panic(); return true; }
             if (id == "tc.playStop" && session.timecode.getSource() == TimecodeManager::Source::internal)
             {
                 if (session.timecode.isRunning()) session.timecode.stop(); else session.timecode.play();
@@ -590,9 +622,9 @@ namespace bal::ui
                 remoteBtn.setColour (juce::TextButton::buttonColourId, on ? col::green.withAlpha (0.55f) : col::panel2);
             }
             const float sys = SystemLoad::get().update();
-            footerCentre.setText (BAL_TR ("CPU ") + systemName() + " " + (sys < 0.0f ? juce::String ("?") : juce::String (juce::roundToInt (sys * 100.0f))) + juce::String::fromUTF8 (" %  ·  ")
-                                  + BAL_TR ("BAL : chaînes ") + juce::String (chains * 100.0f, 1) + BAL_TR (" %  ·  lecteur ") + juce::String (pl * 100.0f, 1)
-                                  + BAL_TR (" %  ·  latence max entrée › sortie ") + juce::String (worst * 1000.0 / sr, 1) + " ms"
+            topPerf.set ("CPU " + systemName().toUpperCase(), sys, worst * 1000.0 / sr);
+            footerCentre.setText (BAL_TR ("BAL : chaînes ") + juce::String (chains * 100.0f, 1) + BAL_TR (" %  ·  lecteur ") + juce::String (pl * 100.0f, 1)
+                                  + " %"
                                   + (session.player->getNumPlaying() > 0 ? BAL_TR ("  ·  lecture : ") + juce::String (session.player->getNumPlaying()) + BAL_TR (" son(s)") : juce::String()),
                                   juce::dontSendNotification);
         }
@@ -847,8 +879,10 @@ namespace bal::ui
             panels.addItem (60, BAL_TR ("Timeline · mappings · journal (bas)"), true, ! hideBottom);
             panels.addItem (61, BAL_TR ("Snapshots (droite)"), true, ! hideSnaps);
             panels.addItem (62, BAL_TR ("Timecode et transport (haut)"), true, ! hideTc);
-            m.addSubMenu (BAL_TR ("Panneaux affichés"), panels);
+            m.addSubMenu (BAL_TR ("Panneaux affichés"), panels, advanced);
         }
+        m.addItem (63, BAL_TR ("Mode avancé (timeline, snapshots, timecode, mélange de cartes)"), true, advanced);
+        m.addItem (64, BAL_TR ("PANIC : couper tout"));
         m.addItem (22, BAL_TR ("Télécommande (téléphone / tablette)…") + (session.remote->isRunning() ? BAL_TR ("  · active") : juce::String()));
         m.addSeparator();
         m.addItem (20, BAL_TR ("Lecteur audio : GO"));
@@ -884,6 +918,11 @@ namespace bal::ui
                 case 21: session.player->stopAll (1.0); break;
                 case 22: SettingsWindow::show (session, 7); break;
                 case 60: case 61: case 62: togglePanel (r - 60); break;
+                case 63:
+                    AppSettings::setAdvanced (! advanced);
+                    if (rebuildUi) juce::MessageManager::callAsync ([] { if (rebuildUi) rebuildUi(); });
+                    break;
+                case 64: session.panic(); break;
                 case 30: PluginManager::getSettingsDirectory().startAsProcess(); break;
                 case 31: session.currentFile.revealToUser(); break;
                 case 40: showAbout(); break;

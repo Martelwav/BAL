@@ -327,6 +327,13 @@ namespace bal
             return true;
         }
 
+        if (parts[0] == "panic")
+        {
+            t.type = ControlTarget::Type::panic;
+            session.setTargetValue (t, 1.0f, Session::ChangeSource::controller);
+            return true;
+        }
+
         if (parts[0] == "cue" && parts.size() >= 2)
         {
             if (parts[1] == "go") t.type = ControlTarget::Type::cueGo;

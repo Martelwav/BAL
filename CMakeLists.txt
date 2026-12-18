@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(BAL VERSION 1.8.9 LANGUAGES C CXX)
+project(BAL VERSION 1.9.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -127,6 +127,7 @@ juce_add_binary_data(BALFonts HEADER_NAME BalFonts.h NAMESPACE BalFonts SOURCES
     Resources/fonts/BarlowCondensed_700.ttf
     Resources/logo_128.png
     Resources/fav_logo.png
+    Resources/fav_mark.png
     Resources/remote.html)
 set_target_properties(BALFonts PROPERTIES POSITION_INDEPENDENT_CODE ON)
 

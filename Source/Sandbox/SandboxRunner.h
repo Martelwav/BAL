@@ -56,6 +56,7 @@ namespace bal
         int getLatencySamples() const override             { return shared != nullptr ? shared->latency.load() : 0; }
 
         void prepare (double sampleRate, int maxBlockSize) override;
+        void flushTails() override                          { prepare (sampleRate, blockSize); }   // le worker refait prepareToPlay
         bool process (float* const* data, int numChannels, int numSamples, juce::MidiBuffer& midi) override;
 
         int getNumParameters() const override;

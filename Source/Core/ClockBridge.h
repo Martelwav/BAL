@@ -15,7 +15,10 @@ namespace bal
           interpolation polyphase) ;
         - une boucle PI ajuste le ratio pour garder le remplissage sur sa consigne : la dérive d'horloge
           est absorbée en douceur (corrections de quelques ppm, inaudibles) ;
-        - il gère aussi des fréquences nominales différentes (44,1 kHz -> 48 kHz…).
+        - il gère aussi des fréquences nominales différentes (44,1 kHz -> 48 kHz…) ;
+        - gigue : l'irrégularité d'arrivée des blocs (pilotes Windows, USB…) est mesurée des deux côtés et la
+          consigne de remplissage s'agrandit pour la couvrir ; après un décrochage, la marge grandit encore
+          (buffer « suffisant » trouvé tout seul). La latence ajoutée est publiée pour la compensation.
 
         Les deux threads audio ne s'attendent jamais l'un l'autre. */
     class ClockBridge
@@ -40,6 +43,9 @@ namespace bal
             // consigne : un bloc source + un bloc destination (en échantillons source) + marge + demi-filtre
             target = (double) sourceBlock + (double) destBlock * nominal
                      + juce::jmax (96.0, 0.5 * ((double) sourceBlock + (double) destBlock * nominal)) + taps / 2;
+            baseTarget = target;
+            maxExtra = 0.25 * srcRate;   // jamais plus de 250 ms de marge ajoutée
+            latency.store ((int) std::round ((target + taps / 2) / nominal));
             buildTable();
         }
 
@@ -75,6 +81,15 @@ namespace bal
                     if (first < n) juce::FloatVectorOperations::clear (d, n - first);
                 }
             }
+            // gigue d'arrivée des blocs source (écart à l'intervalle attendu), pic à décroissance lente
+            const double prevT = lastWriteTime.load (std::memory_order_relaxed);
+            if (prevT > 0.0)
+            {
+                const double expected = (double) lastWriteBlock.load (std::memory_order_relaxed) / srcRate;
+                const double j = std::abs ((nowSeconds - prevT) - expected);
+                const double p = srcJitterPeak.load (std::memory_order_relaxed);
+                srcJitterPeak.store (j > p ? juce::jmin (j, 0.1) : p * 0.9997, std::memory_order_relaxed);
+            }
             lastWriteBlock.store (n, std::memory_order_relaxed);
             lastWriteTime.store (nowSeconds, std::memory_order_relaxed);
             written.store (w + (juce::uint64) n, std::memory_order_release);
@@ -92,6 +107,23 @@ namespace bal
                                                nowSeconds - lastWriteTime.load (std::memory_order_relaxed));
             const double wEst = (double) w + since * srcRate;
             const double needed = (double) n * nominal * 1.02 + taps;
+
+            // gigue côté destination (même mesure) puis consigne = base + couverture de la gigue + marge apprise
+            if (lastReadTime > 0.0)
+            {
+                const double j = std::abs ((nowSeconds - lastReadTime) - (double) lastReadBlock / dstRate);
+                dstJitterPeak = j > dstJitterPeak ? juce::jmin (j, 0.1) : dstJitterPeak * 0.9997;
+            }
+            lastReadTime = nowSeconds; lastReadBlock = n;
+            {
+                const double jitterCover = 2.0 * (srcJitterPeak.load (std::memory_order_relaxed) + dstJitterPeak) * srcRate;
+                const double wanted = baseTarget + juce::jmin (maxExtra, juce::jmax (extraMargin, jitterCover));
+                // la consigne ne monte que par paliers (> 5 %) et ne redescend que lentement : pas de pompage
+                if (wanted > target * 1.05) target = wanted;
+                else if (wanted < target) target = juce::jmax (wanted, target - 0.02 * (double) n);
+                latency.store ((int) std::round ((target + taps / 2) / nominal), std::memory_order_relaxed);
+                targetSamples.store ((float) target, std::memory_order_relaxed);
+            }
 
             if (! locked)
             {
@@ -139,6 +171,8 @@ namespace bal
                 locked = false;
                 lastUnderrunAvail.store ((float) avail);
                 underruns.fetch_add (1, std::memory_order_relaxed);
+                // décrochage en cours de route : marge agrandie (buffer suffisant trouvé tout seul)
+                extraMargin = juce::jmin (maxExtra, juce::jmax (extraMargin * 1.5, extraMargin + juce::jmax (256.0, 0.5 * (baseTarget))));
                 return;
             }
 
@@ -185,7 +219,10 @@ namespace bal
         const float* const* getOutput() const noexcept { return output.getArrayOfReadPointers(); }
 
         /** Latence ajoutée par le pont, en échantillons de la destination. */
-        int getLatencySamples() const noexcept { return (int) std::round ((target + taps / 2) / nominal); }
+        int getLatencySamples() const noexcept { return latency.load (std::memory_order_relaxed); }
+        /** Consigne de remplissage actuelle (échantillons source) et gigue mesurée (s), pour l'affichage. */
+        std::atomic<float> targetSamples { 0.0f };
+        double getJitterSeconds() const noexcept { return srcJitterPeak.load (std::memory_order_relaxed); }
 
         std::atomic<int> underruns { 0 }, overruns { 0 }, resyncs { 0 };
         std::atomic<float> correctionPpm { 0.0f }, fillSamples { 0.0f }, lastUnderrunAvail { 0.0f };
@@ -227,11 +264,14 @@ namespace bal
         juce::AudioBuffer<float> ring, output;
         std::vector<float> table;
         std::atomic<juce::uint64> written { 0 }, readIndex { 0 };
-        std::atomic<int> lastWriteBlock { 0 };
+        std::atomic<int> lastWriteBlock { 0 }, latency { 0 };
+        std::atomic<double> srcJitterPeak { 0.0 };
         std::atomic<double> lastWriteTime { 0.0 };
 
         // état du lecteur (thread destination uniquement)
         double nominal = 1.0, ratio = 1.0, target = 512.0, readPos = 0.0, filtered = 0.0, integral = 0.0;
+        double baseTarget = 512.0, extraMargin = 0.0, maxExtra = 12000.0, dstJitterPeak = 0.0, lastReadTime = 0.0;
+        int lastReadBlock = 0;
         bool locked = false;
         int fadeIn = 0;
         static constexpr int fadeLen = 256;

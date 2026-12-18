@@ -24,6 +24,14 @@ namespace bal
 
     Rack::ScopedSuspend::~ScopedSuspend() { rack.suspendCount.fetch_sub (1); }
 
+    void Rack::panic()
+    {
+        const ScopedSuspend ss (*this);
+        for (auto& s : getSlots())
+            for (int i = 0; auto* r = s->getRunner (i); ++i)
+                r->flushTails();
+    }
+
     void Rack::setNumChannels (int n, PluginManager& pm)
     {
         n = juce::jlimit (1, maxRackChannels, n);

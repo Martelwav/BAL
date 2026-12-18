@@ -52,20 +52,9 @@ namespace bal
             juce::JUCEApplication::getInstance()->systemRequestedQuit();
         }
 
-        static juce::PropertiesFile* getProperties()
-        {
-            static std::unique_ptr<juce::PropertiesFile> props;
-            if (props == nullptr)
-            {
-                juce::PropertiesFile::Options o;
-                o.applicationName = "BAL";
-                o.filenameSuffix = ".settings";
-                o.folderName = "BAL";
-                o.osxLibrarySubFolder = "Application Support";
-                props = std::make_unique<juce::PropertiesFile> (o);
-            }
-            return props.get();
-        }
+        /** Même fichier que AppSettings : deux PropertiesFile sur BAL.settings s'écrasaient mutuellement
+            à la fermeture (Windows : même chemin) et des réglages se perdaient. */
+        static juce::PropertiesFile* getProperties()   { return &bal::AppSettings::get(); }
 
         ui::MainComponent* content = nullptr;
     };

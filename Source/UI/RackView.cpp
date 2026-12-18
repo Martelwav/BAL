@@ -1,6 +1,7 @@
 #include "../Core/SystemLoad.h"
 #include "../BalBranding.h"
 #include "RackView.h"
+#include "AppSettings.h"
 #include "WireView.h"
 
 namespace bal::ui
@@ -49,14 +50,31 @@ namespace bal::ui
             if (auto* old = session.findEngine (rack->engineId)) old->removeRack (rack->getId());
             engines[(size_t) idx]->addRack (rack);
             rack->inputEngineId.store (0);   // entrées sur le même moteur que les sorties
+            session.rebuildBridges();
+            rebuildInEngines();
             rebuildIo();
             session.markDirty();
             session.sendChangeMessage();
         };
         addAndMakeVisible (engineBox);
 
-        // Un rack = un moteur : ses entrées et ses sorties sont sur la même carte son (pas de mélange de moteurs).
-        engineBox.setTooltip (BAL_TR ("Moteur audio du rack : ses entrées ET ses sorties sont sur ce moteur (cette carte son)"));
+        // Mode avancé : entrées prises sur un autre moteur (autre carte son), horloges synchronisées par un pont
+        // (rééchantillonnage adaptatif, absorption de la gigue, latence compensée dans l'affichage).
+        mixDevices = AppSettings::advanced() && session.getEngines().size() > 1;
+        engineBox.setTooltip (mixDevices ? BAL_TR ("Moteur audio des SORTIES du rack (carte son de sortie)")
+                                         : BAL_TR ("Moteur audio du rack : ses entrées ET ses sorties sont sur ce moteur (cette carte son)"));
+        rebuildInEngines();
+        inEngineBox.onChange = [this]
+        {
+            const int sel = inEngineBox.getSelectedId();
+            session.setRackInputEngine (rack->getId(), sel >= 1000 ? sel - 1000 : 0);
+            rebuildIo();
+        };
+        inEngineBox.setTooltip (BAL_TR ("Moteur qui fournit les ENTRÉES du rack. Sur une autre carte son, BAL synchronise les deux horloges : ")
+                                + BAL_TR ("rééchantillonnage adaptatif (fréquences différentes acceptées), absorption de la gigue, buffer qui ")
+                                + BAL_TR ("s'agrandit tout seul en cas de décrochage ; la latence ajoutée est comptée dans la latence du rack."));
+        addChildComponent (inEngineBox);
+        inEngineBox.setVisible (mixDevices);
 
         for (auto* k : { &inGain, &outGain })
         {
@@ -106,7 +124,7 @@ namespace bal::ui
         styleCaption (cOutGain, BAL_TR ("VOL. SORTIE"));
         styleCaption (cMeterIn, BAL_TR ("ENT."), juce::Justification::centred);
         styleCaption (cMeterOut, BAL_TR ("SORT."), juce::Justification::centred);
-        styleCaption (cFormat, BAL_TR ("CANAUX  ·  MOTEUR (ENTRÉES ET SORTIES)"));
+        styleCaption (cFormat, mixDevices ? BAL_TR ("CANAUX  ·  SORTIES SUR  ·  ENTRÉES DEPUIS") : BAL_TR ("CANAUX  ·  MOTEUR (ENTRÉES ET SORTIES)"));
         for (auto* l : { &cIn, &cOut, &cInGain, &cOutGain, &cMeterIn, &cMeterOut, &cFormat }) addAndMakeVisible (l);
         muteBtn.setTooltip (BAL_TR ("Coupe la sortie du rack (fondu 20 ms). Un nouveau rack démarre muté (anti-larsen)  ·  clic droit : MIDI / OSC learn"));
         inGain.setTooltip (BAL_TR ("Volume d'entrée du rack  ·  double-clic : 0 dB  ·  clic droit : learn"));
@@ -122,6 +140,16 @@ namespace bal::ui
         }
         rebuildIo();
         refresh();
+    }
+
+    void RackHeader::rebuildInEngines()
+    {
+        inEngineBox.clear (juce::dontSendNotification);
+        inEngineBox.addItem (BAL_TR ("Entrées : même moteur"), 1);
+        for (auto* e : session.getEngines())
+            if (e->getId() != rack->engineId) inEngineBox.addItem (BAL_TR ("Entrées : ") + e->name + BAL_TR (" (synchro)"), 1000 + e->getId());
+        const int ie = rack->inputEngineId.load();
+        inEngineBox.setSelectedId (ie == 0 || ie == rack->engineId || session.findEngineExact (ie) == nullptr ? 1 : 1000 + ie, juce::dontSendNotification);
     }
 
     void RackHeader::rebuildIo()
@@ -253,11 +281,18 @@ namespace bal::ui
         auto row1 = r.removeFromTop (40);
         nameEdit.setBounds (row1.removeFromLeft (row1.getWidth() > 900 ? 230 : 180));
         row1.removeFromLeft (8);
-        auto fmt = row1.removeFromLeft (juce::jmin (row1.getWidth() > 860 ? 316 : 262, row1.getWidth()));
+        auto fmt = row1.removeFromLeft (juce::jmin ((row1.getWidth() > 860 ? 316 : 262) + (mixDevices ? 230 : 0), row1.getWidth()));
         cFormat.setBounds (fmt.removeFromTop (13));
         channels.setBounds (fmt.removeFromLeft (84).reduced (0, 1));
         fmt.removeFromLeft (4);
-        engineBox.setBounds (fmt.removeFromLeft (juce::jmin (220, fmt.getWidth())).reduced (0, 1));
+        if (mixDevices)
+        {
+            const int w = juce::jmax (60, (fmt.getWidth() - 4) / 2);
+            engineBox.setBounds (fmt.removeFromLeft (w).reduced (0, 1));
+            fmt.removeFromLeft (4);
+            inEngineBox.setBounds (fmt.reduced (0, 1));
+        }
+        else engineBox.setBounds (fmt.removeFromLeft (juce::jmin (220, fmt.getWidth())).reduced (0, 1));
         row1.removeFromLeft (12);
         // tuiles de perfs prioritaires ; le texte « N plugin(s) » seulement s'il reste de la place
         if (row1.getWidth() >= 280)

@@ -20,6 +20,8 @@ namespace bal
 
         /** Thread message. */
         virtual void prepare (double sampleRate, int maxBlockSize) = 0;
+        /** PANIC (thread message, rack suspendu) : vide les queues de réverb / delay du plugin. */
+        virtual void flushTails() {}
 
         /** Thread audio. `data` contient max(in, out) canaux traités en place.
             Retourne false si le plugin n'a pas pu traiter (crash, dépassement de délai) :
@@ -132,6 +134,7 @@ namespace bal
         int getLatencySamples() const override             { return proc->getLatencySamples(); }
 
         void prepare (double sampleRate, int maxBlockSize) override;
+        void flushTails() override                          { const juce::ScopedLock sl (proc->getCallbackLock()); proc->reset(); }
         bool process (float* const* data, int numChannels, int numSamples, juce::MidiBuffer& midi) override;
 
         int getNumParameters() const override;

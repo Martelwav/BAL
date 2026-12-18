@@ -172,6 +172,8 @@ namespace bal
         juce::StringArray getMissingChannels (const AudioEngine& e, juce::StringArray* users = nullptr) const;
         std::vector<EngineAlert> getEngineAlerts() const;
         void notify (const juce::String& message);
+        /** PANIC : coupe tous les sons (lecteur, multipiste) et vide les queues de réverb / delay des racks. */
+        void panic();
 
         /** Mode LIVE : verrouille les éditeurs de plugins (fenêtres locales et sandbox). */
         void setEditorsLocked (bool locked);

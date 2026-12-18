@@ -106,6 +106,9 @@ namespace bal
         /** Latence de la chaîne (branches parallèles : la plus longue). */
         int getTotalLatencySamples() const;
 
+        /** PANIC (thread message) : rack suspendu un instant, queues de réverb / delay de tous les plugins vidées. */
+        void panic();
+
         /** Suspend le traitement (signal sec) pendant une opération lourde. */
         struct ScopedSuspend
         {

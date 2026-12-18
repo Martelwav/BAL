@@ -78,6 +78,9 @@ namespace bal::ui
                 clockWarn.setMinimumHorizontalScale (1.0f);
                 for (auto* c : std::initializer_list<juce::Component*> { &selector, &nameEdit, &addBtn, &removeBtn, &info, &syncBtn, &autoRate, &syncResult })
                     addAndMakeVisible (c);
+                // plusieurs moteurs (cartes son mélangées) : mode avancé
+                addBtn.setVisible (AppSettings::advanced());
+                addBtn.setTooltip (BAL_TR ("Ajoute un moteur sur une autre carte son. Un rack peut prendre ses entrées sur un moteur et sortir sur un autre : BAL synchronise les horloges."));
                 addChildComponent (clockWarn);
                 rebuild();
                 startTimer (500);
@@ -699,6 +702,18 @@ namespace bal::ui
                     juce::MessageManager::callAsync ([] { if (rebuildUi) rebuildUi(); });
                 };
                 addAndMakeVisible (langSel);
+                langSel.drawIcon = [] (juce::Graphics& g, int i, juce::Rectangle<float> r)
+                {
+                    if (i == 0) branding::drawBaguette (g, r); else branding::drawUkFlag (g, r);
+                };
+
+                modeSel.setSelected (AppSettings::advanced() ? 1 : 0);
+                modeSel.onChange = [] (int i)
+                {
+                    AppSettings::setAdvanced (i == 1);
+                    juce::MessageManager::callAsync ([] { if (rebuildUi) rebuildUi(); });
+                };
+                addAndMakeVisible (modeSel);
 
                 onTop.setButtonText (BAL_TR ("Fenêtres des plugins toujours au-dessus de BAL"));
                 onTop.setToggleState (AppSettings::pluginsOnTop(), juce::dontSendNotification);
@@ -720,13 +735,18 @@ namespace bal::ui
                 g.drawText (BAL_TR ("Affichage"), 20, 116, 260, 24, juce::Justification::centredLeft);
                 g.drawText (BAL_TR ("Fenêtres des plugins"), 20, 166, 260, 24, juce::Justification::centredLeft);
                 g.drawText (BAL_TR ("Langue"), 20, 214, 260, 24, juce::Justification::centredLeft);
+                g.drawText (BAL_TR ("Mode de l'interface"), 20, 260, 260, 24, juce::Justification::centredLeft);
                 g.setColour (col::dim);
                 g.setFont (uiFont (13.0f));
                 g.drawFittedText (BAL_TR ("La taille de l'interface agrandit tout (pratique sur un écran 4K ou de loin en régie). ")
                                   + BAL_TR ("La taille du texte n'agrandit que les écritures. ")
                                   + BAL_TR ("Le mode « daylight » passe en affichage clair, lisible en plein jour ou sous les projecteurs ; ")
                                   + BAL_TR ("raccourci par défaut : Ctrl/Cmd + Maj + L. L'audio n'est jamais interrompu par ces changements."),
-                                  20, 268, getWidth() - 40, 80, juce::Justification::topLeft, 5);
+                                  20, 316, getWidth() - 40, 80, juce::Justification::topLeft, 5);
+                g.drawFittedText (BAL_TR ("Mode simple : racks, lecteur audio et multipiste. Le mode avancé ajoute la timeline et les cues, ")
+                                  + BAL_TR ("les snapshots, le timecode, les mappings / performances / journal et le mélange de cartes son ")
+                                  + BAL_TR ("(entrées d'une carte, sorties d'une autre, synchronisées). Rien n'est supprimé en repassant en simple."),
+                                  20, 396, getWidth() - 40, 60, juce::Justification::topLeft, 4);
             }
 
             void resized() override
@@ -736,12 +756,14 @@ namespace bal::ui
                 themeSel.setBounds (290, 112, 300, 34);
                 onTop.setBounds (290, 164, 420, 28);
                 langSel.setBounds (290, 208, 300, 34);
+                modeSel.setBounds (290, 254, 300, 34);
             }
 
         private:
             juce::Slider uiScale, textSize;
             Segmented themeSel { { BAL_TR ("Sombre"), BAL_TR ("Daylight (clair)") } };
             Segmented langSel { { juce::String (juce::CharPointer_UTF8 ("Français")), juce::String ("English") } };
+            Segmented modeSel { { BAL_TR ("Simple"), BAL_TR ("Avancé") } };
             juce::ToggleButton onTop;
         };
 
@@ -888,7 +910,7 @@ namespace bal::ui
             void paint (juce::Graphics& g) override
             {
                 g.fillAll (col::panel);
-                branding::draw (g, getLocalBounds().removeFromBottom (22).toFloat().reduced (10, 0), juce::Justification::centredRight);
+                branding::drawFavSignature (g, getLocalBounds().removeFromBottom (24).toFloat().reduced (10, 0), col::text.withAlpha (0.3f), 11.0f);
             }
         };
         auto* holder = new Holder();

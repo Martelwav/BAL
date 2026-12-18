@@ -28,5 +28,24 @@ namespace bal
         static bool sandboxDefault()  { return get().getBoolValue ("sandboxDefault", false); }
         static bool pluginsOnTop()    { return get().getBoolValue ("pluginsOnTop", false); }
         static bool matchDriverRate() { return get().getBoolValue ("matchDriverRate", true); }
+
+        /** Mode avancé (timeline / cues, snapshots, timecode, mélange de cartes son). Premier lancement :
+            mode simple ; une installation qui existait déjà garde tout (mode avancé). */
+        static bool advanced()
+        {
+            auto& p = get();
+            if (! p.containsKey ("ui.advanced"))
+            {
+                // installation déjà utilisée (fenêtre ou session mémorisées, réglages d'affichage) : on garde tout
+                bool existing = false;
+                for (auto* k : { "window", "lastSession", "language", "uiScale", "textScale", "daylight", "ui.hideBottom", "sandboxDefault" })
+                    existing |= p.containsKey (k);
+                existing |= PluginManager::getSettingsDirectory().getChildFile ("plugins.xml").existsAsFile();
+                p.setValue ("ui.advanced", existing);
+                p.saveIfNeeded();
+            }
+            return p.getBoolValue ("ui.advanced", false);
+        }
+        static void setAdvanced (bool on) { get().setValue ("ui.advanced", on); get().saveIfNeeded(); }
     };
 }

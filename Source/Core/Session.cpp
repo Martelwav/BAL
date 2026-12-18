@@ -406,6 +406,12 @@ namespace bal
                 else juce::MessageManager::callAsync ([doIt, alive = std::weak_ptr<int> (aliveToken)] { if (! alive.expired()) doIt(); });
                 return;
             }
+            case T::panic:
+            {
+                if (juce::MessageManager::getInstance()->isThisTheMessageThread()) panic();
+                else juce::MessageManager::callAsync ([this, alive = std::weak_ptr<int> (aliveToken)] { if (! alive.expired()) panic(); });
+                return;
+            }
             case T::cueGo: case T::cueStopAll: case T::padTrigger: case T::cuePlay: case T::cuePause:
             {
                 auto doIt = [this, t, on]
@@ -469,7 +475,7 @@ namespace bal
                     return player->isPlaying (player->pads[(size_t) t.index]->id) ? 1.0f : 0.0f;
                 return 0.0f;
             case T::cuePause:       return player->isPaused() ? 1.0f : 0.0f;
-            case T::cueGo: case T::cueStopAll: case T::cuePlay:
+            case T::cueGo: case T::cueStopAll: case T::cuePlay: case T::panic:
             case T::snapshotNext: case T::snapshotPrev: case T::none: break;
         }
         return 0.0f;
@@ -507,6 +513,7 @@ namespace bal
             case T::padTrigger:  return "Pad " + juce::String (t.index + 1)
                                         + (juce::isPositiveAndBelow (t.index, AudioPlayer::numPads) && player->pads[(size_t) t.index] ? " (" + player->pads[(size_t) t.index]->name + ")" : juce::String());
             case T::cuePlay:     return BAL_TR ("Cue audio ") + juce::String (t.index + 1);
+            case T::panic:       return BAL_TR ("PANIC : coupe tout et vide les réverbs / delays");
             case T::none: break;
         }
         return BAL_TR ("—");
@@ -1351,6 +1358,15 @@ namespace bal
         return true;
     }
 
+    void Session::panic()
+    {
+        if (player) player->stopAll (0.0);
+        if (multitrack) multitrack->stop();
+        int n = 0;
+        for (auto& r : getAllRacksOrdered()) { r->panic(); ++n; }
+        notify (BAL_TR ("PANIC : sons coupés, réverbs et delays vidés (") + juce::String (n) + BAL_TR (" rack(s))"));
+    }
+
     void Session::notify (const juce::String& message)
     {
         const juce::ScopedLock sl (notifLock);
@@ -1371,6 +1387,15 @@ namespace bal
         for (auto& e : engines) e->collectGarbage();
         if (player) player->collectGarbage();
         if (computeBridgeSignature() != bridgeSignature) rebuildBridges();
+        // latence des ponts d'horloge (la consigne s'adapte à la gigue) : publiée pour l'affichage / la compensation
+        for (auto& r : getAllRacksOrdered())
+        {
+            const int src = r->inputEngineId.load();
+            if (src == 0 || src == r->engineId) continue;
+            if (auto* ed = findEngineExact (r->engineId))
+                for (auto& b : ed->inBridges.get())
+                    if (b->getSourceId() == src) { r->bridgeLatency.store (b->getLatencySamples()); break; }
+        }
 
         for (auto& r : getAllRacksOrdered())
             for (auto& s : r->getSlots())

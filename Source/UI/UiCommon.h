@@ -124,6 +124,8 @@ namespace bal::ui
         int getSelected() const { return selected; }
         void setSelected (int i, bool notify = false) { selected = i; repaint(); if (notify && onChange) onChange (i); }
         void paint (juce::Graphics&) override;
+        /** Icône optionnelle devant le libellé du segment i (drapeau, baguette…). */
+        std::function<void (juce::Graphics&, int, juce::Rectangle<float>)> drawIcon;
         void mouseDown (const juce::MouseEvent& e) override
         {
             const int i = juce::jlimit (0, labels.size() - 1, e.x * labels.size() / juce::jmax (1, getWidth()));
@@ -132,6 +134,29 @@ namespace bal::ui
     private:
         juce::StringArray labels;
         int selected = 0;
+    };
+
+    /** Bouton texte précédé d'une icône dessinée (télécommande, langue…). */
+    class DrawnIconButton : public juce::TextButton
+    {
+    public:
+        using juce::TextButton::TextButton;
+        std::function<void (juce::Graphics&, juce::Rectangle<float>, juce::Colour)> drawIcon;
+        float fontSize = 14.0f;
+        void paintButton (juce::Graphics& g, bool over, bool down) override
+        {
+            getLookAndFeel().drawButtonBackground (g, *this, findColour (getToggleState() ? buttonOnColourId : buttonColourId), over, down);
+            auto r = getLocalBounds().toFloat().reduced (8.0f, 4.0f);
+            const auto f = uiFont (fontSize, true);
+            const float tw = textWidth (f, getButtonText());
+            const float ih = r.getHeight(), iw = drawIcon ? ih * 1.25f : 0.0f, gap = drawIcon ? 7.0f : 0.0f;
+            const float x = juce::jmax (r.getX(), r.getCentreX() - (iw + gap + tw) / 2.0f);
+            const auto ink = findColour (getToggleState() ? textColourOnId : textColourOffId).withMultipliedAlpha (isEnabled() ? 1.0f : 0.5f);
+            if (drawIcon) drawIcon (g, { x, r.getY(), iw, ih }, ink);
+            g.setColour (ink);
+            g.setFont (f);
+            g.drawText (getButtonText(), juce::Rectangle<float> (x + iw + gap, r.getY(), r.getRight() - (x + iw + gap), ih), juce::Justification::centredLeft, true);
+        }
     };
 
     /** Petit libellé de section (majuscules, gris), comme les labels de Point Vidéo. */

@@ -360,6 +360,7 @@ namespace bal
         if (action == "go")            fire (T::cueGo);
         else if (action == "stopall")  fire (T::cueStopAll);
         else if (action == "pause")    fire (T::cuePause);
+        else if (action == "panic")    fire (T::panic);
         else if (action == "standby")  { if (! juce::isPositiveAndBelow (i, (int) pl.cues.size() + 1)) { error = "index"; return false; } pl.setStandby (i); }
         else if (action == "playcue")  { if (! juce::isPositiveAndBelow (i, (int) pl.cues.size())) { error = "index"; return false; } fire (T::cuePlay, i); }
         else if (action == "stopcue")  { if (! juce::isPositiveAndBelow (i, (int) pl.cues.size())) { error = "index"; return false; } pl.stopCue (pl.cues[(size_t) i]->id); }
