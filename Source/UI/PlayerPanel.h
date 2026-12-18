@@ -51,7 +51,7 @@ namespace bal::ui
         void addFilesDirect();
         void addPlaylist();
 
-        TargetButton goBtn, pauseBtn, stopAllBtn;
+        TargetButton goBtn, pauseBtn, stopAllBtn, stopListBtn, stopPadsBtn;
         IconButton addBtn { Icon::plus, BAL_TR ("Ajouter des sons") }, removeBtn { Icon::close, BAL_TR ("Supprimer") },
                    upBtn { Icon::up, {}, BAL_TR ("Monter le cue") }, downBtn { Icon::down, {}, BAL_TR ("Descendre le cue") },
                    detachBtn { Icon::window, BAL_TR ("Fenêtre séparée") },

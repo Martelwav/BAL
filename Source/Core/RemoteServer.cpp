@@ -359,6 +359,8 @@ namespace bal
         auto& pl = *session.player;
         if (action == "go")            fire (T::cueGo);
         else if (action == "stopall")  fire (T::cueStopAll);
+        else if (action == "stoplist") fire (T::cueStopList);
+        else if (action == "stoppads") fire (T::cueStopPads);
         else if (action == "pause")    fire (T::cuePause);
         else if (action == "panic")    fire (T::panic);
         else if (action == "standby")  { if (! juce::isPositiveAndBelow (i, (int) pl.cues.size() + 1)) { error = "index"; return false; } pl.setStandby (i); }

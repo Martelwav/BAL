@@ -1997,7 +1997,8 @@ namespace bal::ui
     }
 
     //==========================================================================
-    PlayerPanel::PlayerPanel (Session& s) : session (s), goBtn (s, "GO"), pauseBtn (s, "PAUSE"), stopAllBtn (s, BAL_TR ("STOP TOUT"))
+    PlayerPanel::PlayerPanel (Session& s) : session (s), goBtn (s, "GO"), pauseBtn (s, "PAUSE"), stopAllBtn (s, BAL_TR ("STOP TOUT")),
+          stopListBtn (s, BAL_TR ("STOP LISTE")), stopPadsBtn (s, BAL_TR ("STOP PADS"))
     {
         setWantsKeyboardFocus (true);
         goBtn.target.type = ControlTarget::Type::cueGo;
@@ -2021,6 +2022,18 @@ namespace bal::ui
         setButtonStyle (stopAllBtn, "danger");
         stopAllBtn.setTooltip (BAL_TR ("Arrête tous les sons avec un fondu d'1 s  ·  Échap  ·  clic droit : learn"));
         stopAllBtn.onClick = [this] { session.player->stopAll (1.0); };
+        // mode avancé : stops séparés pour la cue list et pour les PADS
+        stopListBtn.target.type = ControlTarget::Type::cueStopList;
+        stopPadsBtn.target.type = ControlTarget::Type::cueStopPads;
+        setButtonStyle (stopListBtn, "danger");
+        setButtonStyle (stopPadsBtn, "danger");
+        stopListBtn.setTooltip (BAL_TR ("Arrête seulement les cues de la liste (fondu d'1 s), les PADS continuent  ·  clic droit : learn"));
+        stopPadsBtn.setTooltip (BAL_TR ("Arrête seulement les PADS (fondu d'1 s), la cue list continue  ·  clic droit : learn"));
+        stopListBtn.onClick = [this] { session.player->stopList (1.0); };
+        stopPadsBtn.onClick = [this] { session.player->stopPads (1.0); };
+        const bool adv = AppSettings::advanced();
+        addChildComponent (stopListBtn); addChildComponent (stopPadsBtn);
+        stopListBtn.setVisible (adv); stopPadsBtn.setVisible (adv);
         setButtonStyle (addBtn, "primary");
         addBtn.onClick = [this] { addFiles(); };
         removeBtn.setTooltip (BAL_TR ("Supprime le cue ou le pad sélectionné"));
@@ -2281,6 +2294,14 @@ namespace bal::ui
         pauseBtn.setBounds (bar.removeFromLeft (120));
         bar.removeFromLeft (8);
         stopAllBtn.setBounds (bar.removeFromLeft (120));
+        if (stopListBtn.isVisible())
+        {
+            bar.removeFromLeft (6);
+            auto st = bar.removeFromLeft (104);
+            stopListBtn.setBounds (st.removeFromTop (st.getHeight() / 2 - 2));
+            st.removeFromTop (4);
+            stopPadsBtn.setBounds (st);
+        }
         bar.removeFromLeft (16);
         // boutons à droite, compacts (icônes seules) si la place manque ; le standby prend le reste
         const int full = 150 + 6 + 72 + 6 + 90 + 6 + 36 + 36 + 10 + 150;

@@ -20,7 +20,8 @@ namespace bal
             transportPlay, transportStop,
             cueGo, cueStopAll, padTrigger, cuePlay,
             cuePause,
-            panic
+            panic,
+            cueStopList, cueStopPads
         };
 
         Type type = Type::none;
@@ -30,7 +31,8 @@ namespace bal
         bool isTrigger() const        { return type == Type::snapshotRecall || type == Type::snapshotNext || type == Type::snapshotPrev
                                                || type == Type::transportPlay || type == Type::transportStop
                                                || type == Type::cueGo || type == Type::cueStopAll || type == Type::padTrigger || type == Type::cuePlay
-                                               || type == Type::cuePause || type == Type::panic; }
+                                               || type == Type::cuePause || type == Type::panic
+                                               || type == Type::cueStopList || type == Type::cueStopPads; }
         bool isToggle() const         { return type == Type::slotBypass || type == Type::slotMute || type == Type::slotSolo || type == Type::rackMute; }
 
         bool operator== (const ControlTarget& o) const

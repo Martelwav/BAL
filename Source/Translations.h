@@ -910,5 +910,11 @@ namespace bal::i18n
         { "Clic : brancher / débrancher  ·  glisser : peindre plusieurs cases  ·  SORTIES : une piste peut aller vers plusieurs sorties, mais une sortie ne reçoit qu'une piste", "Click: connect / disconnect  ·  drag: paint several cells  ·  OUTPUTS: a track can go to several outputs, but an output takes only one track" },
         { "Clic : place la tête de lecture (pendant la lecture : saut immédiat ; sinon « Écouter » part de là). Glissez les repères E / S, et les poignées carrées en haut pour les fondus d'entrée / de sortie. Double-clic : tout le fichier. Ctrl + molette ou + / − : zoom ; molette : défiler.", "Click: sets the playhead (while playing: jumps there; otherwise “Listen” starts from there). Drag the E / S markers, and the square handles at the top for the fade in / fade out. Double-click: whole file. Ctrl + wheel or + / −: zoom; wheel: scroll." },
         { "fondu ", "fade " },
+        { "STOP LISTE", "STOP LIST" },
+        { "STOP PADS", "STOP PADS" },
+        { "Arrête seulement les cues de la liste (fondu d'1 s), les PADS continuent  ·  clic droit : learn", "Stops only the cue list (1 s fade), the PADS keep playing  ·  right-click: learn" },
+        { "Arrête seulement les PADS (fondu d'1 s), la cue list continue  ·  clic droit : learn", "Stops only the PADS (1 s fade), the cue list keeps playing  ·  right-click: learn" },
+        { "Lecteur : stop de la cue list (fondu)", "Player: stop cue list (fade)" },
+        { "Lecteur : stop des PADS (fondu)", "Player: stop PADS (fade)" },
     };
 }

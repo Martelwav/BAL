@@ -29,6 +29,8 @@ NOUVEAUTÉS 1.10.2
   haut, dessinés sur la forme d'onde ; le fondu de sortie s'applique aussi à la fin naturelle du
   fichier. Clic dans la forme d'onde : place la tête de lecture (saut immédiat pendant la lecture,
   sinon « Écouter » part de là). Les repères E / S se déplacent en les attrapant.
+- Lecteur audio (mode avancé) : boutons STOP LISTE (arrête la cue list, laisse jouer les PADS) et
+  STOP PADS (l'inverse) à côté de STOP TOUT ; pilotables en MIDI/OSC (/bal/cue/stoplist, /bal/cue/stoppads).
 
 
 NOUVEAUTÉS 1.10.1

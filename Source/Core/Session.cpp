@@ -413,12 +413,15 @@ namespace bal
                 return;
             }
             case T::cueGo: case T::cueStopAll: case T::padTrigger: case T::cuePlay: case T::cuePause:
+            case T::cueStopList: case T::cueStopPads:
             {
                 auto doIt = [this, t, on]
                 {
                     if (t.type == T::cueGo) player->playOrResume();
                     else if (t.type == T::cuePause) player->togglePause();
                     else if (t.type == T::cueStopAll) player->stopAll (1.0);
+                    else if (t.type == T::cueStopList) player->stopList (1.0);
+                    else if (t.type == T::cueStopPads) player->stopPads (1.0);
                     else if (t.type == T::padTrigger) player->triggerPad (t.index, on);
                     else if (juce::isPositiveAndBelow (t.index, (int) player->cues.size())) player->playCue (player->cues[(size_t) t.index]->id);
                 };
@@ -475,7 +478,7 @@ namespace bal
                     return player->isPlaying (player->pads[(size_t) t.index]->id) ? 1.0f : 0.0f;
                 return 0.0f;
             case T::cuePause:       return player->isPaused() ? 1.0f : 0.0f;
-            case T::cueGo: case T::cueStopAll: case T::cuePlay: case T::panic:
+            case T::cueGo: case T::cueStopAll: case T::cuePlay: case T::panic: case T::cueStopList: case T::cueStopPads:
             case T::snapshotNext: case T::snapshotPrev: case T::none: break;
         }
         return 0.0f;
@@ -509,6 +512,8 @@ namespace bal
             case T::transportStop: return BAL_TR ("Transport : stop");
             case T::cueGo:       return BAL_TR ("Lecteur : GO / lecture (reprend après pause)");
             case T::cueStopAll:  return BAL_TR ("Lecteur : stop tout (fondu)");
+            case T::cueStopList: return BAL_TR ("Lecteur : stop de la cue list (fondu)");
+            case T::cueStopPads: return BAL_TR ("Lecteur : stop des PADS (fondu)");
             case T::cuePause:    return BAL_TR ("Lecteur : pause / reprise");
             case T::padTrigger:  return "Pad " + juce::String (t.index + 1)
                                         + (juce::isPositiveAndBelow (t.index, AudioPlayer::numPads) && player->pads[(size_t) t.index] ? " (" + player->pads[(size_t) t.index]->name + ")" : juce::String());

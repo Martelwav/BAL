@@ -225,6 +225,9 @@ namespace bal
 
         bool isPlaying (int cueId) const;
         double getPositionSeconds (int cueId) const;
+        /** Arrête seulement les cues de la liste / seulement les PADS (fondu). */
+        void stopList (double fadeSeconds);
+        void stopPads (double fadeSeconds);
         /** Déplace la tête de lecture d'un cue en cours (temps dans le fichier, borné à la zone E..S). */
         bool seekCue (int cueId, double fileSeconds);
         /** Lance le cue depuis un endroit du fichier (aperçu depuis la forme d'onde). */
@@ -275,6 +278,7 @@ namespace bal
             double fxRate = 0.0;
             bool fxInit = false;
         };
+        void stopWhere (double fadeSeconds, bool padsOnly);
         void processCueFx (Voice& v, int nch, int n, double sr);
 
         void timerCallback() override;

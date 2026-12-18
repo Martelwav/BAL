@@ -657,6 +657,25 @@ namespace bal
             }
     }
 
+    void AudioPlayer::stopList (double fadeSeconds) { stopWhere (fadeSeconds, false); }
+    void AudioPlayer::stopPads (double fadeSeconds) { stopWhere (fadeSeconds, true); }
+
+    void AudioPlayer::stopWhere (double fadeSeconds, bool padsOnly)
+    {
+        auto isPad = [] (const std::shared_ptr<AudioCue>& c) { return c != nullptr && c->padIndex >= 0; };
+        auto clearState = [] (const std::shared_ptr<AudioCue>& c) { if (c != nullptr && c->playlistRunning) { c->playlistRunning = false; c->orderPos = -1; } };
+        if (padsOnly) for (auto& c : pads) clearState (c);
+        else          for (auto& c : cues) clearState (c);
+        for (auto& v : voices.get())
+            if (v && isPad (v->cue) == padsOnly)
+            {
+                auto* e = session.findEngine (v->engineId);
+                const double sr = e ? e->getSampleRate() : 48000.0;
+                v->stopRequestSamples.store (juce::jmax (64, (int) (fadeSeconds * sr)));
+            }
+        sendChangeMessage();
+    }
+
     void AudioPlayer::stopAll (double fadeSeconds)
     {
         auto stopState = [] (const std::shared_ptr<AudioCue>& c)

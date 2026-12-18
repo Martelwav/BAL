@@ -665,6 +665,21 @@ static void playlistTests (bal::PluginManager& pm)
         const double pos = pl.getPositionSeconds (fc->id);
         check (sought && pos > 0.8 && pos < 0.9,
                juce::String (juce::CharPointer_UTF8 ("Clic dans la forme d'onde : la tête saute à 0,8 s (position ")) + juce::String (pos, 3) + " s)");
+        // mode avancé : STOP LISTE / STOP PADS séparés
+        auto padC = pl.copyCueToPad (fc->id, 15);
+        auto render = [&] (int blocks) { for (int b = 0; b < blocks; ++b) { out.clear(); pl.renderOutput (engine->getId(), out.getArrayOfWritePointers(), 2, N, 48000.0); } pump (30); };
+        if (padC != nullptr)
+        {
+            pl.playCue (fc->id); pl.triggerPad (15, true); render (4);
+            const bool both = pl.isPlaying (fc->id) && pl.isPlaying (padC->id);
+            pl.stopList (0.0); render (4);
+            const bool listOnly = ! pl.isPlaying (fc->id) && pl.isPlaying (padC->id);
+            pl.playCue (fc->id); render (2);
+            pl.stopPads (0.0); render (4);
+            const bool padsOnly = pl.isPlaying (fc->id) && ! pl.isPlaying (padC->id);
+            check (both && listOnly && padsOnly, juce::String (juce::CharPointer_UTF8 ("STOP LISTE arrête la cue list sans les PADS, STOP PADS l'inverse")));
+            pl.pads[15].reset();
+        }
         pl.stopAll (0.0);
         for (int b = 0; b < 4; ++b) { out.clear(); pl.renderOutput (engine->getId(), out.getArrayOfWritePointers(), 2, N, 48000.0); }
         pump (50);
