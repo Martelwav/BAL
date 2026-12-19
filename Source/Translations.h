@@ -954,5 +954,18 @@ namespace bal::i18n
         { "Tapez le nom d'un plugin, un constructeur ou une catégorie…", "Type a plugin name, a maker or a category…" },
         { "Rechercher un plugin", "Search a plugin" },
         { "Rechercher un plugin…", "Search a plugin…" },
+        { "Déverrouiller BAL", "Unlock BAL" },
+        { "Entrez le mot de passe du mode LIVE.", "Enter the LIVE mode password." },
+        { "Mot de passe", "Password" },
+        { "Déverrouiller", "Unlock" },
+        { "Mot de passe incorrect", "Wrong password" },
+        { "Mot de passe de verrouillage", "Lock password" },
+        { "Demandé pour déverrouiller le mode LIVE. Laissez vide pour ne pas en mettre.", "Required to unlock LIVE mode. Leave empty for no password." },
+        { "Nouveau mot de passe", "New password" },
+        { "Mot de passe de verrouillage retiré", "Lock password removed" },
+        { "Mot de passe de verrouillage enregistré", "Lock password saved" },
+        { "Verrouiller le mode LIVE", "Lock LIVE mode" },
+        { "Déverrouiller le mode LIVE…", "Unlock LIVE mode…" },
+        { "Mot de passe de verrouillage…", "Lock password…" },
     };
 }

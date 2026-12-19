@@ -45,6 +45,7 @@ namespace bal::ui
         settingsBtn.onClick = [this] { if (! blockedByLiveLock (&settingsBtn)) SettingsWindow::show (session); };
         addAndMakeVisible (lockBtn);
         lockBtn.onChange = [this] (bool on) { setLiveLock (on); };
+        lockBtn.onUnlockRequest = [this] { askUnlock(); };
         addChildComponent (alertBar);
         alertBar.settingsBtn.onClick = [this] { SettingsWindow::show (session, 0); };
         alertBar.syncBtn.onClick = [this]
@@ -307,6 +308,41 @@ namespace bal::ui
         }
         else session.notify (BAL_TR ("Mode LIVE désactivé : édition possible"));
         repaint();
+    }
+
+    // Déverrouillage : avec mot de passe, on le demande ; sans, le maintien 1 s du cadenas reste la règle
+    void MainComponent::askUnlock()
+    {
+        if (! liveLocked.load()) return;
+        if (! AppSettings::livePasswordSet()) { LockToast::show (&lockBtn, BAL_TR ("Maintenez le cadenas 1 seconde pour déverrouiller")); return; }
+
+        juce::AlertWindow w (BAL_TR ("Déverrouiller BAL"), BAL_TR ("Entrez le mot de passe du mode LIVE."), juce::MessageBoxIconType::QuestionIcon);
+        w.addTextEditor ("pw", {}, BAL_TR ("Mot de passe"), true);
+        w.addButton (BAL_TR ("Déverrouiller"), 1, juce::KeyPress (juce::KeyPress::returnKey));
+        w.addButton (BAL_TR ("Annuler"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        if (w.runModalLoop() != 1) return;
+
+        if (AppSettings::checkLivePassword (w.getTextEditorContents ("pw")))
+            lockBtn.set (false);
+        else
+            LockToast::show (&lockBtn, BAL_TR ("Mot de passe incorrect"));
+    }
+
+    // Mot de passe optionnel du mode LIVE (vide = aucun). Ne sert qu'à déverrouiller.
+    void MainComponent::askLivePassword()
+    {
+        juce::AlertWindow w (BAL_TR ("Mot de passe de verrouillage"),
+                             BAL_TR ("Demandé pour déverrouiller le mode LIVE. Laissez vide pour ne pas en mettre."),
+                             juce::MessageBoxIconType::QuestionIcon);
+        w.addTextEditor ("pw", {}, BAL_TR ("Nouveau mot de passe"), true);
+        w.addButton (BAL_TR ("Enregistrer"), 1, juce::KeyPress (juce::KeyPress::returnKey));
+        w.addButton (BAL_TR ("Annuler"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        if (w.runModalLoop() != 1) return;
+
+        const auto pw = w.getTextEditorContents ("pw");
+        AppSettings::setLivePassword (pw);
+        session.notify (pw.isEmpty() ? BAL_TR ("Mot de passe de verrouillage retiré")
+                                     : BAL_TR ("Mot de passe de verrouillage enregistré"));
     }
 
     void MainComponent::paintOverChildren (juce::Graphics& g)
@@ -969,6 +1005,9 @@ namespace bal::ui
         m.addItem (64, BAL_TR ("PANIC : couper tout"));
         m.addItem (22, BAL_TR ("Télécommande (téléphone / tablette)…") + (session.remote->isRunning() ? BAL_TR ("  · active") : juce::String()));
         m.addSeparator();
+        m.addItem (65, liveLocked.load() ? BAL_TR ("Déverrouiller le mode LIVE…") : BAL_TR ("Verrouiller le mode LIVE"));
+        m.addItem (66, BAL_TR ("Mot de passe de verrouillage…"));
+        m.addSeparator();
         m.addItem (20, BAL_TR ("Lecteur audio : GO"));
         m.addItem (21, BAL_TR ("Lecteur audio : stop tout (fondu)"));
         m.addSeparator();
@@ -1001,6 +1040,8 @@ namespace bal::ui
                 case 20: session.player->go(); break;
                 case 21: session.player->stopAll (1.0); break;
                 case 22: SettingsWindow::show (session, 7); break;
+                case 65: if (liveLocked.load()) askUnlock(); else lockBtn.set (true); break;
+                case 66: askLivePassword(); break;
                 case 60: case 61: case 62: togglePanel (r - 60); break;
                 case 63:
                     AppSettings::setAdvanced (! advanced);

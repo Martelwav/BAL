@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../Core/PluginManager.h"
+#include <juce_cryptography/juce_cryptography.h>
 
 namespace bal
 {
@@ -48,5 +49,33 @@ namespace bal
             return p.getBoolValue ("ui.advanced", false);
         }
         static void setAdvanced (bool on) { get().setValue ("ui.advanced", on); get().saveIfNeeded(); }
+
+        /** Mot de passe optionnel du verrouillage LIVE : on ne garde que le sel et le hash SHA-256. */
+        static bool livePasswordSet() { return get().getValue ("live.pwHash").isNotEmpty(); }
+
+        static bool checkLivePassword (const juce::String& pw)
+        {
+            if (! livePasswordSet()) return true;
+            auto& p = get();
+            return juce::SHA256 ((p.getValue ("live.pwSalt") + "|" + pw).toUTF8()).toHexString() == p.getValue ("live.pwHash");
+        }
+
+        /** Chaîne vide = pas de mot de passe. */
+        static void setLivePassword (const juce::String& pw)
+        {
+            auto& p = get();
+            if (pw.isEmpty())
+            {
+                p.removeValue ("live.pwHash");
+                p.removeValue ("live.pwSalt");
+            }
+            else
+            {
+                auto salt = juce::Uuid().toString();
+                p.setValue ("live.pwSalt", salt);
+                p.setValue ("live.pwHash", juce::SHA256 ((salt + "|" + pw).toUTF8()).toHexString());
+            }
+            p.saveIfNeeded();
+        }
     };
 }

@@ -79,7 +79,8 @@ set(BAL_JUCE_MODULES
     juce::juce_audio_processors
     juce::juce_audio_devices
     juce::juce_dsp
-    juce::juce_osc)
+    juce::juce_osc
+    juce::juce_cryptography)
 
 set(BAL_DEFINES
     JUCE_WEB_BROWSER=0

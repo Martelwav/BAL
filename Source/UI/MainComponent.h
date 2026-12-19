@@ -213,6 +213,8 @@ namespace bal::ui
         LockButton lockBtn;
         std::unique_ptr<LockShield> rackShield, playerShield, timelineShield, snapshotShield, multitrackShield;
         void setLiveLock (bool on);
+        void askUnlock();
+        void askLivePassword();
         void paintOverChildren (juce::Graphics&) override;
         juce::Label tcLabel, tcSource, tcCaption, engineStatus, banner, sessionName, racksCaption;
         juce::ListBox rackList;
