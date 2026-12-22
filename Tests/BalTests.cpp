@@ -526,6 +526,34 @@ namespace
     }
 
     //==========================================================================
+    /** Sandbox avec la vraie application comme process enfant (celle qui est livrée), au lieu du programme de tests. */
+    void sandboxAppTests (bal::PluginManager& pm, const juce::File& app)
+    {
+        std::cout << "\n== Sandbox : application " << app.getFileName() << " ==\n";
+        check (app.existsAsFile(), "Application : " + app.getFullPathName());
+        bal::SandboxRunner::budgetFraction.store (5.0f);
+        bal::SandboxProcess::testExecutable = app;
+        for (auto* name : { "BAL EQ8", "BAL Comp", "BAL Reverb" })
+        {
+            juce::String err;
+            const auto t0 = juce::Time::getMillisecondCounterHiRes();
+            auto runner = pm.createRunner (bal::InternalPlugins::makeDescription (name), true, 2, SR, BS, err);
+            const auto ms = juce::Time::getMillisecondCounterHiRes() - t0;
+            check (runner != nullptr && runner->isSandboxed() && err.isEmpty(), juce::String (name) + BAL_TR (" chargé en sandbox (") + juce::String (ms, 0) + " ms) " + err);
+            if (runner == nullptr) continue;
+            juce::AudioBuffer<float> buf (2, BS);
+            juce::MidiBuffer midi;
+            int ok = 0;
+            for (int k = 0; k < 200; ++k)
+            {
+                for (int c = 0; c < 2; ++c) for (int i = 0; i < BS; ++i) buf.setSample (c, i, 0.1f * std::sin (0.1f * (float) i));
+                if (runner->process (buf.getArrayOfWritePointers(), 2, BS, midi)) ++ok;
+            }
+            check (ok >= 198, juce::String (name) + " : " + juce::String (ok) + BAL_TR (" blocs sur 200 traités par le process enfant"));
+        }
+        bal::SandboxProcess::testExecutable = juce::File();
+    }
+
     void sandboxTests (bal::PluginManager& pm)
     {
         std::cout << BAL_TR ("\n== Sandbox (process séparé) ==\n");
@@ -2267,6 +2295,8 @@ int main (int argc, char* argv[])
     std::cout << BAL_TR ("BAL — tests (") << BAL_VERSION_STRING << ")\n";
     if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "sandbox")
     { bal::PluginManager pm; sandboxTests (pm); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
+    if (argc >= 4 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "sandboxapp")
+    { bal::PluginManager pm; sandboxAppTests (pm, juce::File::getCurrentWorkingDirectory().getChildFile (juce::String (juce::CharPointer_UTF8 (argv[3])))); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
     if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "multitrack")
     { bal::PluginManager pm; multitrackTests (pm); multitrackHardeningTests (pm); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
     if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "defeedbench")

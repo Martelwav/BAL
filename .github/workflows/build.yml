@@ -94,6 +94,19 @@ jobs:
         continue-on-error: true
         run: ./build/BALTests_artefacts/Release/BALTests
 
+      - name: Sandbox avec l'application livrée
+        continue-on-error: true
+        run: ./build/BALTests_artefacts/Release/BALTests --only sandboxapp "build/BAL_artefacts/Release/La Boite A Live.app/Contents/MacOS/La Boite A Live"
+
+      - name: Diagnostic sandbox (temporaire)
+        if: startsWith(github.ref, 'refs/heads/essai')
+        continue-on-error: true
+        run: |
+          ./build/BALTests_artefacts/Release/BALTests --only sandbox > sb.log 2>&1 &
+          sleep 8
+          for p in $(pgrep BALTests); do ps -o pid,ppid,stat,args -p $p; sample $p 1 -mayDie 2>/dev/null | sed -n '1,90p'; done
+          wait; cat sb.log
+
       - name: Certificats (optionnel)
         if: env.HAS_CERT == 'true'
         env:

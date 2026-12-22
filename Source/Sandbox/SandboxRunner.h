@@ -17,6 +17,9 @@ namespace bal
         ~SandboxProcess() override;
 
         bool launch();
+       #if BAL_TESTS
+        static inline juce::File testExecutable;   // tests : process enfant = l'application installée, pas les tests
+       #endif
         /** Bloquant (jamais depuis le thread audio). Retourne un ValueTree invalide en cas d'échec. */
         juce::ValueTree request (juce::ValueTree msg, int timeoutMs);
         bool send (const juce::ValueTree& msg);

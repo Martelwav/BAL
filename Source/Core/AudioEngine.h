@@ -143,7 +143,16 @@ namespace bal
         std::unique_ptr<juce::AudioIODeviceType> probeType;   // sonde WASAPI (fréquence du mélangeur), gardée vivante
 
         const int id;
+       #if BAL_TESTS
+        /** Tests : aucune carte n'est ouverte, sinon son callback traiterait les mêmes racks en même temps que le test. */
+        struct NoDeviceManager : juce::AudioDeviceManager
+        {
+            void createAudioDeviceTypes (juce::OwnedArray<juce::AudioIODeviceType>&) override {}
+        };
+        NoDeviceManager deviceManager;
+       #else
         juce::AudioDeviceManager deviceManager;
+       #endif
         RcuList<Rack> racks;
         RackWorkerPool rackPool;               // racks en parallèle sur plusieurs cœurs
         void prepareRackPool();

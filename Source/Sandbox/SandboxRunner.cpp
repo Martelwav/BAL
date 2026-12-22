@@ -14,7 +14,10 @@ namespace bal
 
     bool SandboxProcess::launch()
     {
-        const auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+        auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+       #if BAL_TESTS
+        if (testExecutable != juce::File()) exe = testExecutable;
+       #endif
         return launchWorkerProcess (exe, commandLineUID, 4000);
     }
 
