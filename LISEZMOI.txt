@@ -1,4 +1,4 @@
-BAL — La Boîte A Live 1.10.4
+BAL — La Boîte A Live 1.10.5
 made by French AV
 
 Hôte de plugins pour le spectacle vivant, gratuit et open source (AGPLv3).
@@ -7,7 +7,7 @@ Logiciel fourni tel quel : testez-le avant votre premier show.
 
 INSTALLATION
 ------------
-Windows : lancez « Installer BAL 1.10.4.exe ». Aucun droit administrateur n'est nécessaire.
+Windows : lancez « Installer BAL 1.10.5.exe ». Aucun droit administrateur n'est nécessaire.
   Le logiciel n'est pas signé : si Windows affiche « Windows a protégé votre ordinateur »,
   cliquez sur « Informations complémentaires » puis « Exécuter quand même ».
 Mac : ouvrez l'archive, glissez « La Boite A Live » dans Applications.
@@ -17,6 +17,29 @@ Mac : ouvrez l'archive, glissez « La Boite A Live » dans Applications.
 Une session de démonstration (racks, snapshots, cue list, pads et sons) est fournie :
 Windows : Documents\BAL\Exemples\Demo_Concert.bal      Mac : dans l'image disque / l'archive.
 
+
+NOUVEAUTÉS 1.10.5
+-----------------
+Version de fiabilité : relecture complète du logiciel, nombreuses corrections, 35 nouveaux tests automatiques.
+- Lecteur audio : STOP pendant une pause n'enchaîne plus le cue suivant. Le même fichier joué par un cue et un
+  pad en même temps ne coupe plus le son. Les fichiers à très haute fréquence (384 kHz) sont lus. Une playlist
+  avec un fichier illisible ne tourne plus dans le vide. Ctrl+Z sur un cue en lecture s'entend tout de suite.
+- Cues et assignations : insérer, déplacer ou supprimer un cue garde le bon cue en standby et les bonnes notes
+  MIDI, commandes OSC et touches. Même chose quand un plugin est remplacé ou un rack supprimé.
+- Racks : un signal invalide (NaN) envoyé par une carte ou un plugin ne fait plus de bruit et ne bloque plus la
+  chaîne ; le plugin fautif est court-circuité puis relancé seul. Un plugin absent garde ses réglages.
+- PANIC coupe vraiment les queues de Reverb, Delay et Convolution.
+- Sessions : une session déplacée avec ses sons retrouve aussi les fichiers des playlists et du multipiste.
+  Si l'enregistrement échoue, BAL ne ferme plus la session et ne passe plus à la suivante.
+  Une nouvelle session ne garde plus les assignations de la précédente.
+- Snapshots : le rappel s'annule avec Ctrl+Z, le routage est rappelé, l'ordre et les cues suivent un déplacement.
+- Automation et timecode : réécriture propre par-dessus une automation existante, cues au départ et après un
+  saut, reprise correcte après une perte de signal LTC / MTC.
+- Multipiste : le fichier reste lisible après une coupure brutale (5 s perdues au plus), arrêt propre si la
+  fréquence de la carte change, MUTE et SOLO gardés dans la session.
+- Télécommande : limite d'essais du code PIN, plus de risque de plantage quand BAL est occupé.
+- Réglages : MIDI rebranché à chaud reconnu, appareil MIDI débranché gardé dans la liste, réglages de la sandbox
+  mémorisés. Timeline : barre de défilement quand il y a beaucoup de pistes.
 
 NOUVEAUTÉS 1.10.4
 - Plugins BAL : l'interface revient à chaque fois. Après l'avoir tirée sur le côté du plugin puis remise en

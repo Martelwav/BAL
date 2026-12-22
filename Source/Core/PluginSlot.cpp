@@ -3,6 +3,34 @@
 
 namespace bal
 {
+    static juce::String routingToString (const std::vector<PluginSlot::Routing>& rt)
+    {
+        juce::StringArray parts;
+        for (auto& r : rt)
+        {
+            juce::StringArray ins, outs;
+            for (auto v : r.inMap) ins.add (juce::String (v));
+            for (auto v : r.outMask) outs.add (juce::String ((juce::int64) v));
+            parts.add (ins.joinIntoString (",") + "/" + outs.joinIntoString (","));
+        }
+        return parts.joinIntoString (";");
+    }
+
+    static std::vector<PluginSlot::Routing> routingFromString (const juce::String& s)
+    {
+        std::vector<PluginSlot::Routing> out;
+        for (auto& part : juce::StringArray::fromTokens (s, ";", ""))
+        {
+            PluginSlot::Routing r;
+            auto ins = juce::StringArray::fromTokens (part.upToFirstOccurrenceOf ("/", false, false), ",", "");
+            auto outs = juce::StringArray::fromTokens (part.fromFirstOccurrenceOf ("/", false, false), ",", "");
+            for (int i = 0; i < juce::jmin (ins.size(), maxPluginChannels); ++i) r.inMap[(size_t) i] = ins[i].getIntValue();
+            for (int i = 0; i < juce::jmin (outs.size(), maxPluginChannels); ++i) r.outMask[(size_t) i] = (juce::uint32) outs[i].getLargeIntValue();
+            out.push_back (r);
+        }
+        return out;
+    }
+
     PluginSlot::PluginSlot (int i) : id (i > 0 ? i : nextObjectId())
     {
         if (i > 0) bumpObjectIdAbove (i);
@@ -10,7 +38,22 @@ namespace bal
 
     PluginSlot::~PluginSlot()
     {
+        listeners.call ([this] (Listener& l) { l.pluginAboutToUnload (*this); });
+        // dernier propriétaire sur un autre thread (automation, télécommande) : un plugin et son éditeur
+        // ne se détruisent que sur le thread message
+        auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+        if (! runners.empty() && mm != nullptr && ! mm->isThisTheMessageThread())
+        {
+            auto keep = std::make_shared<std::vector<std::unique_ptr<PluginRunner>>> (std::move (runners));
+            juce::MessageManager::callAsync ([keep] { keep->clear(); });
+        }
         runners.clear();
+    }
+
+    void PluginSlot::resetRunners()
+    {
+        for (auto& r : runners) { r->prepare (sampleRate, maxBlock); r->flushTails(); }
+        invalidOutput.store (false);
     }
 
     juce::String PluginSlot::getName() const
@@ -23,9 +66,9 @@ namespace bal
     bool PluginSlot::load (PluginManager& pm, const juce::PluginDescription& desc, bool sb,
                            int rackChannels, double sr, int block, juce::String& error)
     {
-        description = desc;
-        sandboxed = sb;
-        runners.clear();
+        // les nouvelles instances sont créées avant de toucher aux anciennes : si le chargement échoue,
+        // le plugin en place continue de fonctionner
+        std::vector<std::unique_ptr<PluginRunner>> fresh;
 
         int requested = rackChannels;
         if (channelMode == ChannelMode::forceStereo) requested = 2;
@@ -39,16 +82,30 @@ namespace bal
             && first->getNumInputs() <= 1 && first->getNumOutputs() <= 1)
             dual = true; // plugin mono dans un rack stéréo : deux instances liées
 
-        runners.push_back (std::move (first));
+        const auto placement = runners.empty() ? juce::String() : runners.front()->getWindowPlacement();
+        fresh.push_back (std::move (first));
         if (dual)
         {
             auto second = pm.createRunner (desc, sb, 1, sr, block, error);
             if (second != nullptr)
             {
-                second->setState (runners.front()->getState());
-                runners.push_back (std::move (second));
+                second->setState (fresh.front()->getState());
+                fresh.push_back (std::move (second));
             }
         }
+        if (placement.isNotEmpty()) fresh.front()->setWindowPlacement (placement);
+
+        description = desc;
+        sandboxed = sb;
+        missing = {};
+        dualMonoCache.clear();
+        listeners.call ([this] (Listener& l) { l.pluginAboutToUnload (*this); });
+        {
+            const juce::ScopedLock sl (runnersLock);
+            std::swap (runners, fresh);
+        }
+        fresh.clear();      // anciennes instances
+        invalidOutput.store (false);
 
         if (routingMode == RoutingMode::automatic || routing.size() != runners.size())
             computeAutoRouting (rackChannels);
@@ -61,7 +118,11 @@ namespace bal
         std::vector<juce::MemoryBlock> states;
         for (auto& r : runners) states.push_back (r->getState());
         const bool wasShowing = isEditorShowing();
-        if (! load (pm, description, sandboxed, rackChannels, sr, block, error)) return false;
+        if (! load (pm, description, sandboxed, rackChannels, sr, block, error))
+        {
+            if (! runners.empty() && routingMode == RoutingMode::automatic) computeAutoRouting (rackChannels);   // l'ancien reste, à la nouvelle largeur
+            return false;
+        }
         for (size_t i = 0; i < runners.size(); ++i)
             if (! states.empty()) runners[i]->setState (states[juce::jmin (i, states.size() - 1)]);
         if (wasShowing) showEditor (true);
@@ -129,6 +190,16 @@ namespace bal
         }
     }
 
+    void PluginSlot::applyRouting (const juce::ValueTree& v, int rackChannels)
+    {
+        if (runners.empty()) return;
+        if ((RoutingMode) (int) v.getProperty ("routingMode", 0) == RoutingMode::custom)
+            if (auto rt = routingFromString (v["routing"].toString()); rt.size() == runners.size()) { setCustomRouting (rt); return; }
+        if (routingMode == RoutingMode::automatic) return;
+        routingMode = RoutingMode::automatic;
+        computeAutoRouting (rackChannels);
+    }
+
     void PluginSlot::process (juce::AudioBuffer<float>& rack, int R, int n, bool soloActive, bool compensateDry)
     {
         // Gain d'entrée
@@ -143,7 +214,7 @@ namespace bal
         }
         for (int c = 0; c < juce::jmin (R, 2); ++c) inMeter.push (rack.getReadPointer (c), n);
 
-        const bool active = ! runners.empty() && ! bypass.load (std::memory_order_relaxed)
+        const bool active = ! runners.empty() && ! invalidOutput.load (std::memory_order_relaxed) && ! bypass.load (std::memory_order_relaxed)
                             && ! (soloActive && ! solo.load (std::memory_order_relaxed));
 
         if (active && n <= maxBlock)
@@ -182,6 +253,9 @@ namespace bal
 
                     midi.clear();
                     if (! r.process (scratch.getArrayOfWritePointers(), nPC, n, midi)) { ok = false; break; }
+                    // un seul NaN empoisonnerait tous les filtres en aval jusqu'à la carte son : plugin court-circuité
+                    for (int j = 0; j < out && ok; ++j) ok = allFinite (scratch.getReadPointer (j), n);
+                    if (! ok) { invalidOutput.store (true); break; }
 
                     for (int j = 0; j < out; ++j)
                     {
@@ -283,6 +357,7 @@ namespace bal
 
     void PluginSlot::setParameterValue (int i, float v)
     {
+        const juce::ScopedLock sl (runnersLock);   // appelé aussi par le thread d'automation
         for (auto& r : runners) r->setParameterValue (i, v);
     }
 
@@ -319,34 +394,6 @@ namespace bal
     }
 
     //==========================================================================
-    static juce::String routingToString (const std::vector<PluginSlot::Routing>& rt)
-    {
-        juce::StringArray parts;
-        for (auto& r : rt)
-        {
-            juce::StringArray ins, outs;
-            for (auto v : r.inMap) ins.add (juce::String (v));
-            for (auto v : r.outMask) outs.add (juce::String ((juce::int64) v));
-            parts.add (ins.joinIntoString (",") + "/" + outs.joinIntoString (","));
-        }
-        return parts.joinIntoString (";");
-    }
-
-    static std::vector<PluginSlot::Routing> routingFromString (const juce::String& s)
-    {
-        std::vector<PluginSlot::Routing> out;
-        for (auto& part : juce::StringArray::fromTokens (s, ";", ""))
-        {
-            PluginSlot::Routing r;
-            auto ins = juce::StringArray::fromTokens (part.upToFirstOccurrenceOf ("/", false, false), ",", "");
-            auto outs = juce::StringArray::fromTokens (part.fromFirstOccurrenceOf ("/", false, false), ",", "");
-            for (int i = 0; i < juce::jmin (ins.size(), maxPluginChannels); ++i) r.inMap[(size_t) i] = ins[i].getIntValue();
-            for (int i = 0; i < juce::jmin (outs.size(), maxPluginChannels); ++i) r.outMask[(size_t) i] = (juce::uint32) outs[i].getLargeIntValue();
-            out.push_back (r);
-        }
-        return out;
-    }
-
     juce::ValueTree PluginSlot::toValueTree (bool includeState) const
     {
         juce::ValueTree v ("SLOT");
@@ -367,6 +414,14 @@ namespace bal
         if (! runners.empty() && runners.front() != nullptr && runners.front()->getWindowPlacement().isNotEmpty())
             v.setProperty ("window", runners.front()->getWindowPlacement(), nullptr);
         if (routingMode == RoutingMode::custom) v.setProperty ("routing", routingToString (routing), nullptr);
+        if (runners.empty() && missing.isValid())
+        {
+            // plugin absent de cette machine : tout ce qu'on ne peut pas interpréter est conservé
+            for (auto p : { "routing", "window", "routingMode" })
+                if (missing.hasProperty (p)) v.setProperty (p, missing[p], nullptr);
+            if (includeState)
+                for (auto s : missing) if (s.hasType ("STATE")) v.appendChild (s.createCopy(), nullptr);
+        }
 
         if (includeState)
             for (auto& r : runners)
@@ -404,11 +459,17 @@ namespace bal
         inGainDb.store ((float) v.getProperty ("inGain", 0.0f));
         outGainDb.store ((float) v.getProperty ("outGain", 0.0f));
         mix.store ((float) v.getProperty ("mix", 1.0f));
-        userLabel = v.getProperty ("label", "").toString();
+        if (v.hasProperty ("label")) userLabel = v["label"].toString();
     }
 
     void PluginSlot::applyPluginState (const juce::ValueTree& v)
     {
+        if (runners.empty() && missing.isValid() && v.getChildWithName ("STATE").isValid())
+        {
+            while (missing.getChildWithName ("STATE").isValid()) missing.removeChild (missing.getChildWithName ("STATE"), nullptr);
+            for (auto s : v) if (s.hasType ("STATE")) missing.appendChild (s.createCopy(), nullptr);
+            return;
+        }
         int i = 0;
         for (auto s : v)
         {
@@ -430,9 +491,6 @@ namespace bal
         slot->channelMode = (ChannelMode) (int) v.getProperty ("channelMode", 0);
         slot->routingMode = (RoutingMode) (int) v.getProperty ("routingMode", 0);
         slot->applySettings (v);
-        if (v.hasProperty ("window"))
-            for (auto& r : slot->runners) if (r != nullptr) r->setWindowPlacement (v["window"].toString());
-
         juce::PluginDescription desc;
         if (auto xml = juce::parseXML (v["desc"].toString())) desc.loadFromXml (*xml);
         slot->description = desc;
@@ -453,9 +511,13 @@ namespace bal
                 else slot->routingMode = RoutingMode::automatic;
             }
             slot->applyPluginState (v);
+            if (v.hasProperty ("window")) slot->runners.front()->setWindowPlacement (v["window"].toString());
         }
-        else if (error.isEmpty())
-            error = BAL_TR ("Plugin introuvable : ") + desc.name;
+        else
+        {
+            slot->missing = v.createCopy();
+            if (error.isEmpty()) error = BAL_TR ("Plugin introuvable : ") + desc.name;
+        }
 
         slot->prepare (sr, block, rackChannels);
         return slot;

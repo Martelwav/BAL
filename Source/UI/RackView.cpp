@@ -219,6 +219,16 @@ namespace bal::ui
         if (! outGain.isMouseButtonDown()) outGain.setValue (rack->outGainDb.load(), juce::dontSendNotification);
         if (muteBtn.getToggleState() != rack->mute.load()) { muteBtn.setToggleState (rack->mute.load(), juce::dontSendNotification); repaint(); }
         pdcBtn.setToggleState (rack->delayCompensation.load(), juce::dontSendNotification);
+        // réglages changés ailleurs (annulation, snapshot, vue câblage…) : l'en-tête suit
+        if (! nameEdit.isBeingEdited() && nameEdit.getText() != rack->name) nameEdit.setText (rack->name, juce::dontSendNotification);
+        if (channels.getSelectedId() != rack->getNumChannels() && ! channels.isPopupActive()) channels.setSelectedId (rack->getNumChannels(), juce::dontSendNotification);
+        if (inputs.size() != rack->getNumChannels()) rebuildIo();
+        for (int c = 0; c < inputs.size(); ++c)
+        {
+            const int cur = rack->inputMap[(size_t) c].load(), wanted = cur >= 0 ? cur + 1 : 1000;
+            if (inputs[c]->getSelectedId() != wanted && ! inputs[c]->isPopupActive() && inputs[c]->indexOfItemId (wanted) >= 0)
+                inputs[c]->setSelectedId (wanted, juce::dontSendNotification);
+        }
         const int lat = rack->getTotalLatencySamples();
         const double sr = rack->getSampleRate();
         auto* engine = session.findEngine (rack->engineId);

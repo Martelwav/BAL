@@ -108,6 +108,8 @@ namespace bal
         juce::StringArray all;
         for (auto& d : juce::MidiInput::getAvailableDevices()) all.add (d.identifier);
         setMidiInputsEnabled (all);
+        midiInputsChosen = false;
+        midiWatch = juce::MidiDeviceListConnection::make ([this] { midiDevicesChanged(); });
         setOscReceivePort (oscPort);
         startTimerHz (20);
     }
@@ -126,12 +128,42 @@ namespace bal
         for (auto& m : midiInputs) m->stop();
         midiInputs.clear();
         enabledMidiInputs = ids;
-        for (auto& id : ids)
+        midiInputsChosen = true;
+        openMidiInputs();
+    }
+
+    void ControlRouter::openMidiInputs()
+    {
+        for (auto& id : enabledMidiInputs)
+        {
+            bool open = false;
+            for (auto& m : midiInputs) open |= m->getIdentifier() == id;
+            if (open) continue;
             if (auto in = juce::MidiInput::openDevice (id, this))
             {
                 in->start();
                 midiInputs.push_back (std::move (in));
             }
+        }
+    }
+
+    void ControlRouter::midiDevicesChanged()
+    {
+        // contrôleur débranché puis rebranché pendant le spectacle : il refonctionne sans rien faire
+        juce::StringArray available;
+        for (auto& d : juce::MidiInput::getAvailableDevices()) available.add (d.identifier);
+        for (auto it = midiInputs.begin(); it != midiInputs.end();)
+            if (! available.contains ((*it)->getIdentifier())) { (*it)->stop(); it = midiInputs.erase (it); } else ++it;
+        if (! midiInputsChosen) for (auto& id : available) enabledMidiInputs.addIfNotAlreadyThere (id);
+        openMidiInputs();
+        if (feedbackOutputId.isNotEmpty())
+        {
+            bool present = false;
+            for (auto& d : juce::MidiOutput::getAvailableDevices()) present |= d.identifier == feedbackOutputId;
+            if (! present) feedbackOutput.reset();
+            else if (feedbackOutput == nullptr) setMidiFeedbackOutput (juce::String (feedbackOutputId));
+        }
+        sendChangeMessage();
     }
 
     void ControlRouter::setMidiFeedbackOutput (const juce::String& id)
@@ -218,8 +250,82 @@ namespace bal
 
     void ControlRouter::removeMappingsForSlot (int slotId)
     {
-        midiMappings.erase (std::remove_if (midiMappings.begin(), midiMappings.end(), [&] (auto& m) { return m.target.slotId == slotId && slotId != 0; }), midiMappings.end());
-        oscMappings.erase (std::remove_if (oscMappings.begin(), oscMappings.end(), [&] (auto& m) { return m.target.slotId == slotId && slotId != 0; }), oscMappings.end());
+        if (slotId == 0) return;
+        forEachMappingList ([&] (auto& list, auto& stash)
+        {
+            for (auto it = list.begin(); it != list.end();)
+                if (it->target.slotId == slotId) { stash.push_back ({ *it, 0 }); it = list.erase (it); } else ++it;
+        });
+        if (learnTarget.slotId == slotId) cancelLearn();
+    }
+
+    void ControlRouter::removeMappingsForRack (int rackId)
+    {
+        if (rackId == 0) return;
+        forEachMappingList ([&] (auto& list, auto& stash)
+        {
+            for (auto it = list.begin(); it != list.end();)
+                if (it->target.rackId == rackId) { stash.push_back ({ *it, 0 }); it = list.erase (it); } else ++it;
+        });
+        if (learnTarget.rackId == rackId) cancelLearn();
+    }
+
+    void ControlRouter::followObjects (ControlTarget::Type type, const std::vector<int>& before, const std::vector<int>& after)
+    {
+        if (before == after) return;
+        auto indexIn = [] (const std::vector<int>& ids, int id)
+        {
+            const auto it = std::find (ids.begin(), ids.end(), id);
+            return it == ids.end() ? -1 : (int) (it - ids.begin());
+        };
+        // liste entièrement remplacée (import) : aucun élément commun, les numéros restent la seule référence
+        bool common = before.empty() || after.empty();
+        for (int id : before) common = common || indexIn (after, id) >= 0;
+        if (! common) return;
+
+        forEachMappingList ([&] (auto& list, auto& stash)
+        {
+            for (auto it = list.begin(); it != list.end();)
+            {
+                if (it->target.type != type || ! juce::isPositiveAndBelow (it->target.index, (int) before.size())) { ++it; continue; }
+                const int id = before[(size_t) it->target.index], now = indexIn (after, id);
+                if (now >= 0) { it->target.index = now; ++it; }
+                else { stash.push_back ({ *it, id }); it = list.erase (it); }
+            }
+            for (auto it = stash.begin(); it != stash.end();)
+            {
+                const int now = it->mapping.target.type == type && it->objectId != 0 ? indexIn (after, it->objectId) : -1;
+                if (now < 0) { ++it; continue; }
+                it->mapping.target.index = now;
+                list.push_back (it->mapping);
+                it = stash.erase (it);
+            }
+        });
+        if (learnTarget.type == type && juce::isPositiveAndBelow (learnTarget.index, (int) before.size()))
+        {
+            const int now = indexIn (after, before[(size_t) learnTarget.index]);
+            if (now >= 0) learnTarget.index = now; else cancelLearn();
+        }
+        sendChangeMessage();
+    }
+
+    void ControlRouter::reconcileTargets()
+    {
+        auto alive = [&] (const ControlTarget& t)
+        {
+            if (t.slotId != 0) return session.findSlot (t.slotId) != nullptr;
+            return t.rackId == 0 || session.findRack (t.rackId) != nullptr;
+        };
+        forEachMappingList ([&] (auto& list, auto& stash)
+        {
+            auto lost = std::move (stash);
+            stash.clear();
+            for (auto it = list.begin(); it != list.end();)
+                if (! alive (it->target)) { stash.push_back ({ *it, 0 }); it = list.erase (it); } else ++it;
+            for (auto& s : lost)
+                if (s.objectId == 0 && alive (s.mapping.target)) list.push_back (s.mapping); else stash.push_back (s);
+        });
+        sendChangeMessage();
     }
 
     //==========================================================================
@@ -282,13 +388,26 @@ namespace bal
             return;
         }
 
-        for (auto& mm : midiMappings)
+        // Commandes (GO, snapshot suivant, bascule…) sur un CC : un appui = passage au-dessus de la moitié.
+        // Un potard ou un fader envoie des dizaines de valeurs par geste ; un bouton sans relâchement renvoie
+        // toujours la même valeur.
+        bool ccPressed = false;
+        if (m.isController())
+        {
+            const int key = ch * 128 + m.getControllerNumber(), v = m.getControllerValue();
+            const auto it = lastCcValue.find (key);
+            ccPressed = v >= 64 && (it == lastCcValue.end() || it->second < 64 || it->second == v);
+            lastCcValue[key] = v;
+        }
+
+        const auto mappings = midiMappings;   // copie : une commande peut modifier la liste
+        for (auto& mm : mappings)
         {
             if (mm.channel != 0 && mm.channel != ch) continue;
             if (mm.kind == MidiMapping::Kind::cc && m.isController() && m.getControllerNumber() == mm.number)
             {
                 const float v = m.getControllerValue() / 127.0f;
-                applyMapped (mm.target, v, mm.minValue, mm.maxValue, mm.toggle, m.getControllerValue() >= 64);
+                applyMapped (mm.target, v, mm.minValue, mm.maxValue, mm.toggle, ccPressed);
                 lastActivity = mm.describeSource() + " = " + juce::String (m.getControllerValue());
             }
             else if (mm.kind == MidiMapping::Kind::note && (m.isNoteOn() || m.isNoteOff()) && m.getNoteNumber() == mm.number)
@@ -346,7 +465,8 @@ namespace bal
 
         if (addr.startsWith ("/bal/") && handleBuiltInOsc (m)) return;
 
-        for (auto& om : oscMappings)
+        const auto mappings = oscMappings;    // copie : une commande peut modifier la liste
+        for (auto& om : mappings)
             if (om.address == addr)
             {
                 const float v = m.size() > 0 ? oscArgToFloat (m[0]) : 1.0f;
@@ -531,11 +651,15 @@ namespace bal
 
     void ControlRouter::fromValueTree (const juce::ValueTree& v)
     {
-        if (! v.isValid()) return;
+        // les commandes appartiennent à la session (elles visent ses racks, ses cues…) ; les réglages des
+        // périphériques sont gardés quand la session n'en contient pas (nouvelle session)
         midiMappings.clear();
         oscMappings.clear();
         keyMappings.clear();
         uiButtonNames.clear();
+        stashedMidi.clear(); stashedOsc.clear(); stashedKeys.clear();
+        learnTarget = {};
+        if (! v.isValid()) { sendChangeMessage(); return; }
         for (auto c : v)
         {
             if (c.hasType ("KEYMAP")) keyMappings.push_back (KeyMapping::fromValueTree (c));

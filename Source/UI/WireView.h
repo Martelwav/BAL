@@ -63,7 +63,7 @@ namespace bal::ui
         int idealWidth = 900;
         std::vector<Elem> elems;
         std::vector<std::shared_ptr<PluginSlot>> slotOrder;
-        const Node* dragFrom = nullptr;
+        std::optional<Node> dragFrom;   // copie : la liste est refaite dès que le rack change
         Port portFrom;
         std::shared_ptr<PluginSlot> boxDrag;
         juce::Rectangle<float> boxDragArea;

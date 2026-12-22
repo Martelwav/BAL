@@ -38,6 +38,9 @@ namespace bal
 
         double getTailLengthSeconds() const override { return 2.0 + v (pTime) * 0.001 * 8.0; }
 
+        /** PANIC : mémoires vidées, la queue s'arrête net. */
+        void reset() override { if (sampleRate > 0.0) prepare (sampleRate, blockSize); }
+
         void prepare (double sr, int) override
         {
             // 2 s de mémoire (temps max 2000 ms) : puissance de 2 au-dessus

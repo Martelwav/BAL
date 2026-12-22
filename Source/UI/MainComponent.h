@@ -193,6 +193,7 @@ namespace bal::ui
         void addRack();
         void rackMenu (int row);
         void selectRack (int rackId);
+        void selectFirstRack();
         void showMainMenu();
         void showAbout();
         void setView (int v);

@@ -32,6 +32,7 @@ namespace bal::ui
                     const int i = selector.getSelectedItemIndex();
                     if (engines.size() > 1 && juce::isPositiveAndBelow (i, (int) engines.size()))
                     {
+                        deviceSelector.reset();   // il pointe sur la carte du moteur qu'on supprime
                         session.removeEngine (engines[(size_t) i]->getId());
                         rebuild();
                     }
@@ -357,7 +358,15 @@ namespace bal::ui
             void applyMidi()
             {
                 juce::StringArray ids;
-                for (auto* t : midiToggles) if (t->getToggleState()) ids.add (t->getProperties()["id"].toString());
+                juce::StringArray listed;
+                for (auto* t : midiToggles)
+                {
+                    const auto id = t->getProperties()["id"].toString();
+                    listed.add (id);
+                    if (t->getToggleState()) ids.add (id);
+                }
+                // contrôleurs activés mais débranchés en ce moment : ils restent activés
+                for (auto& id : session.control->getEnabledMidiInputs()) if (! listed.contains (id)) ids.addIfNotAlreadyThere (id);
                 session.control->setMidiInputsEnabled (ids);
                 session.markDirty();
             }
@@ -441,11 +450,12 @@ namespace bal::ui
                 freewheel.setTextBoxStyle (juce::Slider::TextBoxRight, false, 90, 20);
                 freewheel.onValueChange = [this] { session.timecode.freewheelFrames.store ((int) freewheel.getValue()); session.markDirty(); };
 
-                offset.setText (TimecodeFrame::fromSeconds (tc.offsetSeconds.load(), 25.0).toString(), juce::dontSendNotification);
+                offset.setText (TimecodeFrame::fromSeconds (tc.offsetSeconds.load(), offsetFps()).toString(), juce::dontSendNotification);
                 offset.onReturnKey = offset.onFocusLost = [this]
                 {
                     double secs;
-                    if (TimecodeFrame::parse (offset.getText(), juce::jmax (24.0, session.timecode.getFps()), secs))
+                    if (offset.getText() == TimecodeFrame::fromSeconds (session.timecode.offsetSeconds.load(), offsetFps()).toString()) return;   // rien changé
+                    if (TimecodeFrame::parse (offset.getText(), offsetFps(), secs))
                     { session.timecode.offsetSeconds.store (secs); session.markDirty(); }
                 };
 
@@ -494,6 +504,12 @@ namespace bal::ui
             juce::StringArray mtcIds;
             juce::Slider freewheel;
             juce::TextEditor offset;
+            /** Images par seconde de l'offset : la même à l'affichage et à la saisie. */
+            double offsetFps() const
+            {
+                const auto& tc = session.timecode;
+                return juce::jmax (24.0, tc.getSource() == TimecodeManager::Source::internal ? tc.internalFps : tc.getFps());
+            }
         };
 
         //======================================================================
@@ -507,13 +523,13 @@ namespace bal::ui
                 budget.setSliderStyle (juce::Slider::LinearHorizontal);
                 budget.setTextBoxStyle (juce::Slider::TextBoxRight, false, 80, 20);
                 budget.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v * 100)) + " %"; };
-                budget.onValueChange = [this] { SandboxRunner::budgetFraction.store ((float) budget.getValue()); };
+                budget.onValueChange = [this] { SandboxRunner::budgetFraction.store ((float) budget.getValue()); AppSettings::get().setValue ("sandboxBudget", budget.getValue()); };
                 hang.setRange (100, 3000, 50);
                 hang.setValue (SandboxRunner::hangTimeoutMs.load(), juce::dontSendNotification);
                 hang.setSliderStyle (juce::Slider::LinearHorizontal);
                 hang.setTextBoxStyle (juce::Slider::TextBoxRight, false, 80, 20);
                 hang.setTextValueSuffix (" ms");
-                hang.onValueChange = [this] { SandboxRunner::hangTimeoutMs.store (hang.getValue()); };
+                hang.onValueChange = [this] { SandboxRunner::hangTimeoutMs.store (hang.getValue()); AppSettings::get().setValue ("sandboxHangMs", hang.getValue()); };
                 addAndMakeVisible (budget);
                 addAndMakeVisible (hang);
             }
@@ -560,9 +576,10 @@ namespace bal::ui
                 for (auto* e : { &port, &pin })
                 {
                     e->onReturnKey = [this] { apply(); };
-                    e->onFocusLost = [this] { apply(); };
+                    e->onFocusLost = [this] { if (port.getText() != lastPort || pin.getText() != lastPin) apply(); };
                     addAndMakeVisible (e);
                 }
+                lastPort = port.getText(); lastPin = pin.getText();
                 openBtn.setButtonText (BAL_TR ("Ouvrir dans le navigateur de cet ordinateur"));
                 openBtn.onClick = [this] { if (url.isNotEmpty()) juce::URL (url).launchInDefaultBrowser(); };
                 addAndMakeVisible (enable);
@@ -583,12 +600,12 @@ namespace bal::ui
                 if (enable.getToggleState())
                 {
                     const int p = juce::jlimit (1024, 65535, port.getText().getIntValue() > 0 ? port.getText().getIntValue() : 8080);
-                    if (! session.remote->isRunning() || session.remote->getPort() != p || lastPin != pin.getText())
+                    if (! session.remote->isRunning() || lastPort != port.getText() || lastPin != pin.getText())
                         error = session.remote->start (p, pin.getText());
                     if (error.isNotEmpty()) enable.setToggleState (false, juce::dontSendNotification);
                 }
                 else session.remote->stop();
-                lastPin = pin.getText();
+                lastPin = pin.getText(); lastPort = port.getText();
                 refreshInfo();
                 if (session.remote->isRunning()) runSelfTest(); else testResult.clear();
             }
@@ -598,10 +615,9 @@ namespace bal::ui
                 testResult = BAL_TR ("essai en cours…");
                 testOk = false;
                 juce::Component::SafePointer<RemotePage> safe (this);
-                auto* rs = session.remote.get();
-                juce::Thread::launch ([safe, rs]
+                juce::Thread::launch ([safe, testedPort = session.remote->getPort()]   // sans toucher au serveur : BAL peut se fermer entre-temps
                 {
-                    const auto r = rs->selfTest (4000);
+                    const auto r = RemoteServer::testPort (testedPort, 4000);
                     juce::MessageManager::callAsync ([safe, r]
                     {
                         if (safe == nullptr) return;
@@ -714,7 +730,7 @@ namespace bal::ui
             juce::ToggleButton enable;
             juce::TextEditor port, pin;
             juce::TextButton openBtn;
-            juce::String url, error, lastPin, testResult;
+            juce::String url, error, lastPin, lastPort, testResult;
             bool testOk = false;
             juce::StringArray allUrls;
             juce::Image qr;

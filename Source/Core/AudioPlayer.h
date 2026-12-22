@@ -19,6 +19,9 @@ namespace bal
         void read (float* const* dest, int numChannels, juce::int64 start, int numSamples);
         /** Demande au tampon de se positionner sur la fin de la tête (appelé avant chaque départ). */
         void prime();
+        /** Lecteur indépendant du même fichier (tête en RAM partagée, flux disque séparé) : indispensable quand
+            deux voix lisent ce fichier en même temps, un flux ne pouvant suivre qu'une seule position. */
+        std::shared_ptr<CueMedia> openSecondReader (juce::AudioFormatManager& fm, std::shared_ptr<juce::TimeSliceThread> thread) const;
 
         juce::File file;
         double sampleRate = 48000.0;
@@ -29,13 +32,53 @@ namespace bal
         juce::int64 headStart = 0;
 
     private:
-        juce::AudioBuffer<float> head;
+        std::shared_ptr<juce::AudioBuffer<float>> head;
         juce::int64 headLength = 0;
         // le thread de lecture reste vivant tant qu'un média l'utilise (déclaré AVANT stream :
         // le flux est détruit en premier, puis la référence au thread est rendue)
         std::shared_ptr<juce::TimeSliceThread> threadRef;
         std::unique_ptr<juce::BufferingAudioReader> stream;
-        juce::AudioBuffer<float> tmp;
+    };
+
+    /** Sorties d'un cue : modifiées par l'interface pendant que le thread audio les lit (sans verrou). */
+    class CueOutputs
+    {
+    public:
+        static constexpr int maxOutputs = 64;
+        CueOutputs() = default;
+        CueOutputs (std::initializer_list<int> l)        { *this = l; }
+        CueOutputs (const CueOutputs& o)                 { *this = o; }
+        CueOutputs& operator= (const CueOutputs& o)      { int k = 0; const int n = o.size(); for (; k < n; ++k) list[(size_t) k].store (o[k]); count.store (n); return *this; }
+        CueOutputs& operator= (std::initializer_list<int> l)
+        {
+            int k = 0;
+            for (int x : l) if (k < maxOutputs) list[(size_t) k++].store (x);
+            count.store (k);
+            return *this;
+        }
+        int size() const noexcept                        { return juce::jlimit (0, maxOutputs, count.load (std::memory_order_acquire)); }
+        bool isEmpty() const noexcept                    { return size() == 0; }
+        int operator[] (int i) const noexcept            { return juce::isPositiveAndBelow (i, maxOutputs) ? list[(size_t) i].load (std::memory_order_relaxed) : -1; }
+        void clear() noexcept                            { count.store (0); }
+        void add (int o)                                 { const int n = size(); if (n < maxOutputs) { list[(size_t) n].store (o); count.store (n + 1, std::memory_order_release); } }
+        bool operator== (const juce::Array<int>& a) const
+        {
+            if (a.size() != size()) return false;
+            for (int k = 0; k < a.size(); ++k) if (a[k] != (*this)[k]) return false;
+            return true;
+        }
+        struct Iterator
+        {
+            const CueOutputs* o; int i;
+            int operator*() const noexcept               { return (*o)[i]; }
+            Iterator& operator++() noexcept              { ++i; return *this; }
+            bool operator!= (const Iterator& x) const noexcept { return i != x.i; }
+        };
+        Iterator begin() const noexcept                  { return { this, 0 }; }
+        Iterator end() const noexcept                    { return { this, size() }; }
+    private:
+        std::array<std::atomic<int>, maxOutputs> list {};
+        std::atomic<int> count { 0 };
     };
 
     /** Un cue audio (liste ou pad). */
@@ -59,12 +102,15 @@ namespace bal
         int currentTrack() const                 { return juce::isPositiveAndBelow (orderPos, (int) order.size()) ? order[(size_t) orderPos] : -1; }
         std::shared_ptr<CueMedia> nextMedia;     // titre suivant préchargé
         int nextMediaTrack = -1;
+        int revision = 0;                        // change quand les réglages sont rétablis d'un bloc (annulation)
+        int unreadableTracks = 0;                // titres illisibles d'affilée (playlist en boucle : on s'arrête)
+        juce::File currentTrackFile;             // titre en cours (retrouvé si la liste est modifiée pendant la lecture)
 
         int id = nextObjectId();
         juce::String name;
         juce::File file;
         int engineId = 0;
-        juce::Array<int> outputs { 0, 1 };      // sortie physique (index) pour chaque canal du fichier
+        CueOutputs outputs { 0, 1 };            // sortie physique (index) pour chaque canal du fichier
         std::atomic<float> gainDb { 0.0f };
         double fadeIn = 0.0, fadeOut = 0.0;
         double inPoint = 0.0, outPoint = 0.0;      // secondes ; outPoint = 0 : fin du fichier
@@ -147,6 +193,8 @@ namespace bal
         void outputsFromString (const juce::String& s);
         juce::ValueTree toValueTree() const;
         static std::shared_ptr<AudioCue> fromValueTree (const juce::ValueTree& v);
+        /** Applique les réglages d'un ValueTree (tout sauf l'identifiant) à ce cue. */
+        void readFrom (const juce::ValueTree& v);
     };
 
     /** Source audio supplémentaire mixée par un moteur après ses racks. */
@@ -264,7 +312,8 @@ namespace bal
             std::array<juce::LagrangeInterpolator, maxRackChannels> interp;
             juce::AudioBuffer<float> in, out;
             float env = 0.0f, envStep = 0.0f;
-            bool fadingOut = false;
+            std::atomic<bool> fadingOut { false };       // lu aussi par le thread message
+            int stuckTicks = 0;                          // thread message : arrêt demandé mais carte son arrêtée
             std::atomic<int> stopRequestSamples { -1 };  // >= 0 : demande d'arrêt avec fondu de n échantillons
             std::atomic<bool> finished { false };
             std::atomic<double> positionSeconds { 0.0 };
@@ -275,7 +324,6 @@ namespace bal
             float pauseEnv = 1.0f;
             float volGain = -1.0f;                       // gain d'automation au début du bloc (-1 : pas encore calculé)
             juce::MidiBuffer noMidi;
-            std::array<int, maxRackChannels> outMap {};
             int fadeInSamples = 0;
             // traitement du cue (EQ + compresseur), état temps réel
             struct Bq { double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0; double z1 = 0, z2 = 0; };
@@ -294,6 +342,11 @@ namespace bal
         std::shared_ptr<Voice> findVoice (int cueId) const;
         void renderVoice (Voice& v, float* const* out, int numOut, int n, double sr);
         void loadAsync (std::shared_ptr<AudioCue> cue);
+        /** Insère un cue dans la liste sans changer le cue en standby. */
+        void insertCue (const std::shared_ptr<AudioCue>& c, int insertIndex);
+        std::vector<int> cueIds() const;
+        /** Les commandes MIDI / OSC / clavier liées à un cue suivent ce cue (ids = ordre avant modification). */
+        void followCues (const std::vector<int>& idsBefore);
         /** Playlist : charge le titre `track` ; start = lancer la lecture dès qu'il est prêt, sinon préchargement. */
         void loadTrack (std::shared_ptr<AudioCue> cue, int track, bool start);
         void startPlaylist (const std::shared_ptr<AudioCue>& cue);

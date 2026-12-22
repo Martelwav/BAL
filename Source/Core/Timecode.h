@@ -97,6 +97,8 @@ namespace bal
         double getPositionSeconds() const;          // position interpolée, offset appliqué
         bool isRunning() const;
         double getFps() const                       { return fps.load(); }
+        /** Roue libre effective : jamais moins que l'écart normal entre deux trames MTC (2 images). */
+        double getFreewheelSeconds() const          { return juce::jmax (4, freewheelFrames.load()) / juce::jmax (1.0, fps.load()); }
         juce::String getDisplayString() const;
         bool hasSignal() const;
 
@@ -115,7 +117,8 @@ namespace bal
         void externalFrameReceived (double seconds, double frameRate);
 
         std::atomic<Source> source { Source::internal };
-        LtcDecoder ltc;
+        LtcDecoder ltc;                                 // utilisé par le thread audio seulement
+        std::atomic<bool> ltcReset { false };
 
         // position externe
         std::atomic<double> extSeconds { 0.0 }, extWallMs { -1.0e9 }, fps { 25.0 };
@@ -125,11 +128,13 @@ namespace bal
         // interne
         std::atomic<bool> intRunning { false };
         std::atomic<double> intStartSeconds { 0.0 }, intStartWallMs { 0.0 };
+        mutable juce::SpinLock intLock;                 // les trois valeurs ci-dessus changent ensemble
 
         // MTC
         int mtcPieces[8] {};
         int mtcPieceMask = 0;
         juce::String mtcDeviceId;
         std::unique_ptr<juce::MidiInput> mtcInput;
+        juce::MidiDeviceListConnection midiWatch;       // interface MTC débranchée puis rebranchée
     };
 }

@@ -135,6 +135,7 @@ namespace bal
         /** Dernier état connu du plugin, partagé avec les tâches de rafraîchissement asynchrones. */
         struct StateBox { juce::CriticalSection lock; juce::MemoryBlock data; };
         std::shared_ptr<StateBox> stateBox = std::make_shared<StateBox>();
+        std::atomic<juce::uint32> configGeneration { 0 };   // change à chaque prepare() / setState()
         juce::Array<double> crashTimes;
         int ticksSinceStateRefresh = 0;
 

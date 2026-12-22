@@ -84,13 +84,22 @@ namespace bal::ui
 
             void run() override
             {
+                download();
+                // échec ou annulation : pas de fichier à moitié téléchargé laissé sur le disque
+                if (cancelled || error.isNotEmpty()) partFile().deleteFile();
+            }
+
+            juce::File partFile() const { return dest.getSiblingFile (dest.getFileName() + ".part"); }
+
+            void download()
+            {
                 int status = 0;
                 auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
                                 .withConnectionTimeoutMs (15000).withStatusCode (&status).withNumRedirectsToFollow (10);
                 auto in = juce::URL (url).createInputStream (opts);
                 if (in == nullptr || (status != 0 && status >= 400)) { error = BAL_TR ("téléchargement impossible (HTTP ") + juce::String (status) + ")"; return; }
                 const auto total = in->getTotalLength();
-                auto tmp = dest.getSiblingFile (dest.getFileName() + ".part");
+                auto tmp = partFile();
                 tmp.deleteFile();
                 {
                     juce::FileOutputStream out (tmp);
@@ -99,15 +108,16 @@ namespace bal::ui
                     juce::int64 done = 0;
                     while (! in->isExhausted())
                     {
-                        if (threadShouldExit()) { out.flush(); tmp.deleteFile(); cancelled = true; return; }
+                        if (threadShouldExit()) { cancelled = true; return; }
                         const int n = in->read (buf, 65536);
                         if (n <= 0) break;
-                        out.write (buf, (size_t) n);
+                        if (! out.write (buf, (size_t) n)) { error = BAL_TR ("impossible d'écrire ") + tmp.getFullPathName(); return; }
                         done += n;
                         setProgress (total > 0 ? (double) done / (double) total : -1.0);
                         setStatusMessage (juce::String (done / 1048576.0, 1) + (total > 0 ? " / " + juce::String (total / 1048576.0, 1) : juce::String()) + " Mo");
                     }
                     out.flush();
+                    if (out.getStatus().failed()) { error = BAL_TR ("impossible d'écrire ") + tmp.getFullPathName(); return; }
                     if (total > 0 && done != total) { error = BAL_TR ("téléchargement incomplet"); return; }
                     if (done < 100000) { error = BAL_TR ("fichier reçu trop petit : ce n'est pas un installeur"); return; }
                 }

@@ -30,7 +30,7 @@ namespace bal::ui
         int rowsTotal() const
         {
             int n = 0;
-            for (size_t k = 0; k < routing.size(); ++k)
+            for (size_t k = 0; k < routing.size() && slot->getRunner ((int) k) != nullptr; ++k)
                 n += 2 + juce::jmin (maxPluginChannels, slot->getRunner ((int) k)->getNumInputs())
                        + juce::jmin (maxPluginChannels, slot->getRunner ((int) k)->getNumOutputs());
             return n;
@@ -50,6 +50,7 @@ namespace bal::ui
             for (size_t k = 0; k < routing.size(); ++k)
             {
                 auto* run = slot->getRunner ((int) k);
+                if (run == nullptr) break;   // plugin rechargé avec moins d'instances pendant que cette fenêtre est ouverte
                 const int in = juce::jmin (maxPluginChannels, run->getNumInputs()), out = juce::jmin (maxPluginChannels, run->getNumOutputs());
                 g.setColour (col::accent);
                 g.drawText (routing.size() > 1 ? "Instance " + juce::String ((int) k + 1) + " (dual mono)" : juce::String ("Plugin"), 10, y, 200, cell, juce::Justification::left);
@@ -340,12 +341,25 @@ namespace bal::ui
         addChildComponent (embedNote);
         addAndMakeVisible (editBtn);
         addAndMakeVisible (menuBtn);
+        slot->listeners.add (this);
         refresh();
     }
 
     SlotStrip::~SlotStrip()
     {
+        slot->listeners.remove (this);
         if (embedded != nullptr) { removeChildComponent (embedded.get()); embedded.reset(); }
+    }
+
+    void SlotStrip::pluginAboutToUnload (PluginSlot&)
+    {
+        // rechargement (mono / stéréo du rack…) : l'éditeur intégré ne doit pas survivre à son plugin.
+        // Il est recréé juste après sur la nouvelle instance.
+        if (embedded == nullptr) return;
+        removeChildComponent (embedded.get());
+        embedded.reset();
+        juce::Component::SafePointer<SlotStrip> safe (this);
+        juce::MessageManager::callAsync ([safe] { if (safe != nullptr && safe->embedWidth > 0) safe->updateEmbeddedEditor(); });
     }
 
     void SlotStrip::confirmRemove()

@@ -253,6 +253,8 @@ namespace bal
             control->removeMappingsForSlot (s->getId());
             automation->removeTargetsForSlot (s->getId());
         }
+        control->removeMappingsForRack (rackId);
+        automation->removeTargetsForRack (rackId);
         for (auto& e : engines) e->removeRack (rackId);
         {
             const juce::ScopedLock sl (racksLock);
@@ -343,7 +345,7 @@ namespace bal
         auto v = old->toValueTree (true);
         v.setProperty ("sandbox", sandbox, nullptr);
         v.setProperty ("channelMode", (int) mode, nullptr);
-        v.setProperty ("routingMode", 0, nullptr);
+        if (mode != old->channelMode) v.setProperty ("routingMode", 0, nullptr);
         const bool wasShowing = old->isEditorShowing();
         old->showEditor (false);
 
@@ -361,6 +363,7 @@ namespace bal
     void Session::setTargetValue (const ControlTarget& t, float v, ChangeSource source)
     {
         using T = ControlTarget::Type;
+        if (! std::isfinite (v)) return;   // valeur invalide reçue d'une surface OSC
         v = juce::jlimit (0.0f, 1.0f, v);
         const bool on = v >= 0.5f;
 
@@ -522,7 +525,8 @@ namespace bal
             case T::cuePause:    return BAL_TR ("Lecteur : pause / reprise");
             case T::padTrigger:  return "Pad " + juce::String (t.index + 1)
                                         + (juce::isPositiveAndBelow (t.index, AudioPlayer::numPads) && player->pads[(size_t) t.index] ? " (" + player->pads[(size_t) t.index]->name + ")" : juce::String());
-            case T::cuePlay:     return BAL_TR ("Cue audio ") + juce::String (t.index + 1);
+            case T::cuePlay:     return BAL_TR ("Cue audio ") + juce::String (t.index + 1)
+                                        + (juce::isPositiveAndBelow (t.index, (int) player->cues.size()) ? " (" + player->cues[(size_t) t.index]->name + ")" : juce::String());
             case T::panic:       return BAL_TR ("PANIC : coupe tout et vide les réverbs / delays");
             case T::uiButton:
             {
@@ -558,6 +562,7 @@ namespace bal
             rv.setProperty ("mute", r->mute.load(), nullptr);
             rv.setProperty ("inGain", r->inGainDb.load(), nullptr);
             rv.setProperty ("outGain", r->outGainDb.load(), nullptr);
+            rv.setProperty ("outSources", r->outSourcesToString(), nullptr);
             for (auto& sl : r->getSlots())
                 rv.appendChild (sl->toValueTree (includeStates), nullptr);
             data.appendChild (rv, nullptr);
@@ -593,13 +598,17 @@ namespace bal
             r->mute.store ((bool) rv.getProperty ("mute", false));
             r->inGainDb.store ((float) rv.getProperty ("inGain", 0.0f));
             r->outGainDb.store ((float) rv.getProperty ("outGain", 0.0f));
+            if (rv.hasProperty ("outSources")) r->outSourcesFromString (rv["outSources"].toString());
             for (auto sv : rv)
             {
                 auto slot = r->findSlotById ((int) sv["id"]);
                 if (slot == nullptr) continue;
-                slot->applySettings (sv);
+                auto settings = sv.createCopy();
+                settings.removeProperty ("label", nullptr);    // le nom donné au plugin n'est pas un réglage de scène
+                slot->applySettings (settings);
                 if (s.recallPluginStates) slot->applyPluginState (sv);
             }
+            if (r->hasCustomRouting()) r->ensureRoutingBuffers();
         }
     }
 
@@ -609,6 +618,7 @@ namespace bal
         if (! juce::isPositiveAndBelow (index, (int) snapshots.size())) return;
         applySnapshotData (snapshots[(size_t) index]);
         currentSnapshot = index;
+        editGeneration.fetch_add (1);   // point de retour : Ctrl+Z sur le réglage suivant n'annule pas aussi le rappel
         notify (BAL_TR ("Snapshot rappelé : ") + snapshots[(size_t) index].name);
         sendChangeMessage();
     }
@@ -621,10 +631,43 @@ namespace bal
     void Session::deleteSnapshot (int index)
     {
         if (! juce::isPositiveAndBelow (index, (int) snapshots.size())) return;
+        const auto before = snapshotIds();
         snapshots.erase (snapshots.begin() + index);
+        if (index < currentSnapshot) --currentSnapshot;
         if (currentSnapshot >= (int) snapshots.size()) currentSnapshot = (int) snapshots.size() - 1;
+        control->followObjects (ControlTarget::Type::snapshotRecall, before, snapshotIds());
         markDirty();
         sendChangeMessage();
+    }
+
+    void Session::moveSnapshot (int from, int to)
+    {
+        const int n = (int) snapshots.size();
+        if (from == to || ! juce::isPositiveAndBelow (from, n) || ! juce::isPositiveAndBelow (to, n)) return;
+        const auto before = snapshotIds();
+        const int cur = juce::isPositiveAndBelow (currentSnapshot, n) ? before[(size_t) currentSnapshot] : 0;
+        std::swap (snapshots[(size_t) from], snapshots[(size_t) to]);
+        if (cur != 0) currentSnapshot = indexOfSnapshotId (cur);
+        control->followObjects (ControlTarget::Type::snapshotRecall, before, snapshotIds());
+        markDirty();
+        sendChangeMessage();
+    }
+
+    std::vector<int> Session::snapshotIds() const
+    {
+        std::vector<int> ids;
+        for (auto& s : snapshots) ids.push_back (s.id);
+        return ids;
+    }
+
+    juce::File Session::relocate (const juce::File& f, const juce::String& rel, const juce::File& baseDir)
+    {
+        if (f.existsAsFile() || ! baseDir.isDirectory()) return f;
+        const auto name = f.getFileName().isNotEmpty() ? f.getFileName() : rel.fromLastOccurrenceOf ("/", false, false);
+        if (name.isEmpty()) return f;
+        for (auto alt : { rel.isNotEmpty() ? baseDir.getChildFile (rel) : juce::File(), baseDir.getChildFile (name), baseDir.getChildFile ("Audio").getChildFile (name) })
+            if (alt.existsAsFile()) return alt;
+        return f;
     }
 
     int Session::findSnapshotByName (const juce::String& name) const
@@ -787,6 +830,11 @@ namespace bal
 
         loadSnapshotsFrom (v);
 
+        if (timecode.getSource() == TimecodeManager::Source::internal)
+        {
+            timecode.stop();        // l'horloge de la session précédente ne déclenche pas les cues de celle-ci
+            timecode.locate (0.0);
+        }
         control->fromValueTree (v.getChildWithName ("CONTROL"));
         timecode.fromValueTree (v.getChildWithName ("TIMECODE"));
         automation->fromValueTree (v.getChildWithName ("AUTOMATION"));
@@ -949,6 +997,7 @@ namespace bal
                 cur->inGainDb.store ((float) t.tree.getProperty ("inGain", 0.0f));
                 cur->outGainDb.store ((float) t.tree.getProperty ("outGain", 0.0f));
                 cur->delayCompensation.store ((bool) t.tree["pdc"]);
+                cur->outSourcesFromString (t.tree["outSources"].toString());
                 const auto ins = juce::StringArray::fromTokens (t.tree["inputs"].toString(), ",", "");
                 const auto outs = juce::StringArray::fromTokens (t.tree["outputs"].toString(), ",", "");
                 const auto ex = juce::StringArray::fromTokens (t.tree["extraOutputs"].toString(), ",", "");
@@ -966,9 +1015,11 @@ namespace bal
                     auto settings = sv.createCopy();
                     settings.setProperty ("mute", slot->mute.load(), nullptr);   // jamais de dé-mute par Ctrl+Z
                     slot->applySettings (settings);
+                    slot->applyRouting (sv, cur->getNumChannels());
                     auto fsv = fr.getChildWithProperty ("id", sv["id"]);
                     if (! fsv.isValid() || pluginState (fsv) != pluginState (sv)) slot->applyPluginState (sv);
                 }
+                if (cur->hasCustomRouting()) cur->ensureRoutingBuffers();
             }
             else
             {
@@ -994,14 +1045,18 @@ namespace bal
         if (! sameXml (from.getChildWithName ("SNAPSHOTS"), to.getChildWithName ("SNAPSHOTS")))
         {
             const int cur = currentSnapshot;
+            const auto before = snapshotIds();
             loadSnapshotsFrom (to);
-            currentSnapshot = juce::jmin (cur, (int) snapshots.size() - 1);
+            const int found = juce::isPositiveAndBelow (cur, (int) before.size()) ? indexOfSnapshotId (before[(size_t) cur]) : -1;
+            currentSnapshot = found >= 0 ? found : juce::jmin (cur, (int) snapshots.size() - 1);
+            control->followObjects (ControlTarget::Type::snapshotRecall, before, snapshotIds());
         }
         if (! sameXml (from.getChildWithName ("AUTOMATION"), to.getChildWithName ("AUTOMATION")))
             automation->fromValueTree (to.getChildWithName ("AUTOMATION"));
         if (! sameXml (from.getChildWithName ("PLAYER"), to.getChildWithName ("PLAYER")))
             player->applyUndoState (to.getChildWithName ("PLAYER"));
 
+        control->reconcileTargets();
         for (auto& e : errors) notify (e);
         rebuildBridges();
         dirty.store (true);
@@ -1101,6 +1156,24 @@ namespace bal
             }
             l.target.slotId = newSlot.getId();
         }
+        // commandes MIDI / OSC / clavier : même principe
+        auto follow = [&] (auto& list)
+        {
+            for (auto& m : list)
+            {
+                if (m.target.slotId != oldSlot.getId()) continue;
+                if (m.target.type == ControlTarget::Type::slotParam)
+                {
+                    const auto name = oldSlot.getParameterName (m.target.param);
+                    int found = -1;
+                    for (int i = 0; i < newSlot.getNumParameters(); ++i) if (newSlot.getParameterName (i) == name) { found = i; break; }
+                    if (found < 0) continue;
+                    m.target.param = found;
+                }
+                m.target.slotId = newSlot.getId();
+            }
+        };
+        follow (control->midiMappings); follow (control->oscMappings); follow (control->keyMappings);
     }
 
     //==========================================================================
@@ -1127,6 +1200,47 @@ namespace bal
             for (auto c : v) stripIds (c);
         }
 
+        juce::String mapSources (const juce::String& list, const std::map<int, int>& ids, int rackInput)
+        {
+            juce::StringArray out;
+            for (auto& t : juce::StringArray::fromTokens (list, ",", ""))
+            {
+                const int id = t.trim().getIntValue();
+                if (id == -1) out.add (juce::String (rackInput));
+                else if (auto it = ids.find (id); it != ids.end()) out.add (juce::String (it->second));
+            }
+            return out.joinIntoString (",");
+        }
+
+        void remapPatch (juce::ValueTree v, const std::map<int, int>& ids, int rackInput)
+        {
+            for (auto c : v) if (c.hasProperty ("sources")) c.setProperty ("sources", mapSources (c["sources"].toString(), ids, rackInput), nullptr);
+            if (v.hasProperty ("outSources")) v.setProperty ("outSources", mapSources (v["outSources"].toString(), ids, rackInput), nullptr);
+        }
+
+        /** Preset écrit : le patch libre désigne les plugins par leur rang (1, 2…) dans le preset. */
+        void patchToRefs (juce::ValueTree v)
+        {
+            std::map<int, int> refs;
+            int k = 0;
+            for (auto c : v) if (c.hasType ("SLOT")) { refs[(int) c["id"]] = ++k; c.setProperty ("ref", k, nullptr); }
+            remapPatch (v, refs, -1);
+        }
+
+        /** Preset relu : nouveaux identifiants, patch libre rebranché sur eux. rackInput = d'où vient l'entrée. */
+        void refsToPatch (juce::ValueTree v, int rackInput)
+        {
+            std::map<int, int> ids;
+            for (auto c : v)
+                if (c.hasType ("SLOT"))
+                {
+                    const int id = nextObjectId();
+                    c.setProperty ("id", id, nullptr);
+                    if (c.hasProperty ("ref")) ids[(int) c["ref"]] = id;
+                }
+            remapPatch (v, ids, rackInput);
+        }
+
         bool writePreset (const juce::ValueTree& content, const juce::String& kind, const juce::File& file)
         {
             juce::ValueTree p ("BALPRESET");
@@ -1141,6 +1255,7 @@ namespace bal
     bool Session::saveRackPreset (const Rack& rack, const juce::File& file)
     {
         auto v = rack.toValueTree (true);
+        patchToRefs (v);
         stripIds (v);
         return writePreset (v, "rack", file);
     }
@@ -1152,6 +1267,7 @@ namespace bal
         for (auto& s : rack.getSlots())
             if (std::find (slotIds.begin(), slotIds.end(), s->getId()) != slotIds.end())
                 chain.appendChild (s->toValueTree (true), nullptr);
+        patchToRefs (chain);
         stripIds (chain);
         return writePreset (chain, "chain", file);
     }
@@ -1173,6 +1289,7 @@ namespace bal
         if (engine == nullptr) return nullptr;
         rv = rv.createCopy();
         stripIds (rv);
+        refsToPatch (rv, -1);
         auto r = Rack::fromValueTree (rv, pluginManager, engine->getSampleRate(), engine->getBlockSize(), errors);
         r->name = file.getFileNameWithoutExtension();
         r->engineId = engine->getId();
@@ -1195,17 +1312,20 @@ namespace bal
         if (! src.isValid()) src = p.getChildWithName ("RACK");
         int n = 0;
         int at = index < 0 ? rack->getNumSlots() : index;
+        src = src.createCopy();
+        stripIds (src);
+        const auto previous = rack->getSlot (at - 1);
+        refsToPatch (src, previous != nullptr ? previous->getId() : -1);   // l'entrée du preset = ce qui précède
         for (auto sv : src)
         {
             if (! sv.hasType ("SLOT")) continue;
-            auto copy = sv.createCopy();
-            stripIds (copy);
             juce::String err;
-            auto slot = PluginSlot::fromValueTree (copy, pluginManager, rack->getNumChannels(), rack->getSampleRate(), rack->getBlockSize(), err);
+            auto slot = PluginSlot::fromValueTree (sv, pluginManager, rack->getNumChannels(), rack->getSampleRate(), rack->getBlockSize(), err);
             if (err.isNotEmpty()) errors.add (err);
             rack->insertSlot (at++, slot);
             ++n;
         }
+        if (rack->hasCustomRouting()) rack->ensureRoutingBuffers();
         markDirty();
         sendChangeMessage();
         return n;
@@ -1399,6 +1519,24 @@ namespace bal
         return n;
     }
 
+    void Session::resetInvalidPlugins()
+    {
+        // plugin qui a sorti un signal invalide (NaN) : court-circuité par le thread audio, remis à zéro ici ;
+        // s'il recommence aussitôt, il reste court-circuité 5 s avant le nouvel essai
+        for (auto& r : getAllRacksOrdered())
+            for (auto& s : r->getSlots())
+            {
+                if (! s->needsReset()) continue;
+                const double now = juce::Time::getMillisecondCounterHiRes();
+                const auto it = lastInvalidReset.find (s->getId());
+                if (it != lastInvalidReset.end() && now - it->second < 5000.0) continue;
+                lastInvalidReset[s->getId()] = now;
+                const Rack::ScopedSuspend suspend (*r);
+                s->resetRunners();
+                notify (BAL_TR ("Plugin « ") + s->getName() + BAL_TR (" » (") + r->name + BAL_TR (") : signal invalide, plugin remis à zéro"));
+            }
+    }
+
     void Session::timerCallback()
     {
         // libération différée des anciennes listes (jamais sur le thread audio)
@@ -1428,6 +1566,8 @@ namespace bal
                     last = c;
                 }
             }
+
+        resetInvalidPlugins();
 
         // surveillance des moteurs audio
         if (++healthCounter >= 3)

@@ -152,7 +152,7 @@
   function api(path, params) {
     const q = new URLSearchParams(params || {}); if (pin) q.set("pin", pin);
     return fetch(path + "?" + q.toString(), { cache:"no-store" }).then(r => {
-      if (r.status === 401) { showPin(); throw new Error("pin"); }
+      if (r.status === 401 || r.status === 429) { showPin(); throw new Error("pin"); }
       return r.json();
     });
   }

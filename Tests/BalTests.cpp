@@ -556,7 +556,7 @@ namespace
 
         // paramètres et état
         int gainIdx = 0, crashIdx = 1, hangIdx = 2;
-        check (runner->getNumParameters() == 4 && runner->getParameterName (0) == "Gain", BAL_TR ("Liste des paramètres reçue (") + juce::String (runner->getNumParameters()) + ")");
+        check (runner->getNumParameters() == 5 && runner->getParameterName (0) == "Gain", BAL_TR ("Liste des paramètres reçue (") + juce::String (runner->getNumParameters()) + ")");
         runner->setParameterValue (gainIdx, (12.0f + 24.0f) / 48.0f);
         runBlocks (5, g, ok);
         check (std::abs (g - 12.0f) < 0.05f, BAL_TR ("Paramètre piloté depuis l'hôte : ") + juce::String (g, 2) + " dB");
@@ -2246,6 +2246,8 @@ static void editorReopenTests()
     }
 }
 
+#include "RegressionTests.h"
+
 int main (int argc, char* argv[])
 {
     juce::String cmd;
@@ -2292,6 +2294,8 @@ int main (int argc, char* argv[])
     { bal::PluginManager pm; multicoreTests (pm); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
     if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "bridge")
     { bridgeTests(); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
+    if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "revue")
+    { bal::PluginManager pm; regressionTests (pm); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
     if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "editors")
     { editorReopenTests(); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
     bridgeTests();
@@ -2312,6 +2316,7 @@ int main (int argc, char* argv[])
         autosaveTests (pm);
         v17Tests (pm);
         undoTests (pm);
+        regressionTests (pm);
         torture::run (pm, 800, 42u);
         sandboxTests (pm);
     }

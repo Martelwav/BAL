@@ -356,9 +356,12 @@ namespace bal
                 for (auto& fl : filters[idx]) fl.reset();
             }
 
+            float lastQ = -1.0f;
             void update (const BankSettings& s, double sr, double now, double dt)
             {
                 int usedCount = 0;
+                const bool qChanged = std::abs (s.q - lastQ) > 0.01f;   // largeur modifiée : les notchs déjà posés suivent
+                lastQ = s.q;
                 for (size_t i = 0; i < notches.size(); ++i)
                 {
                     auto& nt = notches[i];
@@ -372,7 +375,7 @@ namespace bal
                     }
                     const float step = (float) (60.0 * dt); // déploiement rapide : 60 dB/s
                     nt.depthCur += juce::jlimit (-step, step, juce::jmax (0.0f, nt.depthTarget) - nt.depthCur);
-                    if (std::abs (nt.depthCur - nt.lastDepth) > 0.05f || nt.lastDepth < 0)
+                    if (std::abs (nt.depthCur - nt.lastDepth) > 0.05f || nt.lastDepth < 0 || qChanged)
                     {
                         const auto c = dsp::makeCoeffs (dsp::FilterType::bell, sr, nt.freq, s.q, -nt.depthCur);
                         for (auto& f : filters[i]) f.c = c;

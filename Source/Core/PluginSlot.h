@@ -17,6 +17,15 @@ namespace bal
         enum class RoutingMode { automatic = 0, custom };
         enum class ChannelMode { automatic = 0, forceStereo, dualMono };
 
+        /** Prévenu (thread message) juste avant que les instances du plugin soient détruites : tout éditeur
+            affiché dans BAL doit être retiré à ce moment-là. */
+        struct Listener
+        {
+            virtual ~Listener() = default;
+            virtual void pluginAboutToUnload (PluginSlot&) = 0;
+        };
+        juce::ListenerList<Listener> listeners;
+
         explicit PluginSlot (int id = 0);
         ~PluginSlot();
 
@@ -46,6 +55,10 @@ namespace bal
         RunnerStatus getStatus() const;
         juce::String getStatusText() const;
         bool wasStrappedRecently()                          { return strapped.exchange (false); }
+        /** Le plugin a sorti un signal invalide (NaN / infini) : court-circuité jusqu'à resetRunners(). */
+        bool needsReset() const                             { return invalidOutput.load(); }
+        /** Thread message, rack suspendu : remet les instances à zéro après un signal invalide. */
+        void resetRunners();
 
         // Paramètres (appliqués à toutes les instances en dual-mono)
         int getNumParameters() const;
@@ -106,6 +119,8 @@ namespace bal
         /** Applique les réglages (pas le plugin) d'un ValueTree. */
         void applySettings (const juce::ValueTree& v);
         void applyPluginState (const juce::ValueTree& v);
+        /** Rétablit le routage entrées / sorties du plugin (annulation). */
+        void applyRouting (const juce::ValueTree& v, int rackChannels);
         static std::shared_ptr<PluginSlot> fromValueTree (const juce::ValueTree& v, PluginManager& pm,
                                                           int rackChannels, double sr, int block, juce::String& error);
 
@@ -114,6 +129,9 @@ namespace bal
         juce::PluginDescription description;
         bool sandboxed = false;
         std::vector<std::unique_ptr<PluginRunner>> runners;
+        juce::CriticalSection runnersLock;     // liste des instances : thread message / automation (jamais l'audio)
+        juce::ValueTree missing;               // plugin introuvable : son état d'origine, réécrit tel quel à l'enregistrement
+        std::atomic<bool> invalidOutput { false };
         juce::AudioBuffer<float> scratch, dry, acc, dryDelay;
         int dryDelayPos = 0;
         std::array<int, maxRackChannels> accCount {};

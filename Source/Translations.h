@@ -7,6 +7,11 @@ namespace bal::i18n
     inline const Pair englishTable[] =
     {
         { "Ajouter un plugin", "Add a plugin" },
+        { "Plugin « ", "Plugin « " },
+        { " » (", " » (" },
+        { ") : signal invalide, plugin remis à zéro", "): invalid signal, plugin reset" },
+        { "ATTENTION multipiste : la fréquence de la carte a changé, enregistrement arrêté (la prise est gardée)", "WARNING multitrack: the sound card sample rate changed, recording stopped (the take is kept)" },
+        { "Lecteur : trop de sons en même temps (", "Player: too many sounds at once (" },
         { "Ouvrir d'un coup les fenêtres de tous les plugins de la chaîne", "Open the windows of every plugin in the chain at once" },
         { "Vue câblage : entrées, chaîne (série / parallèle) et sorties reliées par des fils", "Wiring view: inputs, chain (series / parallel) and outputs connected by wires" },
         { "Compensation de latence (désactivée par défaut) : aligne les branches parallèles et le dry/wet sur la latence des plugins", "Latency compensation (off by default): aligns parallel branches and dry/wet to the plugins' latency" },

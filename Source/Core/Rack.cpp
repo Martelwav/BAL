@@ -81,6 +81,19 @@ namespace bal
         return false;
     }
 
+    juce::String Rack::outSourcesToString() const
+    {
+        juce::StringArray os;
+        for (auto& a : outSources) if (const int x = a.load(); x != 0) os.add (juce::String (x));
+        return os.joinIntoString (",");
+    }
+
+    void Rack::outSourcesFromString (const juce::String& s)
+    {
+        const auto os = juce::StringArray::fromTokens (s, ",", "");
+        for (int k = 0; k < PluginSlot::maxSources; ++k) outSources[(size_t) k].store (k < os.size() ? os[k].getIntValue() : 0);
+    }
+
     void Rack::ensureRoutingBuffers()
     {
         if (routingReady.load() && (int) elemOut.size() == maxRoutedElements && rackIn.getNumSamples() >= blockSize) return;
@@ -185,6 +198,7 @@ namespace bal
             const int src = inputMap[(size_t) c].load (std::memory_order_relaxed);
             if (in != nullptr && src >= 0 && src < numIn && in[src] != nullptr) buffer.copyFrom (c, 0, in[src], n);
             else buffer.clear (c, 0, n);
+            if (! allFinite (buffer.getReadPointer (c), n)) buffer.clear (c, 0, n);   // signal invalide : silence sur ce bloc
         }
 
         inGain.setTargetValue (dbToGain (inGainDb.load (std::memory_order_relaxed)));
@@ -440,11 +454,7 @@ namespace bal
             for (int c = 0; c < maxRackChannels; ++c) ex.add (juce::String::toHexString ((juce::int64) extraOutputs[(size_t) c].load()));
             v.setProperty ("extraOutputs", ex.joinIntoString (","), nullptr);
         }
-        {
-            juce::StringArray os;
-            for (auto& a : outSources) if (const int x = a.load(); x != 0) os.add (juce::String (x));
-            if (! os.isEmpty()) v.setProperty ("outSources", os.joinIntoString (","), nullptr);
-        }
+        if (const auto os = outSourcesToString(); os.isNotEmpty()) v.setProperty ("outSources", os, nullptr);
         for (auto& s : getSlots()) v.appendChild (s->toValueTree (includeState), nullptr);
         return v;
     }
@@ -472,10 +482,7 @@ namespace bal
             const auto ex = juce::StringArray::fromTokens (v["extraOutputs"].toString(), ",", "");
             if (c < ex.size()) r->extraOutputs[(size_t) c].store ((juce::uint64) ex[c].getHexValue64());
         }
-        {
-            const auto os = juce::StringArray::fromTokens (v.getProperty ("outSources", "").toString(), ",", "");
-            for (int k = 0; k < os.size() && k < PluginSlot::maxSources; ++k) r->outSources[(size_t) k].store (os[k].getIntValue());
-        }
+        r->outSourcesFromString (v["outSources"].toString());
         r->prepare (sr, block);
         for (auto sv : v)
         {
@@ -485,6 +492,7 @@ namespace bal
             if (err.isNotEmpty()) errors.add (r->name + " : " + err);
             r->insertSlot (-1, slot);
         }
+        if (r->hasCustomRouting()) r->ensureRoutingBuffers();   // patch libre actif dès l'ouverture
         return r;
     }
 }

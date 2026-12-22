@@ -74,6 +74,7 @@ namespace bal::ui
         std::unique_ptr<juce::DocumentWindow> padWindow;
         juce::Label standbyCaption, standbyLabel, listCaption;
         std::unique_ptr<juce::FileChooser> chooser;
+        int inspectedRevision = 0;
         juce::Rectangle<int> padArea, goArea, noteArea;
         juce::String standbyNote;
         bool lastPlaying = false, detached = false;

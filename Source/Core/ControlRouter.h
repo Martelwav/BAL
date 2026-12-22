@@ -132,6 +132,14 @@ namespace bal
         std::function<void (int)> onUiButton;
         void removeMappingsFor (const ControlTarget& t);
         void removeMappingsForSlot (int slotId);
+        void removeMappingsForRack (int rackId);
+
+        /** Une liste (cues, snapshots) a changé d'ordre : les commandes liées à un de ses éléments le suivent.
+            ids = identifiants dans l'ordre, avant et après. Élément supprimé : commande mise de côté, elle
+            revient si l'élément revient (annulation). */
+        void followObjects (ControlTarget::Type type, const std::vector<int>& before, const std::vector<int>& after);
+        /** Après une annulation : commandes des plugins / racks disparus mises de côté, celles des revenus rétablies. */
+        void reconcileTargets();
 
         /** Pour les tests et l'UI : injection directe. */
         void handleMidi (const juce::MidiMessage& m);
@@ -151,6 +159,21 @@ namespace bal
         void applyMapped (const ControlTarget& t, float v, float minV, float maxV, bool toggle, bool pressed);
         bool handleBuiltInOsc (const juce::OSCMessage& m);
         static float oscArgToFloat (const juce::OSCArgument& a);
+        void openMidiInputs();
+        void midiDevicesChanged();
+
+        // commandes mises de côté avec leur cible supprimée (objectId = cue / snapshot, sinon 0)
+        template <typename M> struct Stashed { M mapping; int objectId; };
+        std::vector<Stashed<MidiMapping>> stashedMidi;
+        std::vector<Stashed<OscMapping>> stashedOsc;
+        std::vector<Stashed<KeyMapping>> stashedKeys;
+        template <typename Fn> void forEachMappingList (Fn&& fn)
+        {
+            fn (midiMappings, stashedMidi); fn (oscMappings, stashedOsc); fn (keyMappings, stashedKeys);
+        }
+        std::map<int, int> lastCcValue;            // canal / numéro -> dernière valeur (détection d'appui)
+        bool midiInputsChosen = false;             // faux : toutes les entrées, y compris celles branchées plus tard
+        juce::MidiDeviceListConnection midiWatch;
 
         Session& session;
         juce::StringArray enabledMidiInputs;

@@ -7,7 +7,8 @@
 namespace bal::ui
 {
     //==========================================================================
-    class TimelinePanel::Timeline : public juce::Component
+    class TimelinePanel::Timeline : public juce::Component,
+                                    private juce::ScrollBar::Listener
     {
     public:
         Timeline (Session& s, SnapshotPanel& sp) : session (s), snaps (sp)
@@ -62,6 +63,22 @@ namespace bal::ui
             addAndMakeVisible (addLaneBtn);
             addAndMakeVisible (addLastBtn);
             setWantsKeyboardFocus (true);
+            addChildComponent (laneBar);
+            laneBar.addListener (this);
+        }
+
+        void scrollBarMoved (juce::ScrollBar*, double start) override { laneScroll = juce::roundToInt (start); repaint(); }
+
+        /** Barre de défilement des pistes : visible quand elles ne tiennent pas dans la hauteur. */
+        void updateLaneBar()
+        {
+            const int top = lanesTop(), visible = juce::jmax (1, getHeight() - top), total = (int) session.automation->lanes.size() * laneH;
+            const bool need = total > visible && getHeight() > top + 20;
+            laneScroll = need ? juce::jlimit (0, total - visible, laneScroll) : 0;
+            laneBar.setBounds (getWidth() - 12, top, 12, visible);
+            laneBar.setRangeLimits (0.0, juce::jmax (total, visible), juce::dontSendNotification);
+            laneBar.setCurrentRange (laneScroll, visible, juce::dontSendNotification);
+            laneBar.setVisible (need);
         }
 
         bool keyPressed (const juce::KeyPress& k) override
@@ -83,6 +100,7 @@ namespace bal::ui
                 if (pos < viewStart || pos > viewStart + viewLength * 0.9)
                     viewStart = juce::jmax (0.0, pos - viewLength * 0.1);
             recBtn.setToggleState (session.automation->recordArmed.load(), juce::dontSendNotification);
+            updateLaneBar();
             repaint();
         }
 
@@ -109,6 +127,7 @@ namespace bal::ui
             }
             const int newH = y + btnH + 4;
             if (newH != toolbarH) { toolbarH = newH; repaint(); }
+            updateLaneBar();
         }
 
         void paint (juce::Graphics& g) override
@@ -158,7 +177,9 @@ namespace bal::ui
                 }
 
                 // pistes d'automation
-                int y = content.getY();
+                const juce::Graphics::ScopedSaveState laneClip (g);
+                g.reduceClipRegion (content);
+                int y = content.getY() - laneScroll;
                 for (auto& l : session.automation->lanes)
                 {
                     juce::Rectangle<int> row (0, y, getWidth(), laneH);
@@ -233,8 +254,8 @@ namespace bal::ui
             if (hasSelection())
             {
                 const float a = juce::jmax (x0, timeToX (selStart)), b = timeToX (selEnd);
-                const int yTop = selFromCues ? cueRow.getY() : content.getY() + juce::jmax (0, selLaneA) * laneH;
-                const int yBot = selLaneB >= 0 ? content.getY() + (selLaneB + 1) * laneH : (selFromCues ? cueRow.getBottom() : getHeight());
+                const int yTop = selFromCues ? cueRow.getY() : juce::jmax (content.getY(), content.getY() + juce::jmax (0, selLaneA) * laneH - laneScroll);
+                const int yBot = selLaneB >= 0 ? juce::jmax (content.getY(), content.getY() + (selLaneB + 1) * laneH - laneScroll) : (selFromCues ? cueRow.getBottom() : getHeight());
                 juce::Rectangle<float> sel (a, (float) yTop, juce::jmax (1.0f, b - a), (float) (yBot - yTop));
                 g.setColour (col::accent.withAlpha (0.16f));
                 g.fillRect (sel);
@@ -377,7 +398,12 @@ namespace bal::ui
 
         void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
         {
-            if (e.mods.isCommandDown() || e.mods.isCtrlDown())
+            if (laneBar.isVisible() && e.x < headerW && e.y >= lanesTop())   // molette sur les noms des pistes : défilement vertical
+            {
+                laneScroll -= juce::roundToInt (w.deltaY * 200.0f);
+                updateLaneBar();
+            }
+            else if (e.mods.isCommandDown() || e.mods.isCtrlDown())
             {
                 const double anchor = xToTime ((float) e.x);
                 viewLength = juce::jlimit (2.0, 6 * 3600.0, viewLength * (w.deltaY > 0 ? 0.8 : 1.25));
@@ -527,7 +553,7 @@ namespace bal::ui
                 auto& lanes = session.automation->lanes;
                 for (int li = 0; li < (int) lanes.size(); ++li)
                 {
-                    if (! laneInSelection (li)) continue;
+                    if (! laneInSelection (li) || lanes[(size_t) li].points.empty()) continue;
                     ClipLane cl; cl.target = lanes[(size_t) li].target;
                     // valeurs aux bords : la portion collée garde exactement sa forme
                     cl.points.push_back ({ 0.0, lanes[(size_t) li].valueAt (selStart) });
@@ -553,7 +579,7 @@ namespace bal::ui
                 auto& lanes = session.automation->lanes;
                 for (int li = 0; li < (int) lanes.size(); ++li)
                 {
-                    if (! laneInSelection (li)) continue;
+                    if (! laneInSelection (li) || lanes[(size_t) li].points.empty()) continue;   // piste vide : elle le reste
                     auto& pts = lanes[(size_t) li].points;
                     const float va = lanes[(size_t) li].valueAt (selStart), vb = lanes[(size_t) li].valueAt (selEnd);
                     pts.erase (std::remove_if (pts.begin(), pts.end(), [this] (auto& p) { return p.time >= selStart && p.time <= selEnd; }), pts.end());
@@ -584,10 +610,11 @@ namespace bal::ui
                     for (auto& l : lanes) if (l.target == cl.target) dst = &l;
                     if (dst == nullptr) { AutomationLane nl; nl.target = cl.target; lanes.push_back (nl); dst = &lanes.back(); }
                     auto& pts = dst->points;
+                    const bool wasEmpty = pts.empty();
                     const float after = dst->valueAt (at + clip.length);
                     pts.erase (std::remove_if (pts.begin(), pts.end(), [&] (auto& p) { return p.time >= at && p.time <= at + clip.length; }), pts.end());
                     for (auto& p : cl.points) dst->addPoint (at + p.time, p.value);
-                    dst->addPoint (at + clip.length + 0.005, after);
+                    if (! wasEmpty) dst->addPoint (at + clip.length + 0.005, after);
                 }
                 for (auto c : clip.cues) { c.id = nextObjectId(); c.time += at; session.automation->cues.push_back (c); }
             }
@@ -708,15 +735,18 @@ namespace bal::ui
         {
             const int top = toolbarH + rulerH + cueH;
             if (y < top) return -1;
-            const int l = (y - top) / laneH;
+            const int l = (y - top + laneScroll) / laneH;
             return l < (int) session.automation->lanes.size() ? l : -1;
         }
         juce::Rectangle<float> laneCurveArea (int lane) const
         {
-            const int top = toolbarH + rulerH + cueH + lane * laneH;
+            const int top = lanesTop() + lane * laneH - laneScroll;
             return juce::Rectangle<int> (headerW, top, getWidth() - headerW, laneH).reduced (0, 6).toFloat();
         }
 
+        int lanesTop() const { return toolbarH + rulerH + cueH; }
+        juce::ScrollBar laneBar { true };
+        int laneScroll = 0;
         static constexpr int headerW = 200, rulerH = 24, cueH = 28, laneH = 52;
         Session& session;
         SnapshotPanel& snaps;
@@ -938,6 +968,12 @@ namespace bal::ui
 
     void TimelinePanel::log (const juce::String& line)
     {
+        if (++logLines > 3000)   // une tournée entière sans fermer BAL : on ne garde que la fin
+        {
+            const auto lines = juce::StringArray::fromLines (logView->getText());
+            logView->setText (lines.joinIntoString ("\n", juce::jmax (0, lines.size() - 1500)), false);
+            logLines = 1500;
+        }
         logView->moveCaretToEnd();
         logView->insertTextAtCaret (line + "\n");
     }

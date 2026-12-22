@@ -120,6 +120,19 @@ namespace bal
         return counter;
     }
 
+    /** Faux si le bloc contient un NaN ou un infini (test sur les bits : insensible aux options du compilateur). */
+    inline bool allFinite (const float* x, int n) noexcept
+    {
+        juce::uint32 bad = 0;
+        for (int i = 0; i < n; ++i)
+        {
+            juce::uint32 b;
+            std::memcpy (&b, x + i, sizeof (b));
+            bad |= (juce::uint32) ((b & 0x7f800000u) == 0x7f800000u);
+        }
+        return bad == 0;
+    }
+
     inline int nextObjectId()
     {
         const int v = objectIdCounter().fetch_add (1) + 1;

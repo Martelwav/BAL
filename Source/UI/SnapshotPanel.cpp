@@ -39,17 +39,15 @@ namespace bal::ui
         {
             const int i = list.getSelectedRow();
             if (i <= 0) return;
-            std::swap (session.snapshots[(size_t) i], session.snapshots[(size_t) i - 1]);
-            if (session.currentSnapshot == i) session.currentSnapshot = i - 1; else if (session.currentSnapshot == i - 1) session.currentSnapshot = i;
-            session.markDirty(); list.selectRow (i - 1); list.updateContent(); list.repaint();
+            session.moveSnapshot (i, i - 1);
+            list.selectRow (i - 1); list.updateContent(); list.repaint();
         };
         downBtn.onClick = [this]
         {
             const int i = list.getSelectedRow();
             if (i < 0 || i >= (int) session.snapshots.size() - 1) return;
-            std::swap (session.snapshots[(size_t) i], session.snapshots[(size_t) i + 1]);
-            if (session.currentSnapshot == i) session.currentSnapshot = i + 1; else if (session.currentSnapshot == i + 1) session.currentSnapshot = i;
-            session.markDirty(); list.selectRow (i + 1); list.updateContent(); list.repaint();
+            session.moveSnapshot (i, i + 1);
+            list.selectRow (i + 1); list.updateContent(); list.repaint();
         };
         statesToggle.onClick = [this]
         {

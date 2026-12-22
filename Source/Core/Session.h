@@ -78,6 +78,9 @@ namespace bal
         std::shared_ptr<Rack> addRackFromPreset (const juce::File& file, int engineId, juce::StringArray& errors);
         /** Insère les plugins d'un preset (rack ou chaîne) dans un rack existant, à la position donnée. */
         int insertChainPreset (int rackId, int index, const juce::File& file, juce::StringArray& errors);
+        /** Fichier audio d'une session déplacée : tel quel s'il existe, sinon chemin relatif, puis à côté de la
+            session, puis dans son dossier « Audio ». Inchangé si rien n'est trouvé. */
+        static juce::File relocate (const juce::File& f, const juce::String& relativePath, const juce::File& baseDir);
         static bool isPresetFile (const juce::File& f) { return f.hasFileExtension ("balrack"); }
 
         /** Insère un plugin dans un rack (bloquant le temps du chargement). */
@@ -111,6 +114,8 @@ namespace bal
         void recallSnapshot (int index);
         void recallSnapshotById (int snapshotId);
         void deleteSnapshot (int index);
+        /** Échange deux snapshots voisins de la liste (le snapshot courant et les commandes liées suivent). */
+        void moveSnapshot (int from, int to);
         int findSnapshotByName (const juce::String& name) const;
         int indexOfSnapshotId (int id) const;
 
@@ -206,6 +211,9 @@ namespace bal
         juce::String captureUndoState() const;
         void applyUndoState (const juce::ValueTree& from, const juce::ValueTree& to);
         void loadSnapshotsFrom (const juce::ValueTree& v);
+        std::vector<int> snapshotIds() const;
+        void resetInvalidPlugins();
+        std::map<int, double> lastInvalidReset;
         void detachRack (int rackId);
         juce::int64 lastAutosaveHash = 0;
         ControlTarget lastTouchedTarget;

@@ -44,7 +44,7 @@ namespace bal
             for (auto& b : scratch) b.setSize (channels, capacity, false, true, false);
         }
 
-        int getNumWorkers() const { return (int) workers.size(); }
+        int getNumWorkers() const { return numWorkers.load (std::memory_order_acquire); }
         /** Nombre de blocs traités en parallèle (statistique / tests). */
         juce::uint64 getParallelBlocks() const { return parallelBlocks.load (std::memory_order_relaxed); }
 
@@ -52,7 +52,8 @@ namespace bal
         bool process (Rack* const* racks, int count, const float* const* in, int numIn,
                       float* const* out, int numOut, int n, const RemoteInputs* remote)
         {
-            if (count < 2 || workers.empty() || ! enabled.load (std::memory_order_relaxed)) return false;
+            const int nw = numWorkers.load (std::memory_order_acquire);
+            if (count < 2 || nw == 0 || ! enabled.load (std::memory_order_relaxed)) return false;
             const juce::SpinLock::ScopedTryLockType sl (lock);
             if (! sl.isLocked() || count > (int) scratch.size() || n > capacity || numOut > channels) return false;
 
@@ -67,16 +68,15 @@ namespace bal
                 }
             }
             job.racks = racks; job.in = in; job.numIn = numIn; job.numOut = numOut; job.n = n; job.remote = remote;
-            jobCount.store (count, std::memory_order_relaxed);
             done.store (0, std::memory_order_relaxed);
-            next.store (0, std::memory_order_release);              // publie le travail
-            const int wake = juce::jmin ((int) workers.size(), count - 1);
+            next.store ((juce::uint64) count << 32, std::memory_order_release);   // publie le travail
+            const int wake = juce::jmin (nw, count - 1);
             for (int w = 0; w < wake; ++w) workers[(size_t) w]->wake.signal();
 
             runJobs();                                               // le thread audio travaille aussi
             while (done.load (std::memory_order_acquire) < count)    // attente des racks pris par les autres
                 std::this_thread::yield();
-            next.store (closed, std::memory_order_release);          // fermé jusqu'au prochain bloc
+            next.store (0, std::memory_order_release);               // fermé jusqu'au prochain bloc
 
             for (int r = 0; r < count; ++r)
                 for (int c = 0; c < numOut; ++c)
@@ -87,7 +87,6 @@ namespace bal
 
     private:
         static constexpr int maxRacks = 64;
-        static constexpr int closed = 1 << 28;
 
         struct Job
         {
@@ -101,8 +100,11 @@ namespace bal
         {
             for (;;)
             {
-                const int i = next.fetch_add (1, std::memory_order_acq_rel);
-                if (i >= jobCount.load (std::memory_order_acquire) || i >= closed) return;
+                // numéro et nombre de racks lus d'un seul coup : un thread en retard sur le bloc précédent
+                // ne peut pas confondre avec le bloc suivant et traiter un rack deux fois
+                const auto s = next.fetch_add (1, std::memory_order_acq_rel);
+                const auto i = (juce::uint32) s;
+                if (i >= (juce::uint32) (s >> 32)) return;
                 job.racks[i]->process (job.in, job.numIn, ptrs[(size_t) i].data(), job.numOut, job.n, job.remote);
                 done.fetch_add (1, std::memory_order_acq_rel);
             }
@@ -138,10 +140,12 @@ namespace bal
                     w->startThread (juce::Thread::Priority::highest);
                 workers.push_back (std::move (w));
             }
+            numWorkers.store ((int) workers.size(), std::memory_order_release);   // le thread audio ne lit la liste qu'une fois complète
         }
 
         void stopWorkers()
         {
+            numWorkers.store (0, std::memory_order_release);
             for (auto& w : workers) w->signalThreadShouldExit();
             for (auto& w : workers) { w->wake.signal(); w->stopThread (2000); }
             workers.clear();
@@ -152,7 +156,8 @@ namespace bal
         int channels = 0, capacity = 0;
         std::array<std::array<float*, 64>, maxRacks> ptrs {};
         Job job;
-        std::atomic<int> next { closed }, done { 0 }, jobCount { 0 };
+        std::atomic<juce::uint64> next { 0 };    // nombre de racks (32 bits hauts) | prochain numéro (32 bits bas) ; 0 = fermé
+        std::atomic<int> done { 0 }, numWorkers { 0 };
         std::atomic<juce::uint64> parallelBlocks { 0 };
         std::vector<std::unique_ptr<Worker>> workers;
     };

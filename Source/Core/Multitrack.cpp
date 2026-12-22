@@ -81,6 +81,8 @@ namespace bal
         const auto stamp = juce::Time::getCurrentTime().formatted ("%Y-%m-%d %Hh%M");
         currentTake = folder.getChildFile (sanitise (stamp + (takeName.trim().isNotEmpty() ? " " + takeName.trim() : juce::String())));
         if (currentTake.exists()) currentTake = currentTake.getNonexistentSibling();
+        // échec en cours de préparation : fichiers fermés puis dossier de la prise retiré (pas de prise vide)
+        auto abandon = [&] { r.reset(); currentTake.deleteRecursively(); currentTake = juce::File(); return false; };
         if (! currentTake.createDirectory()) { error = BAL_TR ("Impossible de créer le dossier ") + currentTake.getFullPathName(); return false; }
 
         juce::WavAudioFormat wav;
@@ -95,7 +97,7 @@ namespace bal
             const auto nm = t.name.trim().isNotEmpty() ? t.name.trim() : defaultTrackName (i);
             auto f = currentTake.getChildFile (juce::String (i + 1).paddedLeft ('0', 2) + " - " + sanitise (nm) + ".wav");
             auto os = std::make_unique<juce::FileOutputStream> (f);
-            if (! os->openedOk()) { error = BAL_TR ("Écriture impossible : ") + f.getFullPathName(); recOwned.reset(); return false; }
+            if (! os->openedOk()) { error = BAL_TR ("Écriture impossible : ") + f.getFullPathName(); return abandon(); }
 
             juce::StringPairArray meta;
             meta.set (juce::WavAudioFormat::riffInfoTitle, nm);                         // INFO / INAM : nom de piste
@@ -110,13 +112,15 @@ namespace bal
             std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (os.get(), sr, 1, bitDepth, meta, 0));
            JUCE_END_IGNORE_WARNINGS_MSVC
            JUCE_END_IGNORE_WARNINGS_GCC_LIKE
-            if (w == nullptr) { error = BAL_TR ("Format WAV refusé (") + juce::String (bitDepth) + " bits)"; return false; }
+            if (w == nullptr) { error = BAL_TR ("Format WAV refusé (") + juce::String (bitDepth) + " bits)"; return abandon(); }
             os.release();   // appartient maintenant au writer
             r->writers.push_back (std::make_unique<juce::AudioFormatWriter::ThreadedWriter> (w.release(), diskThread, (int) (sr * 8)));
+            // en-tête WAV réécrit toutes les 5 s : après une coupure de courant, la prise reste lisible
+            r->writers.back()->setFlushInterval ((int) (sr * 5.0));
             r->inputs.push_back (t.input < numIn ? t.input : -1);
             info << juce::String (i + 1).paddedLeft ('0', 2) << "  " << nm << BAL_TR ("  <-  entrée ") << (t.input + 1) << "\r\n";
         }
-        if (armed == 0) { error = BAL_TR ("Aucune piste armée (bouton REC des pistes)."); currentTake.deleteRecursively(); return false; }
+        if (armed == 0) { error = BAL_TR ("Aucune piste armée (bouton REC des pistes)."); return abandon(); }
         currentTake.getChildFile ("BAL - prise.txt").replaceWithText (info);
 
         rate.store (sr);
@@ -242,6 +246,8 @@ namespace bal
 
         currentTake = take;
         rate.store (p->sampleRate);
+        loopStartSmp.store ((juce::int64) (loopStartS * p->sampleRate));   // boucle choisie avec une autre fréquence
+        loopEndSmp.store ((juce::int64) (loopEndS * p->sampleRate));
         {
             // départ au point choisi sur la forme d'onde (0 s s'il est au-delà de la fin)
             const auto start = (juce::int64) (startPoint * p->sampleRate);
@@ -514,18 +520,23 @@ namespace bal
                                             float* const* out, int numOut, int n)
     {
         if (eid != engineId.load (std::memory_order_relaxed) || state.load (std::memory_order_relaxed) == State::stopped) return false;
-        inCallback.fetch_add (1);
+        inCallback.fetch_add (1);   // ordre total avec stop() : annoncé avant de lire rec / play
 
-        if (auto* r = rec.load (std::memory_order_acquire))
+        if (auto* r = rec.load (std::memory_order_seq_cst))
         {
             float blockPeak = 0.0f;
             for (size_t k = 0; k < r->writers.size(); ++k)
             {
                 const int ch = r->inputs[k];
                 const float* src = ch >= 0 && ch < numIn && in[ch] != nullptr ? in[ch] : zeros;
-                if (n > 8192 && src == zeros) continue;
-                const float* p[1] = { src };
-                if (! r->writers[k]->write (p, n)) droppedBlocks.fetch_add (1, std::memory_order_relaxed);
+                for (int off = 0; off < n;)
+                {
+                    // entrée absente : du silence de la même longueur (les pistes restent alignées)
+                    const int len = src == zeros ? juce::jmin (n - off, (int) std::size (zeros)) : n - off;
+                    const float* p[1] = { src == zeros ? zeros : src + off };
+                    if (! r->writers[k]->write (p, len)) droppedBlocks.fetch_add (1, std::memory_order_relaxed);
+                    off += len;
+                }
                 if (src != zeros)
                     blockPeak = juce::jmax (blockPeak, juce::FloatVectorOperations::findMaximum (src, n), -juce::FloatVectorOperations::findMinimum (src, n));
             }
@@ -554,7 +565,7 @@ namespace bal
             }
             position.fetch_add (n, std::memory_order_relaxed);
         }
-        else if (auto* p = play.load (std::memory_order_acquire))
+        else if (auto* p = play.load (std::memory_order_seq_cst))
         {
             const auto loc = pendingLocate.exchange (-1);
             if (loc >= 0) position.store (loc);
@@ -734,8 +745,9 @@ namespace bal
             juce::MessageManager::callAsync ([this, w, playback, heads = std::move (heads), start, len]() mutable
             {
                 if (w.expired() || playOwned.get() != playback) return;
+                playback->loopHeadStart.store (-1);   // d'abord invalide, puis attente du bloc en cours
+                playback->loopHeadLength.store (0);
                 waitForCallback();
-                playback->loopHeadStart.store (-1);
                 // échange hors du thread audio : la tête est invalide tant que l'échange n'est pas fini
                 for (size_t k = 0; k < heads.size() && k < playback->loopHeads.size(); ++k) std::swap (playback->loopHeads[k], heads[k]);
                 playback->loopHeadLength.store (len);
@@ -800,6 +812,13 @@ namespace bal
     void MultitrackRecorder::timerCallback()
     {
         refreshEngineRate();
+        // fréquence de la carte changée pendant l'enregistrement : la suite serait à la mauvaise vitesse
+        if (state.load() == State::recording && recOwned != nullptr)
+            if (auto* e = session.findEngine (engineId.load()); e != nullptr && e->isDeviceOpen() && std::abs (e->getSampleRate() - recOwned->sampleRate) > 1.0)
+            {
+                stop();
+                session.notify (BAL_TR ("ATTENTION multipiste : la fréquence de la carte a changé, enregistrement arrêté (la prise est gardée)"));
+            }
         // crêtes de l'aperçu produites par le thread audio pendant l'enregistrement
         const auto rd = peakFifo.read (peakFifo.getNumReady());
         for (int i = 0; i < rd.blockSize1; ++i) overview.push_back (peakData[(size_t) (rd.startIndex1 + i)]);
@@ -821,6 +840,8 @@ namespace bal
         v.setProperty ("bits", bitDepth, nullptr);
         v.setProperty ("folder", folder.getFullPathName(), nullptr);
         v.setProperty ("take", takeName, nullptr);
+        const auto baseDir = session.currentFile.existsAsFile() || session.currentFile.getParentDirectory().isDirectory()
+                               ? session.currentFile.getParentDirectory() : juce::File();
         for (int i = 0; i < numTracks; ++i)
         {
             auto& t = tracks[(size_t) i];
@@ -831,10 +852,14 @@ namespace bal
             tv.setProperty ("out", t.output, nullptr);
             if (const auto x = t.extraOutputs.load(); x != 0) tv.setProperty ("outX", juce::String::toHexString ((juce::int64) x), nullptr);
             tv.setProperty ("arm", t.armed, nullptr);
+            if (t.mute.load()) tv.setProperty ("mute", true, nullptr);
+            if (t.solo.load()) tv.setProperty ("solo", true, nullptr);
             if (assigned[(size_t) i].file != juce::File())
             {
                 tv.setProperty ("file", assigned[(size_t) i].file.getFullPathName(), nullptr);
                 tv.setProperty ("fileCh", assigned[(size_t) i].channel, nullptr);
+                if (session.currentFile != juce::File() && baseDir.isDirectory())
+                    tv.setProperty ("fileRel", assigned[(size_t) i].file.getRelativePathFrom (baseDir).replaceCharacter ('\\', '/'), nullptr);
             }
             v.appendChild (tv, nullptr);
         }
@@ -843,8 +868,10 @@ namespace bal
 
     void MultitrackRecorder::fromValueTree (const juce::ValueTree& v)
     {
-        stop();
+        // pistes de la session précédente : noms, fichiers glissés, patch… (dossier et format sont gardés)
+        resetToDefaults();
         if (! v.isValid()) return;
+        const auto baseDir = session.currentFile != juce::File() ? session.currentFile.getParentDirectory() : juce::File();
         engineId.store ((int) v.getProperty ("engine", 0));
         numTracks = juce::jlimit (1, maxTracks, (int) v.getProperty ("tracks", 32));
         bitDepth = (int) v.getProperty ("bits", 24) == 32 ? 32 : 24;
@@ -861,9 +888,12 @@ namespace bal
             t.output = tv.getProperty ("out", i);
             t.extraOutputs.store ((juce::uint64) tv.getProperty ("outX", "0").toString().getHexValue64());
             t.armed = tv.getProperty ("arm", true);
-            const auto fp = tv["file"].toString();
-            assigned[(size_t) i] = fp.isNotEmpty() && juce::File::isAbsolutePath (fp)
-                                     ? AssignedFile { juce::File (fp), (int) tv.getProperty ("fileCh", 0) } : AssignedFile {};
+            t.mute = (bool) tv.getProperty ("mute", false);
+            t.solo = (bool) tv.getProperty ("solo", false);
+            const auto fp = tv["file"].toString(), rel = tv["fileRel"].toString();
+            juce::File af = fp.isNotEmpty() && juce::File::isAbsolutePath (fp) ? juce::File (fp) : juce::File();
+            if (rel.isNotEmpty() || af != juce::File()) af = Session::relocate (af, rel, baseDir);
+            assigned[(size_t) i] = af != juce::File() ? AssignedFile { af, (int) tv.getProperty ("fileCh", 0) } : AssignedFile {};
         }
         sendChangeMessage();
     }

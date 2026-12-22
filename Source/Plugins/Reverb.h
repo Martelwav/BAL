@@ -107,6 +107,9 @@ namespace bal
             lastPreset = vi (pPreset);   // un réglage sauvegardé n'est pas écrasé par son preset
         }
 
+        /** PANIC : mémoires vidées, la queue s'arrête net. */
+        void reset() override { if (sampleRate > 0.0) prepare (sampleRate, blockSize); }
+
         void prepare (double sr, int) override
         {
             const auto pow2 = [] (double samples) { return juce::nextPowerOfTwo ((int) std::ceil (samples) + 4); };

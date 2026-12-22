@@ -9,6 +9,7 @@
 #include "UI/SettingsWindows.h"
 #include "UI/AppSettings.h"
 #include "Sandbox/SandboxWorker.h"
+#include "Sandbox/SandboxRunner.h"
 #include "Core/AudioThreadPriority.h"
 #include "Core/RackWorkerPool.h"
 
@@ -99,6 +100,8 @@ namespace bal
             juce::Typeface::clearTypefaceCache(); // polices Barlow intégrées
             pluginManager = std::make_unique<PluginManager>();
             pluginManager->sandboxThirdPartyByDefault = AppSettings::sandboxDefault();
+            SandboxRunner::budgetFraction.store (juce::jlimit (0.1f, 0.95f, (float) AppSettings::get().getDoubleValue ("sandboxBudget", 0.6)));
+            SandboxRunner::hangTimeoutMs.store (juce::jlimit (100.0, 3000.0, AppSettings::get().getDoubleValue ("sandboxHangMs", 500.0)));
             session = std::make_unique<Session> (*pluginManager);
 
             // Reprise : la session revient telle qu'elle était à la fermeture (ou au plantage / coupure de courant),

@@ -188,6 +188,7 @@ namespace bal
         auto r = proc->request (init, 5000);
         if (! r.isValid() || ! (bool) r[ids::ok]) { error = BAL_TR ("La sandbox ne répond pas"); return false; }
 
+        const auto configSent = configGeneration.load();
         juce::ValueTree load (ids::load);
         if (auto xml = description.createXml())
             load.setProperty (ids::desc, xml->toString(), nullptr);
@@ -220,6 +221,22 @@ namespace bal
             const juce::ScopedLock sl (processLock);
             process_ = proc;
         }
+        if (configGeneration.load() != configSent)
+        {
+            // fréquence, taille de bloc ou réglages changés pendant la relance : le plugin rechargé les reçoit maintenant
+            juce::ValueTree p (ids::prepare);
+            p.setProperty (ids::sr, sampleRate, nullptr);
+            p.setProperty (ids::block, blockSize, nullptr);
+            proc->request (p, 5000);
+            juce::MemoryBlock latest;
+            { const juce::ScopedLock sl (stateBox->lock); latest = stateBox->data; }
+            if (latest.getSize() > 0)
+            {
+                juce::ValueTree s (ids::setState);
+                s.setProperty (ids::data, juce::var (latest), nullptr);
+                proc->request (s, 4000);
+            }
+        }
         hung.store (false);
         lastOkTime.store (juce::Time::getMillisecondCounterHiRes());
         status.store (RunnerStatus::ok);
@@ -244,6 +261,7 @@ namespace bal
     {
         sampleRate = sr;
         blockSize = juce::jmin (block, maxBlockSize);
+        configGeneration.fetch_add (1);
         if (auto p = getProcess())
         {
             juce::ValueTree v (ids::prepare);
@@ -388,6 +406,7 @@ namespace bal
             const juce::ScopedLock sl (stateBox->lock);
             stateBox->data = mb;
         }
+        configGeneration.fetch_add (1);
         if (status.load() == RunnerStatus::ok)
             if (auto p = getProcess())
             {

@@ -6,7 +6,8 @@ namespace bal::ui
 {
     /** Tranche verticale représentant un plugin de la chaîne. */
     class SlotStrip : public juce::Component,
-                      public juce::DragAndDropTarget
+                      public juce::DragAndDropTarget,
+                      private PluginSlot::Listener
     {
     public:
         SlotStrip (Session& s, std::shared_ptr<Rack> rack, std::shared_ptr<PluginSlot> slot);
@@ -38,6 +39,7 @@ namespace bal::ui
         static constexpr int stripWidth = 148;
 
     private:
+        void pluginAboutToUnload (PluginSlot&) override;
         void showMenu();
         void showRoutingEditor();
         void showParameters();

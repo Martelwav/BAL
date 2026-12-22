@@ -29,6 +29,7 @@ namespace bal
         juce::StringArray getUrls() const;
         /** Essai depuis l'ordinateur lui-même (page complète). Vide = OK, sinon la raison. Bloquant : hors thread message. */
         juce::String selfTest (int timeoutMs = 3000);
+        static juce::String testPort (int port, int timeoutMs);
         /** Diagnostic : connexions reçues, et dernier appareil (adresse) vu. */
         std::atomic<int> connectionsReceived { 0 }, pagesServed { 0 };
         juce::String getLastClient() const { const juce::ScopedLock sl (clientsLock); return lastClient; }
@@ -48,7 +49,8 @@ namespace bal
         void serveConnection (std::unique_ptr<juce::StreamingSocket> socket);
         juce::String buildStateJson();
         bool runCommand (const juce::StringPairArray& q, juce::String& error);
-        /** Exécute f sur le thread message et attend (au plus timeoutMs). */
+        /** Exécute f sur le thread message et attend (au plus timeoutMs). f peut encore s'exécuter après un
+            délai dépassé : elle ne doit capturer que des copies ou des shared_ptr, jamais une variable locale. */
         bool onMessageThread (std::function<void()> f, int timeoutMs = 1500);
 
         Session& session;
@@ -59,6 +61,8 @@ namespace bal
         juce::String pin;
         mutable juce::CriticalSection clientsLock;
         std::map<juce::String, double> clients;
+        struct PinFailures { int count = 0; double firstMs = 0.0; };
+        std::map<juce::String, PinFailures> pinFailures;     // essais de code faux, par appareil
         juce::String lastClient;
         std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);
     };

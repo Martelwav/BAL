@@ -132,7 +132,9 @@ namespace bal
         {
             const int idx = vi (pIr);
             const float lenPct = v (pLen);
-            const auto file = juce::File (apvts.state.getProperty ("irFile").toString());
+            const auto irPath = apvts.state.getProperty ("irFile").toString();
+            // chemin d'un autre système (session Windows ouverte sur Mac) : IR absente, pas un chemin relatif
+            const auto file = juce::File::isAbsolutePath (irPath) ? juce::File (irPath) : juce::File();
             juce::AudioBuffer<float> b;
             double bsr = sampleRate;
             juce::String nm, credit;
@@ -197,7 +199,7 @@ namespace bal
             }
 
             irSeconds.store ((float) (b.getNumSamples() / juce::jmax (1.0, bsr)));
-            loadedIdx = idx; loadedLen = lenPct; loadedFile = file.getFullPathName(); loadedSr = sampleRate;
+            loadedIdx = idx; loadedLen = lenPct; loadedFile = irPath; loadedSr = sampleRate;
             conv.loadImpulseResponse (std::move (b), bsr, juce::dsp::Convolution::Stereo::yes,
                                       juce::dsp::Convolution::Trim::no, juce::dsp::Convolution::Normalise::yes);
         }
@@ -224,6 +226,15 @@ namespace bal
             lastLow = lastHigh = -1.0f;
             curMix = v (pMix) * 0.01f;
             curOut = dbToGain (v (pOut));
+        }
+
+        /** PANIC : queue coupée net, l'IR reste chargée. */
+        void reset() override
+        {
+            conv.reset();
+            for (auto& b : preBuf) std::fill (b.begin(), b.end(), 0.0f);
+            for (auto& f : lowF) f.reset();
+            for (auto& f : highF) f.reset();
         }
 
         void process (juce::AudioBuffer<float>& buf, int nCh, int n) override

@@ -2161,6 +2161,7 @@ namespace bal::ui
 
     void PlayerPanel::select (std::shared_ptr<AudioCue> c)
     {
+        inspectedRevision = c != nullptr ? c->revision : 0;
         inspector->setCue (c);
         for (auto* p : pads) { p->selected = c != nullptr && p->cue() == c; p->repaint(); }
     }
@@ -2300,7 +2301,9 @@ namespace bal::ui
         padGrid->syncGrid();
         if (auto c = inspector->getCue())
         {
-            if (session.player->findCue (c->id) == nullptr) select (nullptr);
+            const auto now = session.player->findCue (c->id);
+            if (now == nullptr) select (nullptr);
+            else if (now != c || c->revision != inspectedRevision) { inspectedRevision = now->revision; select (now); }   // annulation, rechargement
             else inspector->updateTimes();
         }
     }
@@ -2339,11 +2342,12 @@ namespace bal::ui
         panelBg (g, goArea);
         if (! noteArea.isEmpty())   // note du cue en standby, lisible de loin
         {
+            auto note = noteArea;
             g.setColour (col::yellow.withAlpha (0.16f));
             g.fillRoundedRectangle (noteArea.toFloat(), 6.0f);
             g.setColour (col::yellow);
-            g.fillRoundedRectangle (noteArea.removeFromLeft (6).toFloat(), 3.0f);
-            auto r = noteArea.reduced (14, 4);
+            g.fillRoundedRectangle (note.removeFromLeft (6).toFloat(), 3.0f);
+            auto r = note.reduced (14, 4);
             g.setFont (titleFont (13.0f));
             g.setColour (col::yellow.withAlpha (0.8f));
             g.drawText (BAL_TR ("NOTE"), r.removeFromLeft (50), juce::Justification::centredLeft);

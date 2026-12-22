@@ -102,6 +102,12 @@ namespace bal
         lanes.erase (std::remove_if (lanes.begin(), lanes.end(), [&] (auto& l) { return l.target.slotId == slotId; }), lanes.end());
     }
 
+    void AutomationPlayer::removeTargetsForRack (int rackId)
+    {
+        const juce::ScopedLock sl (lock);
+        lanes.erase (std::remove_if (lanes.begin(), lanes.end(), [&] (auto& l) { return l.target.rackId == rackId && rackId != 0; }), lanes.end());
+    }
+
     void AutomationPlayer::targetChanged (const ControlTarget& t, float value)
     {
         targetChangedAt (t, value, session.timecode.getPositionSeconds());
@@ -113,13 +119,18 @@ namespace bal
         const juce::ScopedLock sl (lock);
         auto* lane = findLane (t);
         if (lane == nullptr) { lanes.push_back ({}); lane = &lanes.back(); lane->target = t; }
-        auto& last = lastRecordTime[lane->id];
-        if (now - last < 0.02 && ! t.isToggle())   // décimation à 50 points/s : on garde la dernière valeur
+        const auto seen = lastRecordTime.find (lane->id);
+        const double last = seen != lastRecordTime.end() ? seen->second : -1.0e9;
+        if (now >= last && now - last < 0.02 && ! t.isToggle())   // décimation à 50 points/s : on garde la dernière valeur
         {
-            if (! lane->points.empty() && std::abs (lane->points.back().time - last) < 1.0e-9) lane->points.back().value = value;
+            lane->addPoint (last, value);
             return;
         }
-        last = now;
+        // même geste qui continue : les points d'une passe précédente sur ce passage sont remplacés
+        if (now > last && now - last < 0.5)
+            lane->points.erase (std::remove_if (lane->points.begin(), lane->points.end(),
+                                                [&] (auto& p) { return p.time > last + 0.005 && p.time < now; }), lane->points.end());
+        lastRecordTime[lane->id] = now;
         lane->addPoint (now, value);
         lastApplied[lane->id] = value;
     }
@@ -131,7 +142,12 @@ namespace bal
 
     void AutomationPlayer::tickAt (double pos, bool running)
     {
-        if (! playbackEnabled.load()) { lastPosition = pos; return; }
+        if (! playbackEnabled.load())
+        {
+            const juce::ScopedLock sl (lock);
+            lastPosition = pos; havePosition = true; wasRunning = running;
+            return;
+        }
 
         std::vector<int> cuesToFire;
         std::vector<std::pair<ControlTarget, float>> toApply;
@@ -139,10 +155,14 @@ namespace bal
             const juce::ScopedLock sl (lock);
             if (running)
             {
-                // Cues : déclenchés au franchissement en avant (pas lors d'un saut)
-                if (wasRunning && lastPosition >= 0.0 && pos > lastPosition && pos - lastPosition < 1.0)
+                // Cues : déclenchés au franchissement en avant. Au départ, ou après un saut, un cue placé
+                // exactement là où on (re)part compte aussi ; ceux qui ont été sautés, non.
+                const double step = pos - lastPosition;
+                const bool jump = havePosition && (step >= 1.0 || step < -0.2);
+                if (havePosition && (jump || step > 0.0))
                     for (auto& c : cues)
-                        if (c.enabled && c.time > lastPosition && c.time <= pos)
+                        if (c.enabled && c.time <= pos
+                            && (jump ? c.time > pos - 0.025 : wasRunning ? c.time > lastPosition : c.time >= lastPosition - 0.001))
                             cuesToFire.push_back (c.snapshotId);
 
                 const bool recording = recordArmed.load();
@@ -159,6 +179,7 @@ namespace bal
             }
             else lastApplied.clear();
             lastPosition = pos;
+            havePosition = true;
             wasRunning = running;
         }
 

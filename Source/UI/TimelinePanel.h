@@ -28,7 +28,7 @@ namespace bal::ui
         Timeline* timeline = nullptr;
         Mappings* mappings = nullptr;
         Performance* performance = nullptr;
-        int perfTick = 0;
+        int perfTick = 0, logLines = 0;
         juce::TextEditor* logView = nullptr;
     };
 }

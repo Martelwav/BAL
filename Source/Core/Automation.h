@@ -58,6 +58,7 @@ namespace bal
         AutomationLane* findLane (const ControlTarget& t);
         void sortCues();
         void removeTargetsForSlot (int slotId);
+        void removeTargetsForRack (int rackId);
 
         juce::ValueTree toValueTree() const;
         void fromValueTree (const juce::ValueTree& v);
@@ -69,7 +70,8 @@ namespace bal
         void hiResTimerCallback() override;
 
         Session& session;
-        double lastPosition = -1.0;
+        double lastPosition = 0.0;
+        bool havePosition = false;
         bool wasRunning = false;
         std::map<int, float> lastApplied;
         std::map<int, double> lastRecordTime;

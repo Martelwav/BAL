@@ -2,7 +2,7 @@
 
 <img src="Resources/icon.png" width="128" alt="logo BAL">
 
-*made by French AV 🇫🇷 · logiciel libre (AGPLv3) · version 1.10.4*
+*made by French AV 🇫🇷 · logiciel libre (AGPLv3) · version 1.10.5*
 
 Hôte de plugins pour le spectacle vivant (Windows / macOS, Linux en bonus), dans l'esprit de Live Professor :
 chaînes de plugins VST3 / AU / LV2, plusieurs moteurs audio simultanés, sandbox anti-crash,
@@ -144,7 +144,7 @@ une banque de 10 plugins maison à faible latence, et un lecteur audio façon QL
 
 ## Installation
 
-Installeurs fournis : **Windows** `Installer BAL 1.10.4.exe` (sans droits administrateur, ASIO inclus).
+Installeurs fournis : **Windows** `Installer BAL 1.10.5.exe` (sans droits administrateur, ASIO inclus).
 Pour macOS, voir ci-dessous (pipeline GitHub ou compilation sur Mac). Guide rapide : `LISEZMOI.txt`.
 
 ### Installeurs Windows et macOS via GitHub (recommandé)

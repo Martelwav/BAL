@@ -73,7 +73,11 @@ namespace bal
     juce::String RemoteServer::selfTest (int timeoutMs)
     {
         // l'ordinateur se connecte à sa propre télécommande, comme le ferait un téléphone
-        if (! isRunning()) return BAL_TR ("arrêtée");
+        return isRunning() ? testPort (port, timeoutMs) : BAL_TR ("arrêtée");
+    }
+
+    juce::String RemoteServer::testPort (int port, int timeoutMs)
+    {
         juce::StreamingSocket s;
         if (! s.connect ("127.0.0.1", port, timeoutMs)) return BAL_TR ("connexion refusée sur le port ") + juce::String (port);
         const juce::String req = "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
@@ -151,7 +155,7 @@ namespace bal
         if (method.isEmpty() || path.isEmpty()) return;
 
         const auto r = handle (method, path, sock->getHostName());
-        const juce::String statusText = r.status == 200 ? "OK" : r.status == 401 ? "Unauthorized" : r.status == 404 ? "Not Found" : "Error";
+        const juce::String statusText = r.status == 200 ? "OK" : r.status == 401 ? "Unauthorized" : r.status == 404 ? "Not Found" : r.status == 429 ? "Too Many Requests" : "Error";
         juce::MemoryOutputStream body;
         body.writeString (r.body);   // UTF-8
         const size_t len = body.getDataSize() > 0 ? body.getDataSize() - 1 : 0;   // sans le zéro final
@@ -197,9 +201,19 @@ namespace bal
     bool RemoteServer::onMessageThread (std::function<void()> f, int timeoutMs)
     {
         if (juce::MessageManager::getInstance()->isThisTheMessageThread()) { f(); return true; }
-        auto done = std::make_shared<juce::WaitableEvent>();
-        juce::MessageManager::callAsync ([f, done, a = alive] { if (a->load()) f(); done->signal(); });
-        return done->wait (timeoutMs);
+        struct Call { juce::WaitableEvent done; std::atomic<int> state { 0 }; };   // 0 en attente, 1 pris, 2 abandonné
+        auto call = std::make_shared<Call>();
+        juce::MessageManager::callAsync ([f, call, a = alive]
+        {
+            int expected = 0;
+            if (! call->state.compare_exchange_strong (expected, 1)) return;   // le téléphone a déjà reçu « occupé » : rien ne part en retard
+            if (a->load()) f();
+            call->done.signal();
+        });
+        if (call->done.wait (timeoutMs)) return true;
+        int expected = 0;
+        if (call->state.compare_exchange_strong (expected, 2)) return false;
+        return call->done.wait (timeoutMs);    // commencé juste à temps : on attend sa fin
     }
 
     //==========================================================================
@@ -230,11 +244,22 @@ namespace bal
         if (! path.startsWith ("/api/")) { r.status = 404; r.contentType = "text/plain"; r.body = "404"; return r; }
 
         r.contentType = "application/json; charset=utf-8";
-        if (pin.isNotEmpty() && q["pin"] != pin)
+        if (pin.isNotEmpty())
         {
-            r.status = 401;
-            r.body = "{\"error\":\"pin\"}";
-            return r;
+            // code PIN : 10 essais faux par minute et par appareil (sinon 4 chiffres se devinent en quelques secondes)
+            const juce::ScopedLock sl (clientsLock);
+            const double now = juce::Time::getMillisecondCounterHiRes();
+            auto& fail = pinFailures[clientAddress];
+            if (fail.count > 0 && now - fail.firstMs > 60000.0) fail = {};
+            const bool blocked = fail.count >= 10, good = q["pin"] == pin;
+            if (blocked || ! good)
+            {
+                if (! blocked && q["pin"].isNotEmpty()) { if (fail.count++ == 0) fail.firstMs = now; }
+                r.status = blocked ? 429 : 401;
+                r.body = "{\"error\":\"pin\"}";
+                return r;
+            }
+            pinFailures.erase (clientAddress);
         }
         {
             const juce::ScopedLock sl (clientsLock);
@@ -243,18 +268,18 @@ namespace bal
 
         if (path == "/api/state")
         {
-            juce::String json;
-            if (! onMessageThread ([&] { json = buildStateJson(); })) { r.status = 503; r.body = "{\"error\":\"busy\"}"; return r; }
-            r.body = json;
+            auto json = std::make_shared<juce::String>();
+            if (! onMessageThread ([this, json] { *json = buildStateJson(); })) { r.status = 503; r.body = "{\"error\":\"busy\"}"; return r; }
+            r.body = *json;
             return r;
         }
         if (path == "/api/cmd")
         {
-            juce::String err;
-            bool ok = false;
-            if (! onMessageThread ([&] { ok = runCommand (q, err); })) { r.status = 503; r.body = "{\"error\":\"busy\"}"; return r; }
-            r.status = ok ? 200 : 400;
-            r.body = ok ? juce::String ("{\"ok\":true}") : "{\"error\":" + juce::JSON::toString (err) + "}";
+            struct Result { juce::String err; bool ok = false; };
+            auto res = std::make_shared<Result>();
+            if (! onMessageThread ([this, q, res] { res->ok = runCommand (q, res->err); })) { r.status = 503; r.body = "{\"error\":\"busy\"}"; return r; }
+            r.status = res->ok ? 200 : 400;
+            r.body = res->ok ? juce::String ("{\"ok\":true}") : "{\"error\":" + juce::JSON::toString (res->err) + "}";
             return r;
         }
         r.status = 404;

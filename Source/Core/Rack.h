@@ -99,6 +99,8 @@ namespace bal
             sortie du dernier élément). */
         std::array<std::atomic<int>, PluginSlot::maxSources> outSources {};
         bool hasCustomRouting() const;
+        juce::String outSourcesToString() const;
+        void outSourcesFromString (const juce::String& s);
         /** Prépare les tampons du patch libre (thread message, à appeler avant d'activer un patch). */
         void ensureRoutingBuffers();
         static constexpr int maxRoutedElements = 24;

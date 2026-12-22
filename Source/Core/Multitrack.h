@@ -41,11 +41,12 @@ namespace bal
             int output = 0;             // canal de destination en lecture (entrée virtuelle ou sortie)
             /** Sorties supplémentaires (grille de patch) : un bit par canal de sortie 0..63, en plus de `output`. */
             std::atomic<juce::uint64> extraOutputs { 0 };
-            bool armed = true, mute = false, solo = false;
+            bool armed = true;
+            std::atomic<bool> mute { false }, solo { false };
             std::atomic<float> level { 0.0f };
             Track() = default;
-            Track (const Track& o) : name (o.name), input (o.input), output (o.output), extraOutputs (o.extraOutputs.load()), armed (o.armed), mute (o.mute), solo (o.solo) {}
-            Track& operator= (const Track& o) { name = o.name; input = o.input; output = o.output; extraOutputs.store (o.extraOutputs.load()); armed = o.armed; mute = o.mute; solo = o.solo; return *this; }
+            Track (const Track& o) : name (o.name), input (o.input), output (o.output), extraOutputs (o.extraOutputs.load()), armed (o.armed), mute (o.mute.load()), solo (o.solo.load()) {}
+            Track& operator= (const Track& o) { name = o.name; input = o.input; output = o.output; extraOutputs.store (o.extraOutputs.load()); armed = o.armed; mute = o.mute.load(); solo = o.solo.load(); return *this; }
 
             bool hasOutput (int o) const
             {

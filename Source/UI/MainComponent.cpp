@@ -211,7 +211,7 @@ namespace bal::ui
 
         session.addChangeListener (this);
         session.control->addChangeListener (this);
-        if (auto r = session.getRackAtPosition (0)) selectRack (r->getId());
+        selectFirstRack();
         rackList.updateContent();
 
         setSize (1440, 900);
@@ -910,6 +910,12 @@ namespace bal::ui
         rackView.setRack (session.findRack (rackId));
     }
 
+    void MainComponent::selectFirstRack()
+    {
+        const auto r = session.getRackAtPosition (0);
+        selectRack (r != nullptr ? r->getId() : 0);   // session sans rack : la vue se vide
+    }
+
     void MainComponent::addRack()
     {
         juce::PopupMenu m, engines;
@@ -1210,7 +1216,7 @@ namespace bal::ui
         confirmDiscard ([this]
         {
             session.newSession();
-            if (auto r = session.getRackAtPosition (0)) selectRack (r->getId());
+            selectFirstRack();
             updateTitle();
         });
     }
@@ -1225,7 +1231,7 @@ namespace bal::ui
             session.loadFromFile (f, errors);
             juce::MouseCursor::hideWaitCursor();
             for (auto& e : errors) session.notify (e);
-            if (auto r = session.getRackAtPosition (0)) selectRack (r->getId());
+            selectFirstRack();
             updateTitle();
         });
     }
@@ -1246,7 +1252,7 @@ namespace bal::ui
                 for (auto& e : errors) session.notify (e);
                 if (! errors.isEmpty())
                     juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, BAL_TR ("Chargement"), errors.joinIntoString ("\n"));
-                if (auto r = session.getRackAtPosition (0)) selectRack (r->getId());
+                selectFirstRack();
                 updateTitle();
             });
         });
@@ -1256,10 +1262,10 @@ namespace bal::ui
     {
         if (! saveAs && session.currentFile != juce::File())
         {
-            if (! session.saveToFile (session.currentFile))
-                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, BAL_TR ("Erreur"), BAL_TR ("Impossible d'enregistrer la session."));
+            const bool ok = session.saveToFile (session.currentFile);
+            if (! ok) juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, BAL_TR ("Erreur"), BAL_TR ("Impossible d'enregistrer la session."));
             updateTitle();
-            if (then) then();
+            if (ok && then) then();   // échec : on ne ferme / ne remplace surtout pas la session
             return;
         }
         chooser = std::make_unique<juce::FileChooser> (BAL_TR ("Enregistrer la session"),
@@ -1270,10 +1276,10 @@ namespace bal::ui
             auto f = fc.getResult();
             if (f == juce::File()) return;
             if (! f.hasFileExtension ("bal")) f = f.withFileExtension ("bal");
-            if (! session.saveToFile (f))
-                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, BAL_TR ("Erreur"), BAL_TR ("Impossible d'enregistrer la session."));
+            const bool ok = session.saveToFile (f);
+            if (! ok) juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, BAL_TR ("Erreur"), BAL_TR ("Impossible d'enregistrer la session."));
             updateTitle();
-            if (then) then();
+            if (ok && then) then();
         });
     }
 }

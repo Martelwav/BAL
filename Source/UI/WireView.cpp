@@ -50,7 +50,7 @@ namespace bal::ui
     void WireView::timerCallback()
     {
         const auto sig = signature();
-        if (sig != lastSig) { layout(); repaint(); }
+        if (sig != lastSig && ! dragFrom && portFrom.elem < -2 && boxDrag == nullptr) { layout(); repaint(); }
     }
 
     void WireView::layout()
@@ -139,6 +139,7 @@ namespace bal::ui
         column (Kind::rackOut, chainOut.x + 50.0f, R, rackNames, {});
         column (Kind::physOut, chainOut.x + 190.0f, nOut, outNames, "Out ");
         idealWidth = (int) (chainOut.x + 330.0f);
+        if (portFrom.elem >= (int) elems.size()) portFrom = {};   // rack modifié pendant un glisser
     }
 
     void WireView::paint (juce::Graphics& g)
@@ -264,7 +265,7 @@ namespace bal::ui
             port (el.out, false, false);
         }
 
-        if (dragFrom != nullptr) drawWire (g, dragFrom->pos, dragPos, col::accent, 2.0f);
+        if (dragFrom) drawWire (g, dragFrom->pos, dragPos, col::accent, 2.0f);
         if (portFrom.elem > -3) drawWire (g, portPos (portFrom), dragPos, col::accent, 2.0f);
         if (boxDrag != nullptr && boxMoved)
         {
@@ -471,7 +472,7 @@ namespace bal::ui
                 session.markDirty(); session.sendChangeMessage(); repaint();
                 return;
             }
-            dragFrom = n;
+            dragFrom = *n;
             return;
         }
         if (const auto pt = portAt (p); pt.elem > -3)
@@ -516,7 +517,7 @@ namespace bal::ui
     {
         dragPos = e.position;
         if (boxDrag != nullptr && dragPos.getDistanceFrom (downPos) > 6.0f) boxMoved = true;
-        if (dragFrom != nullptr || portFrom.elem > -3 || boxMoved) repaint();
+        if (dragFrom || portFrom.elem > -3 || boxMoved) repaint();
     }
 
     void WireView::mouseUp (const juce::MouseEvent& e)
@@ -542,7 +543,7 @@ namespace bal::ui
             else repaint();
             return;
         }
-        if (dragFrom == nullptr) return;
+        if (! dragFrom) return;
         if (auto* to = nodeAt (e.position))
         {
             auto connect = [&] (const Node* a, const Node* b)
@@ -551,12 +552,12 @@ namespace bal::ui
                 if (a->kind == Kind::rackOut && b->kind == Kind::physOut && b->index < 64)   // ajoute une sortie (plusieurs possibles)
                     rack->setOutputMask (a->index, rack->getOutputMask (a->index) ^ ((juce::uint64) 1 << b->index));
             };
-            connect (dragFrom, to);
-            connect (to, dragFrom);
+            connect (&*dragFrom, to);
+            connect (to, &*dragFrom);
             session.markDirty();
             session.sendChangeMessage();
         }
-        dragFrom = nullptr;
+        dragFrom.reset();
         repaint();
     }
 }

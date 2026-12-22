@@ -306,6 +306,7 @@ namespace bal
                     midi.addEvent (sh.midi[i].data, sh.midi[i].size, sh.midi[i].sampleOffset);
 
                 plugin->processBlock (buf, midi);
+                sh.latency.store (plugin->getLatencySamples(), std::memory_order_relaxed);   // peut changer avec un réglage (lookahead…)
 
                 // remonte une partie des valeurs de paramètres à chaque bloc (round-robin)
                 const int np = juce::jmin (maxParams, params.size());

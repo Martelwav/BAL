@@ -8,7 +8,7 @@ namespace bal
         TimecodeFrame f;
         f.fps = fps;
         t = juce::jmax (0.0, t);
-        const int nominal = (int) std::round (fps);
+        const int nominal = juce::jmax (1, (int) std::round (fps));
         const auto totalFrames = (juce::int64) std::floor (t * nominal + 1.0e-6);
         f.frames = (int) (totalFrames % nominal);
         const auto totalSecs = totalFrames / nominal;
@@ -177,7 +177,16 @@ namespace bal
     }
 
     //==========================================================================
-    TimecodeManager::TimecodeManager() {}
+    TimecodeManager::TimecodeManager()
+    {
+        midiWatch = juce::MidiDeviceListConnection::make ([this]
+        {
+            if (mtcDeviceId.isEmpty()) return;
+            bool present = false;
+            for (auto& d : juce::MidiInput::getAvailableDevices()) present |= d.identifier == mtcDeviceId;
+            if (present != (mtcInput != nullptr)) setMtcInput (juce::String (mtcDeviceId));
+        });
+    }
 
     TimecodeManager::~TimecodeManager()
     {
@@ -188,7 +197,7 @@ namespace bal
     {
         source.store (s);
         extRunning.store (false);
-        ltc.reset();
+        ltcReset.store (true);
         sendChangeMessage();
     }
 
@@ -205,24 +214,34 @@ namespace bal
 
     void TimecodeManager::play()
     {
-        if (intRunning.load()) return;
-        intStartWallMs.store (juce::Time::getMillisecondCounterHiRes());
-        intRunning.store (true);
+        {
+            const juce::SpinLock::ScopedLockType sl (intLock);
+            if (intRunning.load()) return;
+            intStartWallMs.store (juce::Time::getMillisecondCounterHiRes());
+            intRunning.store (true);
+        }
         sendChangeMessage();
     }
 
     void TimecodeManager::stop()
     {
-        if (! intRunning.load()) return;
-        intStartSeconds.store (intStartSeconds.load() + (juce::Time::getMillisecondCounterHiRes() - intStartWallMs.load()) * 0.001);
-        intRunning.store (false);
+        {
+            const juce::SpinLock::ScopedLockType sl (intLock);
+            if (! intRunning.load()) return;
+            intStartSeconds.store (intStartSeconds.load() + (juce::Time::getMillisecondCounterHiRes() - intStartWallMs.load()) * 0.001);
+            intRunning.store (false);
+        }
         sendChangeMessage();
     }
 
     void TimecodeManager::locate (double s)
     {
-        intStartSeconds.store (juce::jmax (0.0, s));
-        intStartWallMs.store (juce::Time::getMillisecondCounterHiRes());
+        if (! std::isfinite (s)) return;
+        {
+            const juce::SpinLock::ScopedLockType sl (intLock);
+            intStartSeconds.store (juce::jmax (0.0, s));
+            intStartWallMs.store (juce::Time::getMillisecondCounterHiRes());
+        }
         sendChangeMessage();
     }
 
@@ -230,7 +249,7 @@ namespace bal
     {
         if (source.load() == Source::internal) return true;
         const double age = juce::Time::getMillisecondCounterHiRes() - extWallMs.load();
-        return age < 1000.0 * freewheelFrames.load() / juce::jmax (1.0, fps.load());
+        return age < 1000.0 * getFreewheelSeconds();
     }
 
     bool TimecodeManager::isRunning() const
@@ -244,6 +263,7 @@ namespace bal
         double t;
         if (source.load() == Source::internal)
         {
+            const juce::SpinLock::ScopedLockType sl (intLock);
             t = intStartSeconds.load();
             if (intRunning.load()) t += (juce::Time::getMillisecondCounterHiRes() - intStartWallMs.load()) * 0.001;
         }
@@ -254,8 +274,7 @@ namespace bal
             {
                 // interpolation entre trames + roue libre, figée à la fin de la roue libre (pas de retour en arrière)
                 const double age = (juce::Time::getMillisecondCounterHiRes() - extWallMs.load()) * 0.001;
-                const double freewheel = freewheelFrames.load() / juce::jmax (1.0, fps.load());
-                t += juce::jmin (age, freewheel);
+                t += juce::jmin (age, getFreewheelSeconds());
             }
         }
         return t - offsetSeconds.load();
@@ -269,6 +288,9 @@ namespace bal
 
     void TimecodeManager::externalFrameReceived (double seconds, double frameRate)
     {
+        // signal revenu après une coupure plus longue que la roue libre : à l'arrêt tant qu'on n'a pas revu
+        // la position avancer (une trame isolée ne relance pas le spectacle)
+        if (! hasSignal()) extRunning.store (false);
         const double prev = extSeconds.exchange (seconds);
         fps.store (frameRate);
         // en mouvement si la position avance de façon cohérente (pas un simple "locate")
@@ -282,6 +304,7 @@ namespace bal
         if (source.load (std::memory_order_relaxed) != Source::ltc || engineId != ltcEngineId.load (std::memory_order_relaxed)) return;
         const int ch = ltcChannel.load (std::memory_order_relaxed);
         if (ch < 0 || ch >= numIn || in[ch] == nullptr) return;
+        if (ltcReset.exchange (false)) ltc.reset();
         if (ltc.process (in[ch], n, sr))
         {
             // la trame décodée se termine au début de la suivante : position = début + 1 trame
@@ -346,10 +369,11 @@ namespace bal
         if (! v.isValid()) return;
         ltcEngineId.store ((int) v.getProperty ("ltcEngine", 0));
         ltcChannel.store ((int) v.getProperty ("ltcChannel", 0));
-        freewheelFrames.store ((int) v.getProperty ("freewheel", 12));
-        offsetSeconds.store ((double) v.getProperty ("offset", 0.0));
-        internalFps = (double) v.getProperty ("internalFps", 25.0);
+        freewheelFrames.store (juce::jlimit (0, 1000, (int) v.getProperty ("freewheel", 12)));
+        const double off = v.getProperty ("offset", 0.0), rate = v.getProperty ("internalFps", 25.0);
+        offsetSeconds.store (std::isfinite (off) ? off : 0.0);
+        internalFps = rate >= 1.0 && rate <= 120.0 ? rate : 25.0;
         setMtcInput (v.getProperty ("mtcInput", "").toString());
-        setSource ((Source) (int) v.getProperty ("source", 0));
+        setSource ((Source) juce::jlimit (0, 2, (int) v.getProperty ("source", 0)));
     }
 }
