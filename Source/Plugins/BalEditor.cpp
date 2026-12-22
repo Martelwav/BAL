@@ -278,7 +278,14 @@ namespace bal
             startTimerHz (30);
         }
 
-        ~BalEditor() override { stopTimer(); setLookAndFeel (nullptr); }
+        ~BalEditor() override
+        {
+            stopTimer();
+            setLookAndFeel (nullptr);
+            // JUCE n'accepte qu'un éditeur actif par processeur : sans ceci, il croit l'ancien toujours ouvert
+            // et refuse d'en recréer un (on n'avait alors plus que la vue générique des paramètres)
+            proc.editorBeingDeleted (this);
+        }
 
         void paint (juce::Graphics& g) override
         {

@@ -26,6 +26,8 @@ namespace bal::ui
             zoomIn.onClick = [this] { viewLength = juce::jmax (2.0, viewLength * 0.5); repaint(); };
             zoomOut.onClick = [this] { viewLength = juce::jmin (6 * 3600.0, viewLength * 2.0); repaint(); };
             for (auto* b : { &recBtn, &playBtn, &followBtn, &addCueBtn, &zoomIn, &zoomOut }) addAndMakeVisible (b);
+            setLearnable (recBtn);
+            setLearnable (playBtn);
 
             // sélection temporelle + grille + copier / coller
             selectTool.setClickingTogglesState (true);

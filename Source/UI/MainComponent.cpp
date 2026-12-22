@@ -45,7 +45,12 @@ namespace bal::ui
         settingsBtn.onClick = [this] { if (! blockedByLiveLock (&settingsBtn)) SettingsWindow::show (session); };
         addAndMakeVisible (lockBtn);
         lockBtn.onChange = [this] (bool on) { setLiveLock (on); };
-        lockBtn.onUnlockRequest = [this] { askUnlock(); };
+        lockBtn.onUnlockRequest = [this]
+        {
+            if (! AppSettings::livePasswordSet()) return false;
+            askUnlock();
+            return true;
+        };
         addChildComponent (alertBar);
         alertBar.settingsBtn.onClick = [this] { SettingsWindow::show (session, 0); };
         alertBar.syncBtn.onClick = [this]
@@ -88,6 +93,7 @@ namespace bal::ui
                                                                &rewindBtn, &tcLabel, &tcSource, &tcCaption, &engineStatus, &banner, &cancelLearnBtn, &sessionName })
             addAndMakeVisible (c);
         cancelLearnBtn.setVisible (false);
+        for (auto* c : std::initializer_list<juce::Component*> { &playBtn, &stopBtn, &rewindBtn, &viewSel }) setLearnable (*c);
 
         rackList.setModel (this);
         rackList.setRowHeight (56);
@@ -310,6 +316,13 @@ namespace bal::ui
         repaint();
     }
 
+    // La saisie part directement dans le champ (sinon Entrée validerait un mot de passe vide)
+    static void focusPasswordField (juce::AlertWindow& w)
+    {
+        juce::Timer::callAfterDelay (100, [field = juce::Component::SafePointer<juce::TextEditor> (w.getTextEditor ("pw"))]
+                                          { if (field != nullptr) field->grabKeyboardFocus(); });
+    }
+
     // Déverrouillage : avec mot de passe, on le demande ; sans, le maintien 1 s du cadenas reste la règle
     void MainComponent::askUnlock()
     {
@@ -320,6 +333,7 @@ namespace bal::ui
         w.addTextEditor ("pw", {}, BAL_TR ("Mot de passe"), true);
         w.addButton (BAL_TR ("Déverrouiller"), 1, juce::KeyPress (juce::KeyPress::returnKey));
         w.addButton (BAL_TR ("Annuler"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        focusPasswordField (w);
         if (w.runModalLoop() != 1) return;
 
         if (AppSettings::checkLivePassword (w.getTextEditorContents ("pw")))
@@ -337,6 +351,7 @@ namespace bal::ui
         w.addTextEditor ("pw", {}, BAL_TR ("Nouveau mot de passe"), true);
         w.addButton (BAL_TR ("Enregistrer"), 1, juce::KeyPress (juce::KeyPress::returnKey));
         w.addButton (BAL_TR ("Annuler"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        focusPasswordField (w);
         if (w.runModalLoop() != 1) return;
 
         const auto pw = w.getTextEditorContents ("pw");

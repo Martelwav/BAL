@@ -237,7 +237,7 @@ namespace bal::ui
         DrawnIconButton langBtn, remoteBtn;
         Segmented modeSel { { BAL_TR ("Simple"), BAL_TR ("Avancé") } };   // mode d'interface, toujours visible en bas
         TargetButton panicBtn { session, "PANIC" };
-        NeonButton learnBtn { Icon::assign, "LEARN", BAL_TR ("Mode LEARN : cliquez n'importe quel bouton de BAL (cues, pads, onglets, racks…), puis appuyez sur une touche, un contrôleur MIDI ou envoyez un OSC pour l'assigner  ·  Échap : terminer") };
+        NeonButton learnBtn { Icon::assign, "LEARN", BAL_TR ("Mode LEARN : cliquez une commande de jeu (GO, STOP, transport, mute, bypass, volumes, snapshots, onglets…), puis appuyez sur une touche, un contrôleur MIDI ou envoyez un OSC pour l'assigner  ·  Échap : terminer") };
         std::unique_ptr<LearnOverlay> learnOverlay, playerOverlay;
         bool learnMode = false;
         void setLearnMode (bool on);

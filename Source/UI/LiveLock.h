@@ -105,8 +105,8 @@ namespace bal::ui
     {
     public:
         std::function<void (bool)> onChange;
-        /** Si défini (mot de passe posé), un clic sur le cadenas verrouillé appelle ceci au lieu du maintien 1 s. */
-        std::function<void()> onUnlockRequest;
+        /** Clic sur le cadenas verrouillé : renvoie true si un mot de passe est posé (et demandé ici), false pour garder le maintien 1 s. */
+        std::function<bool()> onUnlockRequest;
         LockButton()
         {
             setTooltip (BAL_TR ("Mode LIVE : clic pour verrouiller l'édition. Maintenir 1 seconde pour déverrouiller."));
@@ -148,7 +148,7 @@ namespace bal::ui
         void mouseDown (const juce::MouseEvent&) override
         {
             if (! liveLocked.load()) { set (true); return; }
-            if (onUnlockRequest) { onUnlockRequest(); return; }
+            if (onUnlockRequest && onUnlockRequest()) return;
             pressStart = juce::Time::getMillisecondCounterHiRes();
         }
         void mouseUp (const juce::MouseEvent&) override

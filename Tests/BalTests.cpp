@@ -2226,6 +2226,26 @@ static void snapEditors (const juce::File& dir)
     }
 }
 
+/** Ouvrir, fermer puis rouvrir l'interface d'un plugin BAL doit redonner sa vraie interface (et pas un refus
+    de JUCE, qui faisait retomber le rack et les fenêtres sur la vue générique des paramètres). */
+static void editorReopenTests()
+{
+    std::cout << BAL_TR ("\n== Interfaces des plugins BAL : fermer puis rouvrir ==\n");
+    for (auto& n : bal::InternalPlugins::getNames())
+    {
+        if (n == "BAL CrashTest") continue;
+        auto p = bal::InternalPlugins::create (n);
+        prep (*p);
+        int opened = 0;
+        for (int k = 0; k < 3; ++k)
+        {
+            std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditorAndMakeActive());
+            if (ed != nullptr && p->getActiveEditor() == ed.get()) ++opened;
+        }
+        check (opened == 3 && p->getActiveEditor() == nullptr, n + BAL_TR (" : interface rouverte ") + juce::String (opened) + "/3");
+    }
+}
+
 int main (int argc, char* argv[])
 {
     juce::String cmd;
@@ -2272,8 +2292,11 @@ int main (int argc, char* argv[])
     { bal::PluginManager pm; multicoreTests (pm); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
     if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "bridge")
     { bridgeTests(); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
+    if (argc >= 3 && juce::String (argv[1]) == "--only" && juce::String (argv[2]) == "editors")
+    { editorReopenTests(); std::cout << "\n" << passes << BAL_TR (" réussis, ") << failures << BAL_TR (" échoués\n"); return failures == 0 ? 0 : 1; }
     bridgeTests();
     updaterTests();
+    editorReopenTests();
     runDspTests();
     timecodeTests();
     {

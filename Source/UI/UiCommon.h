@@ -115,6 +115,16 @@ namespace bal::ui
         void paintButton (juce::Graphics& g, bool over, bool down) override;
     };
 
+    /** Rend un bouton (ou un sélecteur segmenté) assignable en mode LEARN. À réserver aux commandes de jeu :
+        les boutons d'édition, de fenêtre ou de réglage restent hors LEARN. TargetButton / TargetSlider le sont d'office. */
+    inline void setLearnable (juce::Component& c)
+    {
+        c.getProperties().set ("learnable", true);
+        // libellé figé : celui affiché peut changer (REC -> EN REC, texte masqué si la fenêtre est étroite) sans perdre l'assignation
+        if (auto* b = dynamic_cast<juce::Button*> (&c)) c.getProperties().set ("learnLabel", b->getButtonText().trim());
+    }
+    inline bool isLearnable (const juce::Component& c) { return (bool) c.getProperties()["learnable"]; }
+
     /** Bouton « néon » BAL : liseré cyan → violet lumineux, très visible (Assigner, LEARN, flèches de cue).
         `lit` = état actif : fond néon plein qui pulse (ex. LEARN enclenché). */
     class NeonButton : public juce::Button, private juce::Timer

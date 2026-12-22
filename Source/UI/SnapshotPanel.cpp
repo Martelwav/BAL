@@ -68,6 +68,7 @@ namespace bal::ui
 
         for (auto* b : { &storeBtn, &updateBtn, &recallBtn, &renameBtn, &deleteBtn, &upBtn, &downBtn })
             addAndMakeVisible (b);
+        setLearnable (recallBtn);
         addAndMakeVisible (statesToggle);
         addAndMakeVisible (prevBtn);
         addAndMakeVisible (nextBtn);

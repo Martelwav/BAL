@@ -5,8 +5,8 @@
 
 namespace bal::ui
 {
-    /** Mode LEARN global : tout bouton de l'interface (et tout réglage pilotable) devient assignable
-        à une touche du clavier, un contrôleur MIDI ou une commande OSC.
+    /** Mode LEARN global : les commandes de jeu (réglages pilotables, et boutons marqués par setLearnable)
+        deviennent assignables à une touche du clavier, un contrôleur MIDI ou une commande OSC.
         Les boutons qui n'ont pas de cible dédiée sont repérés par un identifiant stable
         (chemin dans l'interface + libellé), dont l'empreinte sert d'index à ControlTarget::uiButton. */
     namespace learn
@@ -15,6 +15,7 @@ namespace bal::ui
         {
             if (auto* b = dynamic_cast<juce::Button*> (c))
             {
+                if (const auto fixed = b->getProperties()["learnLabel"].toString(); fixed.isNotEmpty()) return fixed;
                 if (b->getButtonText().trim().isNotEmpty()) return b->getButtonText().trim();
                 if (b->getTooltip().isNotEmpty()) return b->getTooltip().upToFirstOccurrenceOf ("  ·", false, false).trim();
             }
@@ -57,9 +58,27 @@ namespace bal::ui
             juce::Component* comp = nullptr;
             ControlTarget target;
             juce::String uiId;
+            bool clearOnly = false;   // bouton hors LEARN mais assigné par une ancienne version : on peut seulement l'effacer
         };
 
-        inline Pick pickFrom (juce::Component* c, juce::Point<int> posInC)
+        inline bool isMapped (Session& s, const ControlTarget& t)
+        {
+            if (isTargetMapped (s, t)) return true;
+            for (auto& k : s.control->keyMappings) if (k.target == t) return true;
+            return false;
+        }
+
+        inline Pick pickUiButton (Session& session, juce::Component* c, int segment = -1)
+        {
+            Pick k { c, {}, idFor (c, segment) };
+            k.target.type = ControlTarget::Type::uiButton;
+            k.target.index = hashOf (k.uiId);
+            k.clearOnly = ! isLearnable (*c);
+            if (k.clearOnly && ! isMapped (session, k.target)) return {};
+            return k;
+        }
+
+        inline Pick pickFrom (Session& session, juce::Component* c, juce::Point<int> posInC)
         {
             for (auto* p = c; p != nullptr; p = p->getParentComponent())
             {
@@ -69,18 +88,9 @@ namespace bal::ui
                 {
                     const auto local = s->getLocalPoint (c, posInC);
                     const int i = juce::jlimit (0, s->getNumItems() - 1, local.x * s->getNumItems() / juce::jmax (1, s->getWidth()));
-                    Pick k { p, {}, idFor (p, i) };
-                    k.target.type = ControlTarget::Type::uiButton;
-                    k.target.index = hashOf (k.uiId);
-                    return k;
+                    return pickUiButton (session, p, i);
                 }
-                if (dynamic_cast<juce::Button*> (p) != nullptr)
-                {
-                    Pick k { p, {}, idFor (p) };
-                    k.target.type = ControlTarget::Type::uiButton;
-                    k.target.index = hashOf (k.uiId);
-                    return k;
-                }
+                if (dynamic_cast<juce::Button*> (p) != nullptr) return pickUiButton (session, p);
             }
             return {};
         }
@@ -111,13 +121,6 @@ namespace bal::ui
             for (int i = 0; i < d.getNumComponents(); ++i)
                 if (auto* top = d.getComponent (i))
                     if (visit (top)) return true;
-            return false;
-        }
-
-        inline bool isMapped (Session& s, const ControlTarget& t)
-        {
-            if (isTargetMapped (s, t)) return true;
-            for (auto& k : s.control->keyMappings) if (k.target == t) return true;
             return false;
         }
     }
@@ -208,6 +211,7 @@ namespace bal::ui
                 refreshMapped();
                 return;
             }
+            if (k.clearOnly) return;
             session.control->startLearn (k.target);
             LearnHighlight::show (k.comp, session);
         }
@@ -252,7 +256,7 @@ namespace bal::ui
             auto* c = parent->getComponentAt (pp);
             probing = false;
             if (c == nullptr || c == parent) return {};
-            return learn::pickFrom (c, c->getLocalPoint (parent, pp));
+            return learn::pickFrom (session, c, c->getLocalPoint (parent, pp));
         }
 
         void timerCallback() override

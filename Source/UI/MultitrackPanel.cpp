@@ -61,6 +61,7 @@ namespace bal::ui
             input.setTooltip (BAL_TR ("Entrée de la carte son enregistrée sur cette piste"));
             output.setTooltip (BAL_TR ("Sortie de la carte son vers laquelle la piste est renvoyée en lecture (retour console)"));
             for (auto* c : std::initializer_list<juce::Component*> { &arm, &name, &input, &output, &mute, &solo }) addAndMakeVisible (c);
+            for (auto* b : { &arm, &mute, &solo }) setLearnable (*b);
         }
 
         MultitrackRecorder::Track& track() { return owner.mt.tracks[(size_t) index]; }
@@ -613,6 +614,7 @@ namespace bal::ui
             f.revealToUser();
         };
         for (auto* b : std::initializer_list<juce::Component*> { &recBtn, &playBtn, &stopBtn, &folderBtn, &revealBtn }) addAndMakeVisible (b);
+        for (auto* b : { &recBtn, &playBtn, &stopBtn }) setLearnable (*b);
 
         counter.setFont (monoFont (30.0f));
         counter.setJustificationType (juce::Justification::centred);
@@ -659,7 +661,11 @@ namespace bal::ui
         prevMarkerBtn.onClick = [this] { gotoMarker (-1); };
         nextMarkerBtn.onClick = [this] { gotoMarker (1); };
         toStartBtn.onClick = [this] { mt.locate (0.0); };
-        for (auto* b : { &loopBtn, &markerBtn, &prevMarkerBtn, &nextMarkerBtn, &toStartBtn }) addAndMakeVisible (b);
+        for (auto* b : { &loopBtn, &markerBtn, &prevMarkerBtn, &nextMarkerBtn, &toStartBtn })
+        {
+            addAndMakeVisible (b);
+            setLearnable (*b);
+        }
         zoomInBtn.onClick = [this] { timeline->zoomBy (0.5); };
         zoomOutBtn.onClick = [this] { timeline->zoomBy (2.0); };
         zoomFitBtn.onClick = [this] { timeline->zoomBy (0.0); };

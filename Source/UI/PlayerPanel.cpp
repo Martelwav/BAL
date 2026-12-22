@@ -2108,6 +2108,8 @@ namespace bal::ui
         goStopsTgl.onClick = [this] { session.player->goStopsPrevious = goStopsTgl.getToggleState(); session.markDirty(); };
         addAndMakeVisible (goStopsTgl);
         for (auto* b : { &selPrevBtn, &selNextBtn, &assignTopBtn }) addAndMakeVisible (b);
+        setLearnable (selPrevBtn);
+        setLearnable (selNextBtn);
         split = std::make_unique<SplitBar> (*this);
         addAndMakeVisible (*split);
         inspectorH = (int) AppSettings::get().getIntValue ("player.inspectorH", -1);

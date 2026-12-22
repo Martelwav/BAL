@@ -1,4 +1,4 @@
-BAL — La Boîte A Live 1.10.3
+BAL — La Boîte A Live 1.10.4
 made by French AV
 
 Hôte de plugins pour le spectacle vivant, gratuit et open source (AGPLv3).
@@ -7,7 +7,7 @@ Logiciel fourni tel quel : testez-le avant votre premier show.
 
 INSTALLATION
 ------------
-Windows : lancez « Installer BAL 1.10.3.exe ». Aucun droit administrateur n'est nécessaire.
+Windows : lancez « Installer BAL 1.10.4.exe ». Aucun droit administrateur n'est nécessaire.
   Le logiciel n'est pas signé : si Windows affiche « Windows a protégé votre ordinateur »,
   cliquez sur « Informations complémentaires » puis « Exécuter quand même ».
 Mac : ouvrez l'archive, glissez « La Boite A Live » dans Applications.
@@ -17,6 +17,16 @@ Mac : ouvrez l'archive, glissez « La Boite A Live » dans Applications.
 Une session de démonstration (racks, snapshots, cue list, pads et sons) est fournie :
 Windows : Documents\BAL\Exemples\Demo_Concert.bal      Mac : dans l'image disque / l'archive.
 
+
+NOUVEAUTÉS 1.10.4
+- Plugins BAL : l'interface revient à chaque fois. Après l'avoir tirée sur le côté du plugin puis remise en
+  place (ou après avoir fermé sa fenêtre), la rouvrir n'affichait plus que la liste des paramètres.
+- Mode LEARN allégé : seules les commandes utiles en jeu sont assignables (GO, PAUSE, STOP, CUE PRÉC. / SUIV.,
+  PANIC, transport, MUTE / BYPASS / SOLO, volumes et gains, snapshots, REC et lecture d'automation, multipiste,
+  onglets). Les boutons d'édition, de fenêtre et de réglage n'y sont plus. Une touche déjà assignée à l'un
+  d'eux continue de marcher ; clic droit dessus en mode LEARN pour l'effacer.
+- Multipiste : REC assigné en LEARN répond aussi pendant l'enregistrement (pour l'arrêter).
+- Menu : « Verrouiller le mode LIVE » et mot de passe de verrouillage optionnel.
 
 NOUVEAUTÉS 1.10.3
 -----------------

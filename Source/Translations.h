@@ -936,7 +936,7 @@ namespace bal::i18n
         { "EQ · Comp", "EQ · Comp" },
         { "Glisser pour agrandir ou réduire l'inspecteur  ·  double-clic : taille automatique", "Drag to enlarge or shrink the inspector  ·  double-click: automatic size" },
         { "Learn : touche, MIDI ou OSC", "Learn: key, MIDI or OSC" },
-        { "Mode LEARN : cliquez n'importe quel bouton de BAL (cues, pads, onglets, racks…), puis appuyez sur une touche, un contrôleur MIDI ou envoyez un OSC pour l'assigner  ·  Échap : terminer", "LEARN mode: click any BAL button (cues, pads, tabs, racks…), then press a key, move a MIDI controller or send OSC to assign it  ·  Esc: finish" },
+        { "Mode LEARN : cliquez une commande de jeu (GO, STOP, transport, mute, bypass, volumes, snapshots, onglets…), puis appuyez sur une touche, un contrôleur MIDI ou envoyez un OSC pour l'assigner  ·  Échap : terminer", "LEARN mode: click a show control (GO, STOP, transport, mute, bypass, levels, snapshots, tabs…), then press a key, move a MIDI controller or send OSC to assign it  ·  Esc: finish" },
         { "Rechercher une action ou une touche (ex. : snapshot, GO, Ctrl+S, F8…)", "Search an action or a key (e.g. snapshot, GO, Ctrl+S, F8…)" },
         { "Sélectionner le cue précédent (il passe en standby pour le prochain GO)", "Select the previous cue (it goes on standby for the next GO)" },
         { "Sélectionner le cue suivant (il passe en standby pour le prochain GO)", "Select the next cue (it goes on standby for the next GO)" },
