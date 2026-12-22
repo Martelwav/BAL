@@ -2285,7 +2285,13 @@ int main (int argc, char* argv[])
 
     if (bal::startSandboxWorkerIfNeeded (cmd))
     {
-        juce::MessageManager::getInstance()->runDispatchLoop();
+        auto* mm = juce::MessageManager::getInstance();
+       #if JUCE_MAC
+        // programme en console : pas de NSApplication, runDispatchLoop() rendrait la main aussitôt
+        while (! mm->hasStopMessageBeenSent()) mm->runDispatchLoopUntil (50);
+       #else
+        mm->runDispatchLoop();
+       #endif
         return 0;
     }
 
