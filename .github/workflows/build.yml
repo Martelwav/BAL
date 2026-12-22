@@ -71,7 +71,7 @@ jobs:
 
   macos:
     name: macOS universel (installeur .pkg + .dmg)
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     env:
       HAS_CERT: ${{ secrets.MACOS_CERT_P12 != '' }}
     steps:
